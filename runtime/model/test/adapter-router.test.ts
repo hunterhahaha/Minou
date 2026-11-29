@@ -4,6 +4,7 @@ import { AnthropicAdapter } from "../src/gateway/anthropic-adapter.ts"
 import { AdapterRoutingError, MODEL_ADAPTER_REGISTRY, resolveModelConverter } from "../src/gateway/adapter-router.ts"
 import type { AdapterRegistry } from "../src/gateway/adapter-router.ts"
 import { AnthropicMessagesAdapter } from "../src/gateway/anthropic-messages-adapter.ts"
+import { BailianAdapter } from "../src/gateway/bailian-adapter.ts"
 import { ChatCompletionsAdapter } from "../src/gateway/openai-chat-completions-adapter.ts"
 import { GeminiAdapter } from "../src/gateway/gemini-adapter.ts"
 import { GLMAdapter } from "../src/gateway/glm-adapter.ts"
@@ -78,6 +79,22 @@ async function main(): Promise<void> {
   assert.equal(resolveModelConverter(registry, { ...messagesModel, name: "Claude-exact" }), registry.genericByProtocol.anthropic_messages)
   assert.equal(resolveModelConverter(registry, { name: "gpt-exact-extra", protocol: "responses" }), registry.genericByProtocol.responses)
   assert.equal(resolveModelConverter(registry, { ...messagesModel, protocol: "responses" }), registry.genericByProtocol.responses)
+
+  const bailian = resolveModelConverter(MODEL_ADAPTER_REGISTRY, { name: "qwen-max", protocol: "responses" })
+  assert.ok(bailian instanceof BailianAdapter)
+  for (const protocol of PROTOCOLS) {
+    for (const name of ["阿里云百炼", "  bAiLiAn  ", "  dASHsCOPE  ", "阿里云百炼（北京）", "阿里云百炼（新加坡）",
+      "阿里云百炼（弗吉尼亚）", "阿里云百炼（中国香港）", "阿里云百炼（法兰克福）", "阿里云百炼（东京）"]) {
+      assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, { name: "custom-model", protocol }, name), bailian)
+    }
+    for (const name of ["qwen-max", "qwen3.8-max", "qwen4-max", "Qwen3.8-max", "QWEN4-max"]) {
+      assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, { name, protocol }, "自定义中转"), bailian)
+    }
+    for (const name of ["qWen4-max", "non-qwen-model"]) {
+      assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, { name, protocol }, "自定义中转"), registry.genericByProtocol[protocol])
+    }
+  }
+  assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, { name: "qwen4-max", protocol: "chat_completions" }, "OpenAI") instanceof OpenAIAdapter, true)
 
   const anthropic = resolveModelConverter(MODEL_ADAPTER_REGISTRY, messagesModel, "Unknown Proxy")
   assert.ok(anthropic instanceof AnthropicAdapter)

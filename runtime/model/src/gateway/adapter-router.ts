@@ -1,6 +1,7 @@
 import type { ModelConverter } from "./adapter.ts"
 import { AnthropicAdapter } from "./anthropic-adapter.ts"
 import { AnthropicMessagesAdapter } from "./anthropic-messages-adapter.ts"
+import { BailianAdapter } from "./bailian-adapter.ts"
 import { ChatCompletionsAdapter } from "./openai-chat-completions-adapter.ts"
 import { DeepSeekAdapter } from "./deepseek-adapter.ts"
 import { GeminiAdapter } from "./gemini-adapter.ts"
@@ -51,6 +52,25 @@ export class AdapterRoutingError extends Error {}
 /** 本进程使用的厂商转换器及三种协议的通用兜底。 */
 export const MODEL_ADAPTER_REGISTRY: AdapterRegistry = Object.freeze({
   vendors: Object.freeze([{
+    name: "Bailian",
+    providerNames: [
+      "阿里云百炼", "Bailian", "DashScope", "阿里云百炼（北京）", "阿里云百炼（新加坡）",
+      "阿里云百炼（弗吉尼亚）", "阿里云百炼（中国香港）", "阿里云百炼（法兰克福）", "阿里云百炼（东京）",
+    ],
+    supportedProtocols: ["responses", "chat_completions", "anthropic_messages"],
+    modelRules: [
+      { modelPattern: "qwen*", protocol: "responses" },
+      { modelPattern: "qwen*", protocol: "chat_completions" },
+      { modelPattern: "qwen*", protocol: "anthropic_messages" },
+      { modelPattern: "Qwen*", protocol: "responses" },
+      { modelPattern: "Qwen*", protocol: "chat_completions" },
+      { modelPattern: "Qwen*", protocol: "anthropic_messages" },
+      { modelPattern: "QWEN*", protocol: "responses" },
+      { modelPattern: "QWEN*", protocol: "chat_completions" },
+      { modelPattern: "QWEN*", protocol: "anthropic_messages" },
+    ],
+    adapter: new BailianAdapter(),
+  } satisfies VendorAdapterEntry, {
     name: "DeepSeek",
     providerNames: ["DeepSeek", "deepseek", "Deepseek"],
     supportedProtocols: ["chat_completions", "responses", "anthropic_messages"],
