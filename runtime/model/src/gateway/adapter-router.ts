@@ -132,7 +132,13 @@ export const MODEL_ADAPTER_REGISTRY: AdapterRegistry = Object.freeze({
     name: "NVIDIA",
     providerNames: ["NVIDIA"],
     supportedProtocols: ["chat_completions"],
-    modelRules: [],
+    modelRules: [
+      { modelPattern: "nvidia/nemotron-3.5-bolt-e4b", protocol: "chat_completions" },
+      { modelPattern: "nvidia/nemotron-3.5-lightning-30b-a3b", protocol: "chat_completions" },
+      { modelPattern: "nvidia/nemotron-3.5-super-vl-120b-a12b", protocol: "chat_completions" },
+      { modelPattern: "nvidia/nemotron-3-ultra-550b-a55b", protocol: "chat_completions" },
+      { modelPattern: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", protocol: "chat_completions" },
+    ],
     adapter: new NvidiaAdapter(),
   } satisfies VendorAdapterEntry, {
     name: "OpenAI",

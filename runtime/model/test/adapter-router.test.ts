@@ -153,6 +153,26 @@ async function main(): Promise<void> {
     assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, model, "Unknown Proxy"),
       MODEL_ADAPTER_REGISTRY.genericByProtocol.chat_completions)
   }
+  for (const name of [
+    "nvidia/nemotron-3.5-bolt-e4b",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+  ]) {
+    const model = { ...nvidiaModel, name }
+    assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, model), nvidia)
+    assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, model, "Unknown Proxy"), nvidia)
+    assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, model, "OpenRouter"), openRouter)
+    for (const protocol of ["responses", "anthropic_messages"] as const) {
+      assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, { name, protocol }, "Unknown Proxy"),
+        MODEL_ADAPTER_REGISTRY.genericByProtocol[protocol])
+    }
+  }
+  for (const name of ["NVIDIA/nemotron-3.5-bolt-e4b", "nvidia/nemotron-3.5-bolt-e4b-extra", "nvidia/nemotron-3.5-embed-1b"]) {
+    assert.equal(resolveModelConverter(MODEL_ADAPTER_REGISTRY, { ...nvidiaModel, name }, "Unknown Proxy"),
+      MODEL_ADAPTER_REGISTRY.genericByProtocol.chat_completions)
+  }
   for (const protocol of ["responses", "anthropic_messages"] as const) {
     assert.throws(
       () => resolveModelConverter(MODEL_ADAPTER_REGISTRY, { ...nvidiaModel, protocol }, "Nvidia"),
