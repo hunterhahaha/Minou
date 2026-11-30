@@ -268,9 +268,17 @@ export type ModelHistoryEvent = { seq: number } & (
   | { type: "summary/end"; summary: string }
   | { type: "context_update"; content: string }
   | { type: "user/message"; content: ModelTextBlock[] }
-  | { type: "assistant/message"; content: AssistantContentBlock[]; finishReason?: string }
+  | {
+      type: "assistant/message"; content: AssistantContentBlock[]; finishReason?: string
+      /** 搜索调用的内容下标到持久化 BlockEnd 事件 ID，用于精确回放。 */
+      toolCallEventIds?: Readonly<Record<number, string>>
+    }
   | { type: "tool/result"; turn: number; step: number; toolCallEventId: string; toolCallId: string; content: ModelTextBlock[]; isError: boolean }
-  | { type: "mcp/tools_added"; turn: number; step: number; definitions: UnifiedToolDefinition[] }
+  | {
+      type: "mcp/tools_added"; turn: number; step: number; definitions: UnifiedToolDefinition[]
+      /** 发起载入的原生工具调用来源，负载包含 BlockEnd 事件 ID 和模型调用 ID。 */
+      extension?: BlockReplay
+    }
   | { type: "mcp/tools_removed"; turn: number; step: number; toolNames: string[] }
 )
 

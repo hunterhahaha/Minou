@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 
 import { DEEPSEEK_PROVIDERS } from "../../../src/main/compatible-providers/deepseek.ts"
+import { modelHistory } from "../../agent/src/model-history.ts"
 import { CANCELLED } from "../../error/src/normalizer.ts"
+import type { SessionEvent, SessionEventInput } from "../../session/src/events.ts"
 import { createModelAdapter } from "../src/gateway/adapter.ts"
 import { MODEL_ADAPTER_REGISTRY, resolveModelConverter } from "../src/gateway/adapter-router.ts"
 import { DeepSeekAdapter } from "../src/gateway/deepseek-adapter.ts"
-import type { ModelConfig, ModelMessage, Protocol, UnifiedModelRequest } from "../src/types.ts"
+import type { AssistantContentBlock, ModelConfig, ModelMessage, Protocol, UnifiedModelRequest, UnifiedToolDefinition } from "../src/types.ts"
 import { collect, collectError, sseData, sseEvent, startFakeProvider } from "./helpers.ts"
 
 const TOOL = { name: "lookup", inputSchema: { type: "object" } }
@@ -235,15 +237,166 @@ async function verifyProtocol(model: ModelConfig): Promise<void> {
   }
 }
 
+/**
+ * 验证 Flash 的 SDK 流、持久化投影、搜索配对、顶层回退和摘要续跑。
+ * @param model DeepSeek Flash 的 Responses 配置。
+ * @returns 本地 HTTP 与历史回放验证完成。
+ * @throws 断言失败或本地 HTTP 请求失败时拒绝。
+ */
+async function verifyDeferredTools(model: ModelConfig): Promise<void> {
+  const vendor = new DeepSeekAdapter()
+  const native = ["first", "second", "empty", "fallback", "invalid"].map((id) => ({
+    type: "tool_search_call", id: `tsc_${id}`, call_id: `call_${id}`, execution: "client",
+    status: "completed", arguments: { query: id, limit: 5 },
+  }))
+  const responses = [
+    ...native.flatMap((item) => [
+      { type: "response.output_item.added", item: { ...item, status: "in_progress", arguments: {} } },
+      { type: "response.output_item.done", item },
+    ]),
+    { type: "response.completed", response: { status: "completed", output: native } },
+  ]
+  const provider = await startFakeProvider((_request, attempt) => ({ events: responses.map((event, sequence_number) => {
+    const item = attempt === 1 && event.type === "response.output_item.done" && "item" in event
+      ? { ...event.item, arguments: { query: " " } } : undefined
+    return sseEvent(event.type, { ...event, ...(item ? { item } : {}), sequence_number })
+  }) }))
+  const discovery = ["tool_search", "mcp_list_tools", "mcp_load_tools"].map((name) => ({
+    name, description: "Local declaration", inputSchema: { type: "object" },
+  }))
+  const expectedSearch = {
+    type: "tool_search", execution: "client", description: "Search for tools that can help with the user's request.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  }
+  const old = { name: "from_summary", inputSchema: { type: "object" } }
+  const first = { name: "mcp_first", inputSchema: { properties: { first: { type: "number" } } } }
+  const second = { name: "mcp_second", inputSchema: { properties: { second: { type: "boolean" } } } }
+  const fallback = { name: "fallback_tool", inputSchema: { properties: { current: { type: "string" } } } }
+  const request: UnifiedModelRequest = {
+    model: { providerId: model.providerId, modelId: model.modelId, name: model.name, protocol: model.protocol, reasoningLevel: "high" },
+    tools: discovery, context: { history: { system: "system", mcpBaseline: [], events: [] } },
+  }
+  const signal = new AbortController().signal
+
+  try {
+    const adapter = createModelAdapter(model, { apiKey: "mock-key", baseURL: provider.origin }, "DeepSeek")
+    const streamed = await collect(adapter.stream(request, signal))
+    assert.deepEqual(provider.requests[0].body.tools, [expectedSearch])
+    assert.deepEqual(streamed.at(-1), { type: "stream_end", completion: "tool_calls", finishReason: "completed" })
+    const calls = streamed.flatMap((event) => event.type === "block_end" && event.block.type === "tool_call" ? [event.block] : [])
+    assert.deepEqual(calls, native.map((item) => ({ type: "tool_call", name: "tool_search", toolCallId: item.call_id,
+      arguments: { query: item.arguments.query }, replay: { name: "DeepSeek", protocol: "responses", payloadJson: JSON.stringify(item) },
+    })))
+    const malformed = await collectError(adapter.stream(request, signal, { retry: false }))
+    assert.match(String((malformed as { message: string }).message), /call_id 或 query/)
+
+    const log: SessionEvent[] = []
+    /**
+     * 保存投影用的事件并返回该事件的日志 ID。
+     * @param event 不带日志身份字段的事件。
+     * @returns 新事件 ID。
+     */
+    function append(event: SessionEventInput): string {
+      const seq = log.length + 1
+      const eventId = `event_${seq}`
+      log.push({ ...event, seq, eventId, sessionId: "test-session", createdAt: "2026-11-29T00:00:00.000Z" })
+      return eventId
+    }
+
+    const scope = { turn: 1, step: 1 }
+    const invalidReplay = calls[4].replay!
+    calls[4].replay = { ...invalidReplay, payloadJson: "invalid JSON" }
+    const ids = calls.map((block, index) => append({ ...scope, type: "assistant/block_end", block, index: index + 1, blockId: `block_${index}` }))
+    const thinking: AssistantContentBlock = { type: "thinking", text: THINKING }
+    append({ ...scope, type: "assistant/message", message: { id: "message_1", role: "assistant", content: [thinking, ...calls] }, model: request.model })
+
+    /**
+     * 保存某次搜索载入的 Schema 快照。
+     * @param index 搜索在响应中的位置。
+     * @param definition 被载入的工具定义。
+     */
+    function addTool(index: number, definition: UnifiedToolDefinition): void {
+      append({ ...scope, type: "mcp/tools_added", toolCallEventId: ids[index], tools: [{
+        definition, entry: { name: definition.name, serverId: "fixture", originalToolName: definition.name, estimatedTokens: 10, lastCalledAt: 0 },
+      }] })
+    }
+
+    append({ ...scope, type: "mcp/tools_removed", toolCallEventId: ids[1], toolNames: [old.name] })
+    addTool(1, second)
+    addTool(3, { ...fallback, inputSchema: { type: "object" } })
+    addTool(4, fallback)
+    addTool(0, first)
+    for (const index of [1, 2, 3, 4]) {
+      append({ ...scope, type: "tool/result", toolCallEventId: ids[index], toolCallId: calls[index].toolCallId,
+        blockId: `block_${index}`, result: { status: "success", content: [{ type: "text", text: "internal search result" }] } })
+    }
+    append({ turn: 2, step: 1, type: "assistant/message", model: { ...request.model, name: "deepseek-v4-pro" }, message: {
+      id: "message_2", role: "assistant", content: [{ type: "tool_call", toolCallId: "call_mcp", name: first.name, arguments: { first: 1 } }],
+    } })
+    append({ turn: 2, step: 1, type: "tool/result", toolCallEventId: "mcp_event", toolCallId: "call_mcp", blockId: "mcp_block",
+      result: { status: "success", content: [{ type: "text", text: "MCP result" }] } })
+
+    const history = modelHistory("system", log)
+    history.mcpBaseline.push(old)
+    const added = history.events.filter((event) => event.type === "mcp/tools_added")
+    assert.deepEqual(added[0].extension, { name: "DeepSeek", protocol: "responses",
+      payloadJson: JSON.stringify({ toolCallEventId: ids[1], toolCallId: calls[1].toolCallId }) })
+    added[1].extension!.payloadJson = JSON.stringify({ toolCallEventId: ids[0], toolCallId: calls[3].toolCallId })
+    await collect(adapter.stream({ ...request, context: { history } }, signal))
+    const body = provider.requests[2].body
+    assert.deepEqual(body.tools, [expectedSearch, { type: "function", name: old.name, parameters: old.inputSchema, strict: false },
+      { type: "function", name: fallback.name, parameters: fallback.inputSchema, strict: false }])
+    assert.deepEqual(body.input, [
+      { type: "reasoning", content: [{ type: "reasoning_text", text: THINKING }] },
+      ...native.slice(0, 4).map(({ id: _id, status: _status, ...item }) => item),
+      { type: "tool_search_output", execution: "client", call_id: "call_second", tools: [
+        { type: "function", name: second.name, parameters: second.inputSchema, strict: false },
+      ] },
+      { type: "tool_search_output", execution: "client", call_id: "call_first", tools: [
+        { type: "function", name: first.name, parameters: first.inputSchema, strict: false },
+      ] },
+      { type: "tool_search_output", execution: "client", call_id: "call_empty", tools: [] },
+      { type: "tool_search_output", execution: "client", call_id: "call_fallback", tools: [] },
+      { type: "function_call", call_id: "call_mcp", name: first.name, arguments: '{"first":1}' },
+      { type: "function_call_output", call_id: "call_mcp", output: "MCP result" },
+    ])
+
+    const pro = { ...model, name: "deepseek-v4-pro" }
+    const normal = vendor.buildRequest({ ...request, model: { ...request.model, name: pro.name }, context: { history } }, { modelConfig: pro })
+    assert.equal(normal.protocol, "responses")
+    assert.ok(normal.params.tools?.some((tool) => tool.type === "function" && tool.name === "mcp_load_tools"))
+    assert.ok(normal.params.tools?.some((tool) => tool.type === "function" && tool.name === first.name))
+    assert.ok(!normal.params.tools?.some((tool) => tool.type === "function" && tool.name === old.name))
+    assert.ok(!JSON.stringify(normal.params.input).includes("tool_search_output"))
+    for (const purpose of [undefined, "summary"] as const) {
+      const explicit = vendor.buildRequest({ ...request, context: { purpose, messages: [{ role: "system", content: "explicit" }] } }, { modelConfig: model })
+      assert.equal(explicit.protocol, "responses")
+      assert.deepEqual(explicit.params.tools?.map((tool) => tool.type), ["function", "function", "function"])
+    }
+
+    append({ type: "summary/end", turn: 3, summaryId: "summary_1", fromEventSeq: 1, throughEventSeq: log.length,
+      summary: "Compressed history", baseline: { agentsmd: { path: "", hash: "", content: "" },
+        skills: { content: "", entries: [], descriptions: {} }, mcp: [first] } })
+    const resumed = vendor.buildRequest({ ...request, context: { history: modelHistory("system", log) } }, { modelConfig: model })
+    assert.equal(resumed.protocol, "responses")
+    assert.deepEqual(resumed.params.input, [{ role: "user", content: "Compressed history" }])
+    assert.deepEqual(resumed.params.tools?.map((tool) => tool.type === "function" ? tool.name : tool.type), ["tool_search", first.name])
+  } finally {
+    await provider.close()
+  }
+}
+
 /** 逐个验证内置 DeepSeek 端点的适配器分支。 */
 async function main(): Promise<void> {
   for (const provider of DEEPSEEK_PROVIDERS) {
     const model = provider.models[0]
     assert.ok(model.reasoningField && model.reasoningLevels)
-    await verifyProtocol({
+    const config: ModelConfig = {
       ...model, protocol: provider.protocol, providerId: "relay", modelId: "test",
       reasoningField: model.reasoningField, reasoningLevels: [...model.reasoningLevels, "none"],
-    })
+    }
+    await verifyProtocol(config)
+    if (config.protocol === "responses") await verifyDeferredTools(config)
   }
   console.log("DeepSeek Adapter 三种协议测试通过")
 }

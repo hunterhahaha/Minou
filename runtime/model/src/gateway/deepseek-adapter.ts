@@ -3,7 +3,16 @@ import {buildChatRequest, mapChatStream} from "./deepseek/openai-chat-completion
 import {buildMessagesRequest, mapMessagesStream} from "./deepseek/anthropic-messages-adapter.ts"
 import {buildResponsesRequest, mapResponsesStream} from "./deepseek/openai-responses-adapter.ts"
 import {invalidRequest} from "../shared.ts"
-import type {ModelStreamEvent, UnifiedModelRequest} from "../types.ts"
+import type {ModelHistory, ModelStreamEvent, UnifiedModelRequest} from "../types.ts"
+
+/**
+ * 选择 Flash Responses 正常 Step 的有序历史，供请求和流解析使用同一启用条件。
+ * @param request 本次请求的实际 API 模型名和上下文。
+ * @returns 启用延迟载入时的历史；显式消息请求和其他模型返回 undefined。
+ */
+function deferredToolHistory(request: UnifiedModelRequest): ModelHistory | undefined {
+    return request.model.name === "deepseek-flash" ? request.context.history : undefined
+}
 
 /** DeepSeek 三种兼容协议的请求和响应转换器。 */
 export class DeepSeekAdapter implements ModelConverter {
@@ -22,7 +31,7 @@ export class DeepSeekAdapter implements ModelConverter {
             case "chat_completions":
                 return {protocol: "chat_completions", params: buildChatRequest(request, modelConfig, thinking)}
             case "responses":
-                return {protocol: "responses", params: buildResponsesRequest(request, modelConfig, thinkingDisabled)}
+                return {protocol: "responses", params: buildResponsesRequest(request, modelConfig, thinkingDisabled, deferredToolHistory(request))}
             case "anthropic_messages":
                 return {
                     protocol: "anthropic_messages",
@@ -51,7 +60,7 @@ export class DeepSeekAdapter implements ModelConverter {
             case "chat_completions":
                 return mapChatStream(raw.events)
             case "responses":
-                return mapResponsesStream(raw.events)
+                return mapResponsesStream(raw.events, deferredToolHistory(request) !== undefined)
             case "anthropic_messages":
                 return mapMessagesStream(raw.events, request.context.purpose !== "summary")
         }

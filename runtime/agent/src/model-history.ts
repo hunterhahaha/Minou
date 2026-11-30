@@ -1,4 +1,4 @@
-import type { ModelHistory, ModelHistoryEvent, ModelTextBlock } from "../../model/src/types.ts"
+import type { AssistantContentBlock, ModelHistory, ModelHistoryEvent, ModelTextBlock } from "../../model/src/types.ts"
 import type { McpToolChangeInput, SessionEvent } from "../../session/src/events.ts"
 import type { MCPLoadResult } from "../../mcp/src/manager.ts"
 
@@ -11,6 +11,8 @@ import type { MCPLoadResult } from "../../mcp/src/manager.ts"
 export function modelHistory(system: string, events: readonly SessionEvent[]): ModelHistory {
   const summary = events.filter((event) => event.type === "summary/end").at(-1)
   const history: ModelHistoryEvent[] = []
+  const callsByEventId = new Map<string, Extract<AssistantContentBlock, { type: "tool_call" }>>()
+  const searchIdsByStep = new Map<string, string>()
   for (const event of events) {
     const { seq } = event
     if (summary !== undefined && seq < summary.seq) continue
@@ -18,14 +20,44 @@ export function modelHistory(system: string, events: readonly SessionEvent[]): M
       case "summary/end": history.push({ seq, type: event.type, summary: event.summary }); break
       case "context_update": history.push({ seq, type: event.type, content: event.content }); break
       case "user/message": history.push({ seq, type: event.type, content: event.message.content }); break
-      case "assistant/message": history.push({ seq, type: event.type, content: event.message.content, finishReason: event.finishReason }); break
+      case "assistant/block_end": {
+        const { block } = event
+        if (block.type !== "tool_call") break
+        if (block.replay) callsByEventId.set(event.eventId, block)
+        if (block.name === "tool_search") searchIdsByStep.set(`${event.turn}/${event.step}/${block.toolCallId}`, event.eventId)
+        break
+      }
+      case "assistant/message": {
+        const content = event.message.content
+        const toolCallEventIds: Record<number, string> = {}
+        for (const [index, block] of content.entries()) {
+          if (block.type !== "tool_call" || block.name !== "tool_search") continue
+          const id = searchIdsByStep.get(`${event.turn}/${event.step}/${block.toolCallId}`)
+          if (id !== undefined) toolCallEventIds[index] = id
+        }
+        history.push({ seq, type: event.type, content, finishReason: event.finishReason,
+          ...(Object.keys(toolCallEventIds).length > 0 ? { toolCallEventIds } : {}),
+        })
+        break
+      }
       case "tool/result": history.push({
         seq, type: event.type, turn: event.turn, step: event.step,
         toolCallEventId: event.toolCallEventId, toolCallId: event.toolCallId,
         content: event.result.content.filter((block): block is ModelTextBlock => block.type === "text"),
         isError: event.result.status === "error",
       }); break
-      case "mcp/tools_added": history.push({ seq, type: event.type, turn: event.turn, step: event.step, definitions: event.tools.map(({ definition }) => definition) }); break
+      case "mcp/tools_added": {
+        const { turn, step, toolCallEventId } = event
+        const block = callsByEventId.get(toolCallEventId)
+        const replay = block?.replay
+        history.push({ seq, type: event.type, turn, step, definitions: event.tools.map(({ definition }) => definition),
+          ...(block && replay ? { extension: {
+            name: replay.name, protocol: replay.protocol,
+            payloadJson: JSON.stringify({ toolCallEventId, toolCallId: block.toolCallId }),
+          } } : {}),
+        })
+        break
+      }
       case "mcp/tools_removed": history.push({ seq, type: event.type, turn: event.turn, step: event.step, toolNames: event.toolNames }); break
     }
   }
