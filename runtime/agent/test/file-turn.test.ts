@@ -119,6 +119,7 @@ async function run(scenario: Scenario): Promise<SessionEvent[]> {
     sessionState: {
       readSettings: async () => ({ sandboxMode: "sandbox-full-access" }),
       readLatestContextTokens: async () => 0,
+      readUsage: async () => ({ totalTokens: 0, inputTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheHitRate: 0, latestContextTokens: 0, contextUsageRate: 0 }),
       synchronizeUsage: async () => {},
       readLoadedMCPTools: async () => [],
       writeLoadedMCPTools: async () => {},

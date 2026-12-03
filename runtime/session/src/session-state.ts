@@ -53,6 +53,8 @@ export const DEFAULT_SESSION_SANDBOX_MODE: SandboxMode = "sandbox-read-only"
 
 /** Session Meta usage 的 V1 派生结构。 */
 export interface RealUsage {
+  /** Session 内普通请求已记录的总 Token 之和。 */
+  totalTokens: number
   /** Session 内累计未命中缓存且未写入缓存的输入 Token。 */
   inputTokens: number
   /** Session 内累计缓存读取 Token。 */
@@ -212,6 +214,12 @@ export interface FileSessionState {
    */
   readLatestContextTokens(): Promise<number>
   /**
+   * 读取已持久化的完整会话用量。
+   * @returns 当前 Session Meta 的用量快照。
+   * @throws Error 当 Meta 不可读或无效时抛出。
+   */
+  readUsage(): Promise<RealUsage>
+  /**
    * 按权威 assistant/message Usage 幂等同步 Meta，仅替换 usage，不修改其他派生状态。
    * @returns Meta 已包含全部已提交正常 Usage 后解析；重复调用不会重复累计。
    * @throws Error 日志或 Meta 读写失败；事件仍为恢复依据，调用方应终止当前 Turn。
@@ -311,6 +319,7 @@ export interface FileSessionState {
 export type SessionId = string
 
 const EMPTY_USAGE: RealUsage = {
+  totalTokens: 0,
   inputTokens: 0,
   cacheHitTokens: 0,
   cacheMissTokens: 0,
@@ -567,6 +576,7 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
 
   return {
     readLatestContextTokens: () => runSerialized(queue, async () => readRequiredMeta(paths).usage.latestContextTokens),
+    readUsage: () => runSerialized(queue, async () => readRequiredMeta(paths).usage),
     synchronizeUsage: () => runSerialized(queue, async () => {
       const usage = rebuildUsage(await options.readEvents() as SessionEvent[])
       const meta = readRequiredMeta(paths)
@@ -821,6 +831,7 @@ function rebuildUsage(events: readonly SessionEvent[]): RealUsage {
   const usage: RealUsage = { ...EMPTY_USAGE }
   for (const event of events) {
     if (event.type !== "assistant/message" || event.usage === undefined) continue
+    usage.totalTokens += event.usage.totalTokens ?? 0
     usage.inputTokens += event.usage.inputTokens
     usage.cacheHitTokens += event.usage.cacheReadTokens ?? 0
     usage.cacheMissTokens += event.usage.cacheWriteTokens ?? 0
@@ -1204,6 +1215,7 @@ function isSessionContextState(value: unknown): value is SessionContextState {
  */
 function isRealUsage(value: unknown): value is RealUsage {
   return isRecord(value)
+    && isNonNegativeNumber(value.totalTokens)
     && isNonNegativeNumber(value.inputTokens)
     && isNonNegativeNumber(value.cacheHitTokens)
     && isNonNegativeNumber(value.cacheMissTokens)

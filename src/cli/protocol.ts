@@ -2,11 +2,11 @@
 import { randomUUID } from "node:crypto"
 import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { resolve } from "node:path"
-import type { ModelRef, Usage } from "../../runtime/model/src/types.ts"
+import type { ModelRef } from "../../runtime/model/src/types.ts"
 import type { MCPConfig } from "../../runtime/mcp/src/types.ts"
 import type { SessionEvent } from "../../runtime/session/src/events.ts"
 import { SANDBOX_MODES } from "../../runtime/session/src/session-state.ts"
-import type { SandboxMode } from "../../runtime/session/src/session-state.ts"
+import type { RealUsage, SandboxMode } from "../../runtime/session/src/session-state.ts"
 import { checkConfig } from "../main/config-schema.ts"
 
 /** 自动审批的固定工具组；只影响已触发的审批。 */
@@ -66,25 +66,13 @@ export class CliInputError extends Error {
   constructor(message: string) { super(message); this.name = "CliInputError" }
 }
 
-/** 仅输出已报告的统一用量；缓存和 reasoning 缺失时不补零。 */
-export interface PublicUsage {
-  /** 此次请求的未缓存输入。 */ input_tokens: number
-  /** 此次请求的输出，包含 reasoning。 */ output_tokens: number
-  /** 厂商可确定的总量。 */ total_tokens?: number
-  /** 此次请求的缓存读取。 */ cache_read_tokens?: number
-  /** 此次请求的缓存写入。 */ cache_write_tokens?: number
-  /** 输出中的 reasoning 子集。 */ reasoning_tokens?: number
-}
-
 /** 根据已提交事件累计的 Run 指标和最后一条公开回答。 */
 export interface RunStatistics {
   /** 实际已提交的 Turn 数。 */ turns: number
   /** 实际已提交的 Step 数。 */ steps: number
   /** 已结束工具调用块数量，包含拒绝和失败调用。 */ toolCalls: number
   /** 已提交的 Assistant Message 数量。 */ messages: number
-  /** 报告了权威 Usage 的消息数量。 */ reportedUsage: number
   /** 最后一条 Assistant Message 的文本。 */ answer: string
-  /** 最近一条报告了 Usage 的 Assistant Message 的用量。 */ usage?: Usage
 }
 
 /** 可选写入 JSON 文件的最终运行结果。 */
@@ -99,13 +87,9 @@ export interface RunResult {
   /** 本次事件日志数据库的绝对路径；初始化前失败时为 null。 */ event_log_path: string | null
   /** 已提交事件派生的指标。 */
   metrics: {
-    turns: number; steps: number; tool_calls: number; duration_ms: number; usage: PublicUsage | null
-    /** 本次运行有 Step，且每个 Step 都报告了 Usage。 */
-    usage_complete: boolean
-    /** 本次运行中报告了 Usage 的 Step 数。 */
-    usage_reported_steps: number
-    /** 用量来自本次运行最近一次报告 Usage 的 Agent 请求。 */
-    usage_scope: "latest_reported_agent_request"
+    turns: number; steps: number; tool_calls: number; duration_ms: number
+    /** 持久化的会话用量；无法读取时为 null。 */
+    usage: RealUsage | null
   }
   /** 仅公开稳定错误码和阶段说明。 */ error?: { code: string; stage: string; message: string }
 }
@@ -295,10 +279,10 @@ async function readJson(path: string): Promise<unknown> {
  *
  * @returns 本次运行的空统计状态。
  */
-export function createStatistics(): RunStatistics { return { turns: 0, steps: 0, toolCalls: 0, messages: 0, reportedUsage: 0, answer: "" } }
+export function createStatistics(): RunStatistics { return { turns: 0, steps: 0, toolCalls: 0, messages: 0, answer: "" } }
 
 /**
- * 从已经持久化的权威事件更新指标，每条事件调用一次。新报告的 Usage 覆盖此前的用量。
+ * 从已持久化的事件更新运行计数和最后一条回答，每条事件调用一次。
  * @param state 本次 Run 的统计状态。
  * @param event 已提交内部事件。
  */
@@ -309,30 +293,9 @@ export function observeEvent(state: RunStatistics, event: SessionEvent): void {
   if (event.type === "assistant/message") {
     state.messages++
     state.answer = event.message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n\n")
-    if (event.usage !== undefined) {
-      state.reportedUsage++
-      state.usage = event.usage
-    }
   }
 }
 
-
-/**
- * 将最近一次报告的 Usage 转为公共输出字段，保留未报告状态。
- *
- * @param usage 最近一条报告了 Usage 的 Assistant Message 的用量。
- * @returns 公共字段名，缺失字段保持缺失。
- */
-export function mapUsage(usage?: Usage): PublicUsage | null {
-  if (!usage) return null
-  return {
-    input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
-    ...(usage.totalTokens === undefined ? {} : { total_tokens: usage.totalTokens }),
-    ...(usage.cacheReadTokens === undefined ? {} : { cache_read_tokens: usage.cacheReadTokens }),
-    ...(usage.cacheWriteTokens === undefined ? {} : { cache_write_tokens: usage.cacheWriteTokens }),
-    ...(usage.reasoningTokens === undefined ? {} : { reasoning_tokens: usage.reasoningTokens }),
-  }
-}
 
 /**
  * 将内部结束原因映射为公共执行状态。

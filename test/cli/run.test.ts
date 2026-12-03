@@ -156,8 +156,6 @@ async function main(): Promise<void> {
     assert.equal(normal.result.answer, "answer")
     assert.equal(normal.result.metrics.turns, 1)
     assert.equal(normal.result.metrics.steps, 1)
-    assert.equal(normal.result.metrics.usage?.input_tokens, 7)
-    assert.equal(normal.result.metrics.usage_complete, true)
     assert.equal(normal.result.model?.reasoningLevel, "low")
     assert.equal(normal.requests[0].model, "fake-api-model")
     assert.equal(normal.requests[0].reasoning_effort, "low")
@@ -169,7 +167,12 @@ async function main(): Promise<void> {
     assert.equal(messages.length, 1)
     assert.equal(messages[0].contextWindow, 128000)
     const meta = readSessionMeta(paths.metaDatabasePath, "default", messages[0].sessionId) as SessionMeta
+    assert.deepEqual(normal.result.metrics.usage, meta.usage)
+    for (const field of ["usage_complete", "usage_reported_steps", "usage_scope"]) {
+      assert.equal(Object.hasOwn(normal.result.metrics, field), false)
+    }
     assert.deepEqual(meta.usage, {
+      totalTokens: 12,
       inputTokens: 7, cacheHitTokens: 3, cacheMissTokens: 0, cacheHitRate: 3 / 10,
       latestContextTokens: 12, contextUsageRate: 12 / 128000,
     })
@@ -281,9 +284,8 @@ async function main(): Promise<void> {
       assert.equal(outcome.events.some((event) => event.type === "approval/result"), item.approval)
       assert.equal(outcome.result.metrics.tool_calls, 1)
       assert.equal(outcome.result.metrics.steps, 2)
-      assert.equal(outcome.result.metrics.usage?.input_tokens, 7)
-      assert.equal(outcome.result.metrics.usage?.output_tokens, 2)
-      assert.equal(outcome.result.metrics.usage_scope, "latest_reported_agent_request")
+      assert.equal(outcome.result.metrics.usage?.inputTokens, 14)
+      assert.equal(outcome.result.metrics.usage?.totalTokens, 24)
       assert.ok(outcome.stdout.includes("private-tool-payload"))
       const db = new DatabaseSync(outcome.result.event_log_path!, { readOnly: true })
       const events = db.prepare("SELECT event_json FROM session_events ORDER BY seq").all().map((row) => JSON.parse(row.event_json as string))
@@ -317,8 +319,7 @@ async function main(): Promise<void> {
       assert.equal(auto.requests.length, 3)
       assert.equal(auto.result.metrics.turns, 1)
       assert.equal(auto.result.metrics.steps, 2)
-      assert.equal(auto.result.metrics.usage?.total_tokens, 12)
-      assert.equal(auto.result.metrics.usage_complete, true)
+      assert.equal(auto.result.metrics.usage?.totalTokens, 24)
     }
     const limited = await run(["--max-steps", "1"], (_body, _attempt, response) => reply(response, [{ name: "read", args: { path: inside } }], ""))
     assert.equal(limited.code, 10)
@@ -333,6 +334,7 @@ async function main(): Promise<void> {
     assert.equal(missing.code, 2)
     assert.equal(missing.requests.length, 0)
     assert.equal(missing.result.metrics.turns, 0)
+    assert.equal(missing.result.metrics.usage, null)
     assert.ok(missing.result.event_log_path)
 
     const routingPreload = join(root, "adapter-routing.cjs")
@@ -372,15 +374,14 @@ router.MODEL_ADAPTER_REGISTRY = {
       else { response.writeHead(400); response.end(JSON.stringify({ error: { message: "failed after write" } })) }
     })
     assert.equal(failedAfterWrite.code, 1)
-    assert.equal(failedAfterWrite.result.metrics.usage_complete, false, "失败 Step 未报告 Usage 时不能标为完整统计")
+    assert.equal(failedAfterWrite.result.metrics.usage?.totalTokens, 12, "后续请求失败时仍返回已保存的会话用量")
     const failedLog = new DatabaseSync(join(failedAfterWrite.result.record_directory!, "events.sqlite"), { readOnly: true })
     const recordedTypes = failedLog.prepare("SELECT type FROM session_events ORDER BY seq").all().map((row) => row.type)
     failedLog.close()
     assert.ok(recordedTypes.includes("turn/file_changes"), "模型失败也必须保存已执行的文件变化记录")
     const mixedUsage = await run([], (_body, attempt, response) => attempt === 1
       ? reply(response, [{ name: "read", args: { path: inside } }], "", "tool_calls", false) : reply(response))
-    assert.equal(mixedUsage.result.metrics.usage_complete, false)
-    assert.equal(mixedUsage.result.metrics.usage_reported_steps, 1)
+    assert.deepEqual(mixedUsage.result.metrics.usage, meta.usage)
 
     const skill = join(paths.rootDir, "skills", "fixture-skill")
     await mkdir(skill, { recursive: true })
@@ -550,7 +551,10 @@ router.MODEL_ADAPTER_REGISTRY = {
     const timed = await run(["--timeout", "1"], hanging)
     assert.equal(timed.code, 124)
     assert.equal(timed.result.stop_reason, "timeout")
-    assert.equal(timed.result.metrics.usage, null)
+    assert.deepEqual(timed.result.metrics.usage, {
+      totalTokens: 0, inputTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0,
+      cacheHitRate: 0, latestContextTokens: 0, contextUsageRate: 0,
+    })
     const preload = join(root, "signal.cjs")
     // Windows 的 child.kill 会直接终止进程；用真实 CLI 进程中的信号事件验证监听和收尾路径。
     await writeFile(preload, "const write=process.stdout.write; let sent=false; process.stdout.write=function(chunk,...args){ const result=write.call(this,chunk,...args); if(!sent && String(chunk).includes('step/start')){sent=true;setTimeout(()=>process.emit('SIGTERM'),100);} return result; };")

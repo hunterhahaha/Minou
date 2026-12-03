@@ -163,6 +163,7 @@ function fixture(
     },
     sessionState: {
       readLatestContextTokens: async () => 0,
+      readUsage: async () => ({ totalTokens: 0, inputTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheHitRate: 0, latestContextTokens: 0, contextUsageRate: 0 }),
       synchronizeUsage: async () => {},
       readLoadedMCPTools: async () => [],
       writeLoadedMCPTools: async () => {},

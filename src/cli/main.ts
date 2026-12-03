@@ -38,7 +38,7 @@ import { createTurnModelAdapter } from "../main/model-adapters.ts"
 import { listProviders, readDefaultModel } from "../main/provider-store.ts"
 import { estimateLocalTokens } from "../main/token-estimator.ts"
 import {
-  CLI_HELP, CliInputError, createStatistics, exitCode, mapUsage, observeEvent,
+  CLI_HELP, CliInputError, createStatistics, exitCode, observeEvent,
   readCliInput, readContinueInput, resultStatus, writeOutputFile,
 } from "./protocol.ts"
 import type { RunRequest, RunResult, StopReason, ToolGroup } from "./protocol.ts"
@@ -150,6 +150,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   let eventLogPath: string | null = null
   let eventLog: FileSessionEventLog | undefined
   let synchronizeUsage: (() => Promise<void>) | undefined
+  let readSessionUsage: ReturnType<typeof createFileSessionState>["readUsage"] | undefined
   let fileTracker: TurnFileChangeTracker | undefined
   let reason: StopReason | undefined
   let error: RunResult["error"]
@@ -386,6 +387,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     } else {
       await sessionState.initializeSession()
     }
+    readSessionUsage = sessionState.readUsage
     checkStopped()
     const baseline = await resolveCurrentBaseline()
     const comparison = await sessionState.readContextComparisonState()
@@ -535,13 +537,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
   }
   if (outputJsonPath !== undefined) {
+    let usage: RunResult["metrics"]["usage"] = null
+    try { usage = await readSessionUsage?.() ?? null }
+    catch {
+      reason = "error"
+      error ??= { code: "USAGE_READ_FAILED", stage: "output", message: "无法读取已保存的会话用量。" }
+    }
     const finalReason = reason ?? "error"
     const result: RunResult = {
       session_id: sessionId, status: resultStatus(finalReason), stop_reason: finalReason,
       answer: statistics.answer, answer_complete: finalReason === "finished", model, record_directory: recordDirectory, event_log_path: eventLogPath,
       metrics: { turns: statistics.turns, steps: statistics.steps, tool_calls: statistics.toolCalls, duration_ms: Math.round(performance.now() - startedAt),
-        usage: mapUsage(statistics.usage), usage_complete: statistics.steps > 0 && statistics.reportedUsage === statistics.steps,
-        usage_reported_steps: statistics.reportedUsage, usage_scope: "latest_reported_agent_request" },
+        usage },
       ...(error ? { error } : {}),
     }
     try {

@@ -37,7 +37,7 @@ function response(text: string, tokens = 10, tool = false, toolName = "read"): M
   return [
     { type: "block_start", index: 0, blockType: tool ? "tool_call" : "text" },
     { type: "block_end", index: 0, block: tool ? { type: "tool_call", toolCallId: text, name: toolName, arguments: { path: text } } : { type: "text", text } },
-    { type: "stream_end", completion: tool ? "tool_calls" : "finished", usage: { inputTokens: tokens - 3, cacheReadTokens: 2, cacheWriteTokens: 1, outputTokens: 4 } },
+    { type: "stream_end", completion: tool ? "tool_calls" : "finished", usage: { inputTokens: tokens - 3, cacheReadTokens: 2, cacheWriteTokens: 1, outputTokens: 4, totalTokens: tokens + 4 } },
   ]
 }
 
@@ -166,9 +166,9 @@ async function testImmediateUsage(root: string): Promise<void> {
       ended++
       assert.deepEqual(h.meta().usage, ended === 1
         ? { inputTokens: firstInput - 3, cacheHitTokens: 2, cacheMissTokens: 1, cacheHitRate: 2 / firstInput,
-          latestContextTokens: HIGH, contextUsageRate: HIGH / 128000 }
+          totalTokens: HIGH, latestContextTokens: HIGH, contextUsageRate: HIGH / 128000 }
         : { inputTokens: firstInput + 4, cacheHitTokens: 4, cacheMissTokens: 2, cacheHitRate: 4 / (firstInput + 10),
-          latestContextTokens: 14, contextUsageRate: 14 / 128000 })
+          totalTokens: HIGH + 14, latestContextTokens: 14, contextUsageRate: 14 / 128000 })
     }
     return written
   }

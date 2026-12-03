@@ -171,6 +171,7 @@ async function testDerivedRepair(root: string): Promise<void> {
   assert.equal(meta.name, "已命名")
   assert.deepEqual(meta.currentModel, OTHER_MODEL)
   assert.deepEqual(meta.usage, {
+    totalTokens: 0,
     inputTokens: 10, cacheHitTokens: 5, cacheMissTokens: 2, cacheHitRate: 5 / 17,
     latestContextTokens: 19, contextUsageRate: 19 / 200,
   })
