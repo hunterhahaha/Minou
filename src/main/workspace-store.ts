@@ -62,6 +62,9 @@ interface SessionRow {
   updated_at: string
 }
 
+/** 工作区数据库的每个连接等待 SQLite 锁的最长时间，单位为毫秒。 */
+const WORKSPACE_LOCK_TIMEOUT_MS = 2_000
+
 const CREATE_GROUPS = `CREATE TABLE IF NOT EXISTS workspace_groups (
   group_id TEXT PRIMARY KEY,
   version INTEGER NOT NULL,
@@ -87,7 +90,7 @@ const CREATE_SESSIONS = `CREATE TABLE IF NOT EXISTS workspace_sessions (
 ) STRICT`
 
 /**
- * 打开工作区数据库，在操作结束后关闭连接。
+ * 打开工作区数据库并配置锁等待，在操作结束后关闭连接。
  * @param databasePath 数据库的绝对路径。
  * @param readOnly 是否只读打开，避免查询时意外创建缺失数据库。
  * @param operation 使用连接完成的同步操作。
@@ -104,7 +107,7 @@ function withDatabase<T>(
   }
   let db: DatabaseSync
   try {
-    db = new DatabaseSync(databasePath, { readOnly })
+    db = new DatabaseSync(databasePath, { readOnly, timeout: WORKSPACE_LOCK_TIMEOUT_MS })
   } catch (error) {
     throw new Error(`无法打开工作区数据库：${databasePath}`, { cause: error })
   }

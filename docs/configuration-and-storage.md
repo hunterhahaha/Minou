@@ -233,6 +233,8 @@ JMESPath 输出只检查顶层为数组，直接包装成 `{ results }`；条目
 
 后两张表以 `(group_id, position)` 为主键，外键指向分组并级联删除。`default` 是固定分组身份，其余 Project 身份为 UUID。初始化创建缺失表，并仅在缺少 default 行时补入空分组，不回填既有 Project 内容；读取缺失 Project 报错，不回退到旧 JSON。
 
+桌面端和 CLI 打开工作区数据库连接时均设置 2 秒的 SQLite 锁等待，启动初始化的首个事务同样使用这一设置。
+
 Project 的更新时间由写入方提供，列表按更新时间倒序排列；对话索引保存名称、创建和更新时间，不保存 Skill 或会话正文。Session 正文和 Meta 分别在另外两份共享数据库中。
 
 ## events.sqlite 与 meta.sqlite

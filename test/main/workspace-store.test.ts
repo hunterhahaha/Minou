@@ -14,12 +14,28 @@ import {
 const FIRST_ID = "00000000-0000-4000-8000-000000000017"
 const SECOND_ID = "00000000-0000-4000-8000-000000000018"
 
+/** 验证初始化等待另一连接的写锁，超时后报错，释放后可重试。
+ * @param path 已初始化的工作区数据库绝对路径。
+ */
+function assertInitializationWaitsForWriteLock(path: string): void {
+  const writer = new DatabaseSync(path)
+  try {
+    writer.exec("BEGIN IMMEDIATE")
+    const startedAt = performance.now()
+    assert.throws(() => initializeWorkspaceDatabase(path), /无法初始化工作区数据库/)
+    assert.ok(performance.now() - startedAt >= 1_900, "初始化应等待写锁，而不是立即失败")
+  } finally {
+    writer.close()
+  }
+  initializeWorkspaceDatabase(path)
+}
+
 async function main(): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), "minou-workspace-store-"))
   try {
     const path = join(directory, "workspace.sqlite")
     initializeWorkspaceDatabase(path)
-    initializeWorkspaceDatabase(path)
+    assertInitializationWaitsForWriteLock(path)
     assert.deepEqual(readDefaultWorkspace(path), { version: 1, sessions: [] })
     assert.deepEqual(listProjectWorkspaces(path), [])
     assert.throws(() => readProjectWorkspace(path, FIRST_ID), /项目损坏/)
