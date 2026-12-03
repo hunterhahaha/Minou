@@ -15,6 +15,9 @@ import type { SessionMeta } from "./session-state.ts"
 /** 新建 Session 的固定显示名称。 */
 export const INITIAL_SESSION_NAME = "新对话"
 
+/** 共享 Meta 数据库的每个连接等待 SQLite 锁的最长时间，单位为毫秒。 */
+const META_LOCK_TIMEOUT_MS = 2_000
+
 const CREATE_META_TABLE = `CREATE TABLE session_meta (
   project_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
@@ -88,7 +91,7 @@ export function initializeSessionMetaDatabase(databasePath: string): void {
     if (!isNodeError(error) || error.code !== "ENOENT") throw error
   }
   if (!exists) {
-    const db = new DatabaseSync(path)
+    const db = new DatabaseSync(path, { timeout: META_LOCK_TIMEOUT_MS })
     try {
       db.exec(CREATE_META_TABLE)
       db.exec("PRAGMA user_version = 2")
@@ -243,7 +246,7 @@ function withDatabase<T>(databasePath: string, readOnly: boolean, operation: (db
   const path = requireDatabasePath(databasePath)
   let db: DatabaseSync
   try {
-    db = new DatabaseSync(path, { readOnly })
+    db = new DatabaseSync(path, { readOnly, timeout: META_LOCK_TIMEOUT_MS })
   } catch (error) {
     throw new Error(`无法打开 Session Meta 数据库：${path}`, { cause: error })
   }
