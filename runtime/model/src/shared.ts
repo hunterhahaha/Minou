@@ -8,7 +8,7 @@
 import { createAbortError } from "../../error/src/abort.ts"
 import { normalizeModelError } from "../../error/src/normalizer.ts"
 import type { AppError } from "../../error/src/types.ts"
-import { streamWithRetry } from "../../network/src/retry.ts"
+import { isRetryableError, streamWithRetry } from "../../network/src/retry.ts"
 import { isReasoningLevels, renderReasoningField } from "./reasoning.ts"
 import type {
   ModelConfig,
@@ -257,9 +257,12 @@ export function resolveToolCallInput(value: unknown): unknown {
  * @returns 描述协议流中断原因的 Error 实例。
  */
 export function streamInterruptedError(protocol: Protocol): Error {
-  return new Error(`${protocol} 协议流在结束事件前中断`)
+  return new RetryableModelStreamError(`${protocol} 协议流在结束事件前中断`)
 }
 
+
+/** A protocol response failure that permits a fresh model attempt. */
+export class RetryableModelStreamError extends Error {}
 
 /** 重试与错误归一化 */
 
@@ -322,15 +325,19 @@ function isFirstContentDelta(event: ModelStreamEvent): boolean {
 export async function* runModelStream(
   attempt: (signal: AbortSignal) => AsyncIterable<ModelStreamEvent>,
   signal: AbortSignal,
-  retry = true,
+  retry: boolean | "caller" = true,
 ): AsyncGenerator<ModelStreamEvent> {
   try {
-    yield* streamWithRetry(attempt, { signal, isValidOutput: isFirstContentDelta, maxAttempts: retry ? undefined : 1 })
+    yield* streamWithRetry(attempt, { signal, isValidOutput: isFirstContentDelta, maxAttempts: retry === true ? undefined : 1 })
   } catch (error) {
     /** 已经是统一错误（例如请求校验失败）时原样抛出，避免被再次包装成 REQUEST_FAILED。 */
     if (isAppError(error)) throw error
     /** 调用方取消是权威信号：无论底层抛的是什么，都归一化为 CANCELLED。 */
     if (signal.aborted) throw normalizeModelError(createAbortError())
-    throw normalizeModelError(error)
+    const normalized = normalizeModelError(error)
+    if (retry === "caller" && (error instanceof RetryableModelStreamError || isRetryableError(error))) {
+      normalized.details = { ...normalized.details, retryable: true }
+    }
+    throw normalized
   }
 }

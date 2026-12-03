@@ -159,6 +159,11 @@ function fixture(
     eventLog: {
       readEvents: () => repairPorts.readEvents(),
       appendEvent: (input: SessionEventInput) => repairPorts.appendEvent(input),
+      appendAssistantResponse: async (...[blocks, message]: Parameters<import("../../session/src/events.ts").AppendAssistantResponse>) => {
+        const written = []
+        for (const event of [...blocks, message]) written.push(await repairPorts.appendEvent(event))
+        return written
+      },
       appendTurnStartAndUserMessage: overrides.appendTurnStartAndUserMessage,
     },
     sessionState: {
@@ -965,7 +970,7 @@ async function testRuntimeScopedCancellation(): Promise<void> {
  * @returns 新 Turn 正常完成且只回放已提交的块后解析。
  * @throws Error 当临时存储或运行失败时抛出；AssertionError 表示收尾顺序或继续行为不符合契约。
  */
-async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"): Promise<void> {
+async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash" | "retry"): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-interrupt-continue-"))
   const metaDatabasePath = join(root, "meta.sqlite")
   initializeSessionMetaDatabase(metaDatabasePath)
@@ -995,6 +1000,9 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
             throw createAbortError()
           }
           yield { type: "block_end", index: 0, block: { type: "thinking", text: "停止前的思考" } }
+          if (interruption === "retry") {
+            throw { source: "model", code: "REQUEST_FAILED", message: "interrupted", details: { retryable: true } }
+          }
           yield { type: "block_start", index: 1, blockType: "text" }
           yield { type: "block_delta", index: 1, delta: { type: "text", text: "崩溃前未完成的正文" } }
           reachedPartial()
@@ -1003,8 +1011,13 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
           yield { type: "stream_end", completion: "finished" }
           return
         }
-        assert.ok(requestMessages(request).some((message) => message.role === "assistant" &&
-          Array.isArray(message.content) && message.content.some((block) => block.type === "thinking" && block.text === "停止前的思考")))
+        if (interruption === "retry") {
+          const snapshot = await active!.readSnapshot()
+          assert.deepEqual(snapshot.streamEvents.map(({ type, streamSeq }) => [type, streamSeq]), [["assistant/stream_reset", 3]])
+          assert.equal(snapshot.events.at(-1)?.type, "step/start")
+        }
+        assert.equal(requestMessages(request).some((message) => message.role === "assistant" &&
+          Array.isArray(message.content) && message.content.some((block) => block.type === "thinking" && block.text === "停止前的思考")), interruption === "stop")
         yield { type: "block_start", index: 0, blockType: "text" }
         yield { type: "block_end", index: 0, block: { type: "text", text: "已继续" } }
         yield { type: "stream_end", completion: "finished" }
@@ -1021,22 +1034,32 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
   try {
     active = new SessionRuntime(options)
     const first = await active.startNewSession({ model: MODEL, content: MESSAGE })
+    if (interruption === "retry") {
+      assert.equal((await first.completion).stopped, false)
+      assert.equal(requests, 2)
+      const events = await active.readEvents() as SessionEvent[]
+      assert.deepEqual(events.map(({ type }) => type), [
+        "turn/start", "user/message", "step/start", "assistant/block_end", "assistant/message", "step/end", "turn/end",
+      ])
+      assert.doesNotMatch(JSON.stringify(events), /停止前的思考/)
+      assert.deepEqual((await active.readSnapshot()).streamEvents, [])
+      return
+    }
     if (interruption === "stop") {
       assert.equal((await first.completion).stopped, true)
     } else {
       const completion = assert.rejects(first.completion, /SessionRuntime 已关闭/)
       await Promise.race([partialReady, first.completion])
       const snapshot = await active.readSnapshot()
-      assert.deepEqual(snapshot.streamEvents.map(({ streamSeq, afterSeq }) => [streamSeq, afterSeq]), [[1, 3], [2, 3], [3, 4], [4, 4]])
-      assert.equal(snapshot.throughSeq, 4)
-      assert.equal(snapshot.events.at(-1)?.type, "assistant/block_end")
+      assert.deepEqual(snapshot.streamEvents.map(({ streamSeq, afterSeq }) => [streamSeq, afterSeq]), [[1, 3], [2, 3], [3, 3], [4, 3]])
+      assert.equal(snapshot.throughSeq, 3)
+      assert.equal(snapshot.events.at(-1)?.type, "step/start")
       const db = new DatabaseSync(options.databasePath, { readOnly: true })
       try {
         const rows = db.prepare("SELECT seq, type, event_json FROM session_events ORDER BY seq").all()
         assert.deepEqual(rows.map(({ seq, type }) => [seq, type]), [
-          [1, "turn/start"], [2, "user/message"], [3, "step/start"], [4, "assistant/block_end"],
+          [1, "turn/start"], [2, "user/message"], [3, "step/start"],
         ])
-        assert.equal(JSON.parse(String(rows[3].event_json)).block.text, "停止前的思考")
       } finally { db.close() }
       active.close()
       releasePartial()
@@ -1054,7 +1077,7 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
     assert.deepEqual(repaired.streamEvents, [])
     assert.doesNotMatch(JSON.stringify(repaired.events), /崩溃前未完成的正文|不应落库/)
     assert.deepEqual(repaired.events.filter((event) => event.type === "assistant/message").map((event) => event.message.content),
-      [[{ type: "thinking", text: "停止前的思考" }]])
+      interruption === "stop" ? [[{ type: "thinking", text: "停止前的思考" }]] : [])
     assert.deepEqual(await active.repairSession(), { lastTurn: 1 })
     assert.deepEqual(await active.readEvents(), repaired.events, "第二次恢复不再补写")
     if (stoppedEvents) assert.deepEqual(repaired.events, stoppedEvents, "主动停止已完成收尾")
@@ -1092,6 +1115,7 @@ async function main(): Promise<void> {
   await testRuntimeScopedCancellation()
   await testInterruptedThinkingCanContinue("stop")
   await testInterruptedThinkingCanContinue("crash")
+  await testInterruptedThinkingCanContinue("retry")
   console.log("session-runtime.test.ts: SessionRuntime 入口与恢复断言通过")
 }
 

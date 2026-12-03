@@ -1,6 +1,6 @@
 import type OpenAI from "openai"
 
-import { joinTextBlocks, parseToolCallArguments, reasoningRequestFragment, serializeToolCallArguments, splitSystemMessage, streamInterruptedError } from "../../shared.ts"
+import { joinTextBlocks, parseToolCallArguments, reasoningRequestFragment, serializeToolCallArguments, RetryableModelStreamError, splitSystemMessage, streamInterruptedError } from "../../shared.ts"
 import type { ModelCompletion, ModelConfig, ModelStreamEvent, UnifiedModelRequest } from "../../types.ts"
 import { convertChatCompletionsUsage } from "../../usage.ts"
 import type { ChatCompletionsUsageFields } from "../../usage.ts"
@@ -185,7 +185,7 @@ export async function* mapChatStream(chunks: AsyncIterable<OpenAI.ChatCompletion
 
   signal?.throwIfAborted()
   if (finishReason === undefined) throw streamInterruptedError("chat_completions")
-  if (finishReason === "stop" && calls.size > 0) throw new Error("百炼 Chat Completions 在工具调用完成前正常停止")
+  if (finishReason === "stop" && calls.size > 0) throw new RetryableModelStreamError("百炼 Chat Completions 在工具调用完成前正常停止")
   yield* closeText()
 
   const ends: Extract<ModelStreamEvent, { type: "block_end" }>[] = []
@@ -193,7 +193,7 @@ export async function* mapChatStream(chunks: AsyncIterable<OpenAI.ChatCompletion
     for (const { index, toolCallId, name, argumentsJson } of calls.values()) {
       const args = parseToolCallArguments(argumentsJson)
       if (!toolCallId || !name || !argumentsJson.trim() || !args || typeof args !== "object" || Array.isArray(args)) {
-        throw new Error("百炼 Chat Completions 返回了不完整的工具调用")
+        throw new RetryableModelStreamError("百炼 Chat Completions 返回了不完整的工具调用")
       }
       ends.push({ type: "block_end", index, block: { type: "tool_call", toolCallId, name, arguments: args } })
     }

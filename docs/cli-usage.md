@@ -221,6 +221,8 @@ node ".\dist\src\cli\main.js" run `
 
 `--outputjson` 的 `metrics.usage` 直接返回 Session Meta 保存的完整 `RealUsage`，字段为 `totalTokens`、`inputTokens`、`cacheHitTokens`、`cacheMissTokens`、`cacheHitRate`、`latestContextTokens` 和 `contextUsageRate`。会话已初始化但尚无用量时，七项均为零。会话尚未初始化或其用量无法读取时，`metrics.usage` 为 `null`。字段口径见[配置与持久化](configuration-and-storage.md)。
 
+模型请求在同一个 Step 内最多自动重试三次。JSONL 只输出已提交的响应，重试耗尽后通过原有失败结果报告。
+
 ## 9. 限制、取消与退出码
 
 | 情况 | `status` | `stop_reason` | 退出码 |

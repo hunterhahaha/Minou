@@ -71,6 +71,9 @@ async function main() {
   app.setPath("userData", join(profile, "electron"))
   const paths = await initializeConfigFiles(profile)
   await app.whenReady()
+  let retryFirstResponse = true
+  let releaseRetry = () => {}
+  const retryGate = new Promise((resolve) => { releaseRetry = resolve })
   const global = {
     resolveProjectContext: () => ({ workspaceInfo: "test", resolveCurrentBaseline: async () => ({
       agentsmd: { path: join(profile, "AGENTS.md"), hash: "test", content: "test" },
@@ -87,8 +90,15 @@ async function main() {
         yield { type: "stream_end", completion: "finished" }
         return
       }
-      modelUserInputs.push(...(request.context.history?.events.filter((event) => event.type === "user/message") ?? []))
       await loopGate
+      if (retryFirstResponse) {
+        retryFirstResponse = false
+        yield { type: "block_start", index: 0, blockType: "text" }
+        yield { type: "block_delta", index: 0, delta: { type: "text", text: "discarded-before-retry" } }
+        await retryGate
+        throw { source: "model", code: "REQUEST_FAILED", message: "interrupted", details: { retryable: true } }
+      }
+      modelUserInputs.push(...(request.context.history?.events.filter((event) => event.type === "user/message") ?? []))
       yield { type: "block_start", index: 0, blockType: "thinking" }
       yield { type: "block_delta", index: 0, delta: { type: "thinking", text: "" } }
       yield { type: "block_end", index: 0, block: { type: "thinking", text: "" } }
@@ -218,13 +228,15 @@ async function main() {
   await until(() => evaluate(`document.querySelector('.chat-page') !== null`))
   assert.equal(historyQueries, beforeReturn, "缓存命中不能查询历史 IPC")
   releaseLoop()
+  await until(() => evaluate("document.querySelector('.chat-messages').textContent.includes('discarded-before-retry')"))
+  releaseRetry()
+  await until(() => evaluate("!document.querySelector('.chat-messages').textContent.includes('discarded-before-retry')"))
   await until(() => evaluate(`Array.from(document.querySelectorAll('.assistant-text')).some(node => node.textContent === '本机流式正文')`))
   const db = new DatabaseSync(join(paths.rootDir, "events.sqlite"), { readOnly: true })
   try {
     const rows = db.prepare("SELECT seq, type, event_json FROM session_events ORDER BY seq").all()
-    assert.deepEqual(rows.map(({ seq }) => seq), [1, 2, 3, 4, 5])
-    assert.deepEqual(rows.map(({ type }) => type), ["turn/start", "user/message", "step/start", "assistant/block_end", "assistant/block_end"])
-    assert.deepEqual(rows.slice(3).map(({ event_json }) => JSON.parse(event_json).block.text), ["", "本机思考过程"])
+    assert.deepEqual(rows.map(({ seq }) => seq), [1, 2, 3])
+    assert.deepEqual(rows.map(({ type }) => type), ["turn/start", "user/message", "step/start"])
   } finally { db.close() }
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.thinking-detail code')].map(node => node.textContent)"), ["本机思考过程"], "运行中只显示带文字的思考")
   assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), 0, "运行中的正文不显示 AI 复制入口")

@@ -172,7 +172,7 @@ export function computeBackoffDelay(
  * @returns 在计时器到期后完成的 Promise。
  * @throws 当 signal 已取消或在等待期间取消时，返回的 Promise 以取消错误拒绝。
  */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(createAbortError())

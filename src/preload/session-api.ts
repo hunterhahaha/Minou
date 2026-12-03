@@ -1530,9 +1530,10 @@ function isSessionEvent(value: unknown): value is SessionEvent {
 function isAssistantBlockStreamEvent(value: unknown): value is AssistantBlockStreamEvent {
   if (!isRecord(value) || "seq" in value || typeof value.eventId !== "string" || value.eventId.length === 0 ||
       typeof value.sessionId !== "string" || typeof value.createdAt !== "string" ||
-      typeof value.blockId !== "string" || value.blockId.length === 0 ||
       ![value.turn, value.step, value.streamSeq, value.afterSeq].every((seq) =>
         typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0)) return false
+  if (value.type === "assistant/stream_reset") return true
+  if (typeof value.blockId !== "string" || value.blockId.length === 0) return false
   if (value.type === "assistant/block_start") {
     return Number.isSafeInteger(value.index) && (value.index as number) >= 0 &&
       (value.blockType === "text" || value.blockType === "thinking" || value.blockType === "tool_call")
@@ -1563,7 +1564,7 @@ function requireSessionData(value: unknown): SessionData {
   const latestSeq = value.latestSeq as number
   const streamEvents = value.streamEvents
   if (!Array.isArray(streamEvents) || !streamEvents.every((event, index) =>
-    isAssistantBlockStreamEvent(event) && event.sessionId === value.sessionId && event.streamSeq === index + 1 &&
+    isAssistantBlockStreamEvent(event) && event.sessionId === value.sessionId && event.streamSeq === (streamEvents[0].type === "assistant/stream_reset" ? streamEvents[0].streamSeq : 1) + index &&
     event.afterSeq <= latestSeq && (index === 0 ||
       (event.turn === streamEvents[0].turn && event.step === streamEvents[0].step &&
         event.afterSeq >= streamEvents[index - 1].afterSeq)))) {

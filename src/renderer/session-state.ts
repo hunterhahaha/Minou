@@ -49,6 +49,7 @@ export function mergeSessionEvents(...groups: readonly (readonly SessionLiveEven
   const events = new Map<string, SessionLiveEvent>()
   const positions = new Map<string, string>()
   const endedSteps = new Set<string>()
+  const resets = new Map<string, number>()
   for (const group of groups) for (const event of group) {
     const previous = events.get(event.eventId)
     const position = eventPosition(event)
@@ -59,9 +60,17 @@ export function mergeSessionEvents(...groups: readonly (readonly SessionLiveEven
     events.set(event.eventId, event)
     positions.set(position, event.eventId)
     if (event.type === "step/end") endedSteps.add(JSON.stringify([event.turn, event.step]))
+    if (event.type === "assistant/stream_reset") {
+      const step = JSON.stringify([event.turn, event.step])
+      resets.set(step, Math.max(resets.get(step) ?? 0, event.streamSeq))
+    }
   }
   return [...events.values()]
-    .filter((event) => !("streamSeq" in event) || !endedSteps.has(JSON.stringify([event.turn, event.step])))
+    .filter((event) => {
+      if (!("streamSeq" in event)) return true
+      const step = JSON.stringify([event.turn, event.step])
+      return !endedSteps.has(step) && event.streamSeq >= (resets.get(step) ?? 0)
+    })
     .sort((a, b) => eventAnchor(a) - eventAnchor(b) ||
       ("streamSeq" in a ? a.streamSeq : 0) - ("streamSeq" in b ? b.streamSeq : 0))
 }
@@ -241,7 +250,7 @@ export class WorkspaceSessionState {
     for (const event of events) {
       if (!("streamSeq" in event)) continue
       const step = JSON.stringify([event.turn, event.step])
-      if (event.streamSeq !== (streamSeqs.get(step) ?? 0) + 1) return true
+      if (event.type !== "assistant/stream_reset" && event.streamSeq !== (streamSeqs.get(step) ?? 0) + 1) return true
       streamSeqs.set(step, event.streamSeq)
     }
     return false
@@ -315,6 +324,14 @@ export function projectSessionEvents(events: readonly SessionLiveEvent[]): ChatD
   const endings = new Map<number, Extract<SessionEvent, { type: "turn/end" }>>()
   const lastMessageSteps = new Map<number, number>()
   for (const event of events) {
+    if (event.type === "assistant/stream_reset") {
+      const state = steps.get(JSON.stringify([event.turn, event.step]))
+      if (state && !state.authoritative) {
+        state.blocks.clear()
+        state.display.blocks = []
+      }
+      continue
+    }
     if (event.type === "turn/end") endings.set(event.turn, event)
     if (event.type === "assistant/block_start" || event.type === "assistant/block_delta" || event.type === "assistant/block_end" || event.type === "assistant/message") {
       const key = JSON.stringify([event.turn, event.step])

@@ -243,6 +243,11 @@ async function verifySdk(protocol: Protocol): Promise<void> {
       case 3: return { events: script.body }
       case 4: return { events: script.body.slice(0, 3), hang: true }
       case 5: return { events: [...script.body, script.error] }
+      case 6: return { events: [...script.body, { choices: [{ delta: {}, finish_reason: "stop" }] }] }
+      case 7: return { events: [
+        { choices: [{ delta: { reasoning_content: "draft", tool_calls: [{ index: 0, function: { arguments: "{" } }] }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      ] }
       default: return { events: [...script.body, ...script.end] }
     }
   })
@@ -283,8 +288,8 @@ async function verifySdk(protocol: Protocol): Promise<void> {
 
     const interrupted: ModelStreamEvent[] = []
     await assert.rejects(async () => {
-      for await (const event of adapter.stream(request, signal)) interrupted.push(event)
-    }, { code: MODEL_REQUEST_FAILED })
+      for await (const event of adapter.stream(request, signal, { retry: "caller" })) interrupted.push(event)
+    }, { code: MODEL_REQUEST_FAILED, details: { retryable: true } })
     assert.ok(!interrupted.some((event) => event.type === "stream_end" || event.type === "block_end" && event.block.type === "tool_call"))
     const controller = new AbortController()
     await assert.rejects(async () => {
@@ -294,13 +299,20 @@ async function verifySdk(protocol: Protocol): Promise<void> {
       }
     }, { code: CANCELLED })
     await assert.rejects(collect(adapter.stream(request, signal)), { code: MODEL_REQUEST_FAILED, message: /upstream stream failure/ })
+    if (protocol === "chat_completions") {
+      for (let index = 0; index < 2; index++) {
+        await assert.rejects(collect(adapter.stream(request, signal, { retry: "caller" })), {
+          code: MODEL_REQUEST_FAILED, details: { retryable: true },
+        })
+      }
+    }
     for (const sent of provider.requests) {
       assert.equal(sent.path, path)
       assert.equal(sent.headers["x-test-workspace"], protocol)
       assert.equal(sent.headers[messages ? "x-api-key" : "authorization"], messages ? apiKey : `Bearer ${apiKey}`)
       assert.deepEqual(sent.body, expected)
     }
-    assert.equal(provider.requests.length, 6)
+    assert.equal(provider.requests.length, protocol === "chat_completions" ? 8 : 6)
   } finally {
     await provider.close()
   }

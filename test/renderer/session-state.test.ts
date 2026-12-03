@@ -19,6 +19,24 @@ function event(seq: number, input: SessionEventInput, sessionId = "s"): SessionE
 }
 const first = event(1, { type: "turn/start", turn: 1, model })
 const second = event(2, { type: "user/message", turn: 1, message: { id: "u", role: "user", content: [{ type: "text", text: "hello" }] } })
+const draftStart: AssistantBlockStreamEvent = {
+  type: "assistant/block_start", eventId: "draft-start", sessionId: "s", createdAt: first.createdAt,
+  afterSeq: 2, streamSeq: 1, turn: 1, step: 1, blockId: "block", blockType: "text", index: 0,
+}
+const reset: AssistantBlockStreamEvent = {
+  type: "assistant/stream_reset", eventId: "reset", sessionId: "s", createdAt: first.createdAt,
+  afterSeq: 2, streamSeq: 3, turn: 1, step: 1,
+}
+const oldDelta: AssistantBlockStreamEvent = {
+  ...draftStart, type: "assistant/block_delta", eventId: "old-delta", streamSeq: 2, delta: { type: "text", text: "discarded" },
+}
+const newStart = { ...draftStart, eventId: "new-start", streamSeq: 4 }
+const newDelta = { ...oldDelta, eventId: "new-delta", streamSeq: 5, delta: { type: "text" as const, text: "retried" } }
+const retried = mergeSessionEvents([first, second, reset, newStart, newDelta], [draftStart, oldDelta])
+assert.deepEqual(retried, [first, second, reset, newStart, newDelta])
+assert.match(JSON.stringify(projectSessionEvents(retried)), /retried/)
+assert.doesNotMatch(JSON.stringify(projectSessionEvents(retried)), /discarded/)
+
 const third = event(3, { type: "turn/end", turn: 1, reason: "completed" })
 /**
  * @param revision 版本。

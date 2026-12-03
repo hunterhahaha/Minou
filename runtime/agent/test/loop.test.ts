@@ -48,8 +48,10 @@ const SESSION_ID = "session-1"
  * 按发生顺序收集实时和提交事件，只为提交事件分配身份。
  * @returns 事件记录、提交记录及 Loop 的两个事件出口。
  */
+type ObservedEvent = SessionEventInput | AssistantBlockStreamInput
+
 function collector() {
-  const events: SessionEventInput[] = []
+  const events: ObservedEvent[] = []
   const committed: SessionEventInput[] = []
   /**
    * 收集待写入事件并补充确定性的身份字段，不访问磁盘。
@@ -74,7 +76,12 @@ function collector() {
   const publishBlockStream = (event: AssistantBlockStreamInput): void => {
     events.push(event)
   }
-  return { events, committed, appendEvent, publishBlockStream }
+  const appendAssistantResponse: import("../../session/src/events.ts").AppendAssistantResponse = async (blocks, message) => {
+    const written = []
+    for (const event of [...blocks, message]) written.push(await appendEvent(event))
+    return written
+  }
+  return { events, committed, appendEvent, appendAssistantResponse, publishBlockStream }
 }
 
 /**
@@ -139,7 +146,7 @@ function adapterFromScripts(
  * @param events 待提取或筛选的 Session 事件数组。
  * @returns 与输入顺序一致的事件类型数组。
  */
-function eventTypes(events: SessionEventInput[]): string[] {
+function eventTypes(events: ObservedEvent[]): string[] {
   return events.map((event) => event.type)
 }
 
@@ -148,7 +155,7 @@ function eventTypes(events: SessionEventInput[]): string[] {
  * @param events 待提取或筛选的 Session 事件数组。
  * @returns 仅包含块事件身份的数组。
  */
-function blockIds(events: SessionEventInput[]): string[] {
+function blockIds(events: ObservedEvent[]): string[] {
   return events.flatMap((event) =>
     event.type === "assistant/block_start" ||
     event.type === "assistant/block_delta" ||
@@ -269,7 +276,7 @@ type ToolCallBlockEndEvent = AssistantBlockEndEventInput & {
  * @param events 待提取或筛选的 Session 事件数组。
  * @returns 按日志顺序排列的完整工具调用块结束事件。
  */
-function toolCallBlockEnds(events: SessionEventInput[]): ToolCallBlockEndEvent[] {
+function toolCallBlockEnds(events: ObservedEvent[]): ToolCallBlockEndEvent[] {
   return events.filter(
     (event): event is ToolCallBlockEndEvent =>
       event.type === "assistant/block_end" && event.block.type === "tool_call",
@@ -284,7 +291,7 @@ function toolCallBlockEnds(events: SessionEventInput[]): ToolCallBlockEndEvent[]
  * @throws AssertionError 匹配事件数量不为一时抛出。
  */
 function only<T extends SessionEventInput["type"]>(
-  events: SessionEventInput[],
+  events: ObservedEvent[],
   type: T,
 ): Extract<SessionEventInput, { type: T }> {
   const matched = events.filter((event) => event.type === type)
@@ -308,7 +315,7 @@ async function testCompletedStep(): Promise<void> {
   ]
   const tools: UnifiedToolDefinition[] = []
   const usage: Usage = { inputTokens: 120, outputTokens: 8, totalTokens: 128 }
-  const { events, appendEvent, publishBlockStream } = collector()
+  const { events, appendEvent, appendAssistantResponse, publishBlockStream } = collector()
   const { calls, executeTool } = toolSpy([])
   let seen: UnifiedModelRequest | undefined
 
@@ -333,6 +340,7 @@ async function testCompletedStep(): Promise<void> {
     executeTool,
     signal: new AbortController().signal,
     appendEvent,
+    appendAssistantResponse,
     publishBlockStream,
   })
 
@@ -340,10 +348,10 @@ async function testCompletedStep(): Promise<void> {
     "step/start",
     "assistant/block_start",
     "assistant/block_delta",
-    "assistant/block_end",
     "assistant/block_start",
     "assistant/block_delta",
     "assistant/block_delta",
+    "assistant/block_end",
     "assistant/block_end",
     "assistant/message",
     "step/end",
@@ -372,9 +380,9 @@ async function testCompletedStep(): Promise<void> {
    */
   const ids = blockIds(events)
   assert.equal(ids.length, 7)
-  assert.equal(new Set(ids.slice(0, 3)).size, 1)
-  assert.equal(new Set(ids.slice(3, 7)).size, 1)
-  assert.notEqual(ids[0], ids[3])
+  assert.equal(new Set([ids[0], ids[1], ids[5]]).size, 1)
+  assert.equal(new Set([ids[2], ids[3], ids[4], ids[6]]).size, 1)
+  assert.notEqual(ids[0], ids[2])
 
   /**
    * 块顺序由 index 决定；block_start / block_end 带 index
@@ -430,7 +438,7 @@ async function testToolRound(): Promise<void> {
     { role: "system", content: "系统设定" },
     { role: "user", content: "读一下 a.ts，再删掉 b.ts" },
   ]
-  const { events, committed, appendEvent, publishBlockStream } = collector()
+  const { events, committed, appendEvent, appendAssistantResponse, publishBlockStream } = collector()
   const notFound: AppError = { source: "tool", code: "FILE_NOT_FOUND", message: "文件不存在" }
   const { calls, executeTool } = toolSpy([
     textResult("a.ts 的内容"),
@@ -473,6 +481,7 @@ async function testToolRound(): Promise<void> {
     executeTool,
     signal: new AbortController().signal,
     appendEvent,
+    appendAssistantResponse,
     publishBlockStream,
   })
 
@@ -483,14 +492,14 @@ async function testToolRound(): Promise<void> {
     "step/start",
     "assistant/block_start",
     "assistant/block_delta",
-    "assistant/block_end",
+    "assistant/block_start",
+    "assistant/block_delta",
+    "assistant/block_delta",
     "assistant/block_start",
     "assistant/block_delta",
     "assistant/block_delta",
     "assistant/block_end",
-    "assistant/block_start",
-    "assistant/block_delta",
-    "assistant/block_delta",
+    "assistant/block_end",
     "assistant/block_end",
     "assistant/message",
     "tool/result",
@@ -598,7 +607,7 @@ async function testToolRoundDelegatesToScheduler(): Promise<void> {
     { role: "system", content: "系统设定" },
     { role: "user", content: "读一下 a.ts 和 b.ts" },
   ]
-  const { events, appendEvent } = collector()
+  const { events, appendEvent, appendAssistantResponse } = collector()
   const requests: { request: UnifiedModelRequest; roles: string[] }[] = []
 
   const adapter = adapterFromScripts(
@@ -653,6 +662,7 @@ async function testToolRoundDelegatesToScheduler(): Promise<void> {
     executeTool,
     signal: new AbortController().signal,
     appendEvent: loggingAppend,
+    appendAssistantResponse,
   })
 
   /**
@@ -697,7 +707,7 @@ async function testUnfinishedToolCall(): Promise<void> {
     { role: "system", content: "系统设定" },
     { role: "user", content: "读一下 a.ts" },
   ]
-  const { events, appendEvent } = collector()
+  const { events, appendEvent, appendAssistantResponse } = collector()
   const { calls, executeTool } = toolSpy([])
 
   const adapter = adapterFrom(async function* (): AsyncGenerator<ModelStreamEvent> {
@@ -715,6 +725,7 @@ async function testUnfinishedToolCall(): Promise<void> {
     executeTool,
     signal: new AbortController().signal,
     appendEvent,
+    appendAssistantResponse,
   })
 
   /**
@@ -746,7 +757,7 @@ async function testUserStopDuringModelStream(): Promise<void> {
     { role: "system", content: "系统设定" },
     { role: "user", content: "讲个长故事" },
   ]
-  const { events, appendEvent, publishBlockStream } = collector()
+  const { events, appendEvent, appendAssistantResponse, publishBlockStream } = collector()
   const controller = new AbortController()
   const { calls, executeTool } = toolSpy([])
 
@@ -769,6 +780,7 @@ async function testUserStopDuringModelStream(): Promise<void> {
     executeTool,
     signal: controller.signal,
     appendEvent,
+    appendAssistantResponse,
     publishBlockStream,
   })
 
@@ -804,11 +816,11 @@ async function testUserStopDuringModelStream(): Promise<void> {
  */
 async function testStopClosesOnlyTextBlocks(): Promise<void> {
   for (const throwOnAbort of [true, false]) {
-    const { events, appendEvent } = collector()
+    const { events, appendEvent, appendAssistantResponse } = collector()
     const controller = new AbortController()
     const { calls, executeTool } = toolSpy([])
     const result = await runAgentLoop({
-      turn: 1, model: MODEL, content: [], tools: [], executeTool, signal: controller.signal, appendEvent,
+      turn: 1, model: MODEL, content: [], tools: [], executeTool, signal: controller.signal, appendEvent, appendAssistantResponse,
       adapter: adapterFrom(async function* () {
         yield blockStart(2, "text")
         yield textDelta(2, "回答")
@@ -842,11 +854,11 @@ async function testStopClosesOnlyTextBlocks(): Promise<void> {
  * @throws AssertionError 当工具入口收到未取消信号或结果没有关联已提交 BlockEnd 时抛出。
  */
 async function testStopAfterCompletedToolBlock(): Promise<void> {
-  const { events, appendEvent } = collector()
+  const { events, appendEvent, appendAssistantResponse } = collector()
   const cancelled: AppError = { source: "tool", code: "CANCELLED", message: "已取消" }
   let cancelledCalls = 0
   const result = await runAgentLoop({
-    turn: 1, model: MODEL, content: [], tools: [], signal: new AbortController().signal, appendEvent,
+    turn: 1, model: MODEL, content: [], tools: [], signal: new AbortController().signal, appendEvent, appendAssistantResponse,
     executeTool: async (_name, _args, context) => {
       assert.equal(context.signal.aborted, true)
       cancelledCalls++
@@ -875,9 +887,9 @@ async function testStopAfterCompletedToolBlock(): Promise<void> {
  */
 async function testStopBeforeContentAndDuringPublishFailure(): Promise<void> {
   for (const startBlock of [false, true]) {
-    const { events, appendEvent } = collector()
+    const { events, appendEvent, appendAssistantResponse } = collector()
     const result = await runAgentLoop({
-      turn: 1, model: MODEL, content: [], tools: [], signal: new AbortController().signal, appendEvent,
+      turn: 1, model: MODEL, content: [], tools: [], signal: new AbortController().signal, appendEvent, appendAssistantResponse,
       executeTool: async () => { throw new Error("unexpected tool") },
       adapter: adapterFrom(async function* () {
         if (startBlock) yield blockStart(0, "thinking")
@@ -888,11 +900,11 @@ async function testStopBeforeContentAndDuringPublishFailure(): Promise<void> {
     assert.equal(events.filter((event) => event.type === "assistant/message").length, startBlock ? 1 : 0)
     if (startBlock) assert.deepEqual(only(events, "assistant/block_end").block, { type: "thinking", text: "" })
   }
-  const { events, appendEvent, publishBlockStream } = collector()
+  const { events, appendEvent, appendAssistantResponse, publishBlockStream } = collector()
   const controller = new AbortController()
   const publishError = new Error("delta publish failed")
   await runAgentLoop({
-    turn: 1, model: MODEL, content: [], tools: [], signal: controller.signal, appendEvent,
+    turn: 1, model: MODEL, content: [], tools: [], signal: controller.signal, appendEvent, appendAssistantResponse,
     executeTool: async () => { throw new Error("unexpected tool") },
     publishBlockStream: async (event) => {
       if (event.type === "assistant/block_delta") {
@@ -919,7 +931,7 @@ async function testUserStopDuringToolRound(): Promise<void> {
     { role: "system", content: "系统设定" },
     { role: "user", content: "跑一下两个命令" },
   ]
-  const { events, appendEvent, publishBlockStream } = collector()
+  const { events, appendEvent, appendAssistantResponse, publishBlockStream } = collector()
   const controller = new AbortController()
   const cancelled: AppError = { source: "tool", code: "CANCELLED", message: "工具调用已取消" }
   const requests: { request: UnifiedModelRequest; roles: string[] }[] = []
@@ -956,6 +968,7 @@ async function testUserStopDuringToolRound(): Promise<void> {
     executeTool,
     signal: controller.signal,
     appendEvent,
+    appendAssistantResponse,
     publishBlockStream,
   })
 
@@ -966,9 +979,9 @@ async function testUserStopDuringToolRound(): Promise<void> {
     "step/start",
     "assistant/block_start",
     "assistant/block_delta",
-    "assistant/block_end",
     "assistant/block_start",
     "assistant/block_delta",
+    "assistant/block_end",
     "assistant/block_end",
     "assistant/message",
     "tool/result",
@@ -999,7 +1012,7 @@ async function testModelError(): Promise<void> {
     { role: "system", content: "系统设定" },
     { role: "user", content: "你好" },
   ]
-  const { events, appendEvent } = collector()
+  const { events, appendEvent, appendAssistantResponse } = collector()
   const { calls, executeTool } = toolSpy([])
   const modelError: AppError = { source: "model", code: "REQUEST_FAILED", message: "boom" }
 
@@ -1017,6 +1030,7 @@ async function testModelError(): Promise<void> {
     executeTool,
     signal: new AbortController().signal,
     appendEvent,
+    appendAssistantResponse,
   }).then(
     () => undefined,
     (error: unknown) => error,
@@ -1026,8 +1040,7 @@ async function testModelError(): Promise<void> {
    * 错误原样抛出（Turn 的收尾与 app/error 由调用方负责），Step 以 error 关闭
    */
   assert.deepEqual(thrown, modelError)
-  assert.deepEqual(eventTypes(events), ["step/start", "assistant/block_end", "assistant/message", "step/end"])
-  assert.equal(only(events, "assistant/message").finishReason, undefined)
+  assert.deepEqual(eventTypes(events), ["step/start", "step/end"])
   assert.equal(only(events, "step/end").reason, "error")
   assert.equal(calls.length, 0)
   assert.equal(content.length, 2)
@@ -1042,7 +1055,63 @@ async function testModelError(): Promise<void> {
  * @returns 当前场景的断言及异步操作完成后解析。
  * @throws Error 断言或场景执行失败时向上传播，测试入口记录错误并设置失败退出码。
  */
+/** Exercises failed model attempts before a response can be committed. */
+async function testResponseRetry(): Promise<void> {
+  for (const recover of [true, false]) {
+    const { events, committed, appendEvent, appendAssistantResponse, publishBlockStream } = collector()
+    const requests: unknown[] = []
+    const adapter = adapterFrom(async function* (request): AsyncGenerator<ModelStreamEvent> {
+      requests.push(structuredClone(request))
+      yield blockStart(0, "text")
+      yield textDelta(0, "discarded")
+      if (recover && requests.length === 2) {
+        yield blockEnd(0, { type: "text", text: "recovered" })
+        yield streamEnd("finished")
+        return
+      }
+      yield blockEnd(0, { type: "text", text: "discarded" })
+      throw { source: "model", code: "REQUEST_FAILED", message: "interrupted", details: { retryable: true } }
+    })
+    const run = runAgentLoop({
+      turn: 1, model: MODEL, adapter, content: [], tools: [], executeTool: toolSpy([]).executeTool,
+      signal: new AbortController().signal, appendEvent, appendAssistantResponse, publishBlockStream,
+    })
+    if (recover) await run
+    else await assert.rejects(run, { message: "interrupted" })
+    assert.equal(requests.length, recover ? 2 : 4)
+    assert.ok(requests.every((request) => JSON.stringify(request) === JSON.stringify(requests[0])))
+    assert.equal(events.filter((event) => event.type === "assistant/stream_reset").length, recover ? 1 : 4)
+    assert.deepEqual(eventTypes(committed), recover
+      ? ["step/start", "assistant/block_end", "assistant/message", "step/end"]
+      : ["step/start", "step/end"])
+    assert.doesNotMatch(JSON.stringify(committed), /discarded/)
+  }
+}
+
+/** A committed-response write or publish failure must never resend the model request. */
+async function testCommitFailureDoesNotRetry(): Promise<void> {
+  const { committed, appendEvent } = collector()
+  const { calls, executeTool } = toolSpy([])
+  let attempts = 0
+  const failure = new Error("response commit failed")
+  const adapter = adapterFrom(async function* (): AsyncGenerator<ModelStreamEvent> {
+    attempts++
+    yield blockEnd(0, { type: "tool_call", toolCallId: "one", name: "read", arguments: {} })
+    yield streamEnd("tool_calls")
+  })
+  await assert.rejects(runAgentLoop({
+    turn: 1, model: MODEL, adapter, content: [], tools: [], executeTool,
+    signal: new AbortController().signal, appendEvent,
+    appendAssistantResponse: async () => { throw failure },
+  }), (error) => error === failure)
+  assert.equal(attempts, 1)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(eventTypes(committed), ["step/start", "step/end"])
+}
+
 async function main(): Promise<void> {
+  await testResponseRetry()
+  await testCommitFailureDoesNotRetry()
   await testCompletedStep()
   await testToolRound()
   await testToolRoundDelegatesToScheduler()

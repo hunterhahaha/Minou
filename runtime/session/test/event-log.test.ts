@@ -324,6 +324,25 @@ async function testMcpBatch(root: string): Promise<void> {
  * @returns 当前场景的断言及异步操作完成后解析。
  * @throws Error 断言或临时存储操作失败时传播，由测试入口报告失败。
  */
+/** Forces a collision on the message insert after inserting its block. */
+async function testResponseBatch(root: string): Promise<void> {
+  const options = await fixture(root, "response-batch")
+  const ids = ["turn", "user", "step", "rolled-back", "user", "block", "message"]
+  const log = createFileSessionEventLog({ ...options, createEventId: () => ids.shift()! })
+  const [turn, user] = await log.appendTurnStartAndUserMessage(turnBatch(1))
+  const step = await log.appendEvent({ type: "step/start", turn: 1, step: 1 })
+  const block = { type: "text", text: "complete" } as const
+  const blocks = [{ type: "assistant/block_end" as const, turn: 1, step: 1, index: 0, blockId: "block", block }]
+  const message = {
+    type: "assistant/message" as const, turn: 1, step: 1, model: turn.model,
+    message: { id: "response", role: "assistant" as const, content: [block] },
+  }
+  await assert.rejects(log.appendAssistantResponse(blocks, message))
+  assert.deepEqual(await log.readEvents(), [turn, user, step])
+  const written = await log.appendAssistantResponse(blocks, message)
+  assert.deepEqual(written.map((entry) => [entry.seq, entry.type]), [[4, "assistant/block_end"], [5, "assistant/message"]])
+}
+
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-session-event-log-"))
   try {
@@ -337,6 +356,7 @@ async function main(): Promise<void> {
     await testSequenceFailures(root)
     await testAppendValidationScope(root)
     await testMcpBatch(root)
+    await testResponseBatch(root)
     await testAppendDoesNotReparseHistory(root)
   } finally {
     await rm(root, { recursive: true, force: true })

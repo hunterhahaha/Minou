@@ -7,8 +7,8 @@
  * 每个结果完成后立即写 tool/result 并追加工具消息，然后进入下一 Step。
  *
  * 块身份由 Turn、Step 和响应索引确定，工具结果同时携带原调用的块身份与事件身份。
- * 取消时保留已提交的文本增量和完整工具调用，关闭已创建的 Step；
- * 非取消错误在 Step 收尾后传播给宿主，持久化失败也不在 Loop 内重试。
+ * 可重试的模型错误在 Step 内丢弃当前尝试，已提交响应和工具执行不参与模型重试。
+ * 取消时保留已收到的文本及已完成的工具调用，随后关闭 Step。
  *
  * Turn 首批事件、Turn 收尾、审批与 Usage 派生状态由宿主负责。
  * Loop 仅依赖注入的 Adapter 和工具执行入口，不读取 Provider 凭据或装配工具注册表。
@@ -23,12 +23,15 @@ import type {
   ModelCompletion,
   ModelMessage,
   ModelRef,
+  ModelStreamEvent,
   ModelTextBlock,
   UnifiedModelRequest,
   UnifiedToolDefinition,
   Usage,
 } from "../../model/src/types.ts"
-import type { AppendSessionEvent, AssistantBlockStreamInput } from "../../session/src/events.ts"
+import { isAppError, RetryableModelStreamError } from "../../model/src/shared.ts"
+import { computeBackoffDelay, RETRY_BASE_DELAY_MS, sleep } from "../../network/src/retry.ts"
+import type { AppendAssistantResponse, AppendSessionEvent, AssistantBlockEndEventInput, AssistantBlockStreamInput } from "../../session/src/events.ts"
 import { runToolCalls } from "../../tools/src/tool-scheduler.ts"
 import type {
   ExecuteToolCall as ToolRuntimeExecuteToolCall,
@@ -110,6 +113,8 @@ export interface AgentLoopOptions {
   signal: AbortSignal
   /** 提交完整内容块、消息、Step 和工具结果的持久化出口。 */
   appendEvent: AppendSessionEvent
+  /** Atomically commits the model response before tools can execute. */
+  appendAssistantResponse: AppendAssistantResponse
   /**
    * 向宿主发布内存中的块开始与增量。
    * @param event 由模型流产生的块开始或增量。
@@ -172,6 +177,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       currentTools ??= typeof tools === "function" ? await tools() : tools
       outcome = await runModelStep({
         turn, step, model, adapter, content, history, tools: currentTools, executeTool, signal, appendEvent,
+        appendAssistantResponse: options.appendAssistantResponse,
         publishBlockStream: options.publishBlockStream,
       })
 
@@ -245,6 +251,7 @@ interface ModelStepParams {
   /** 将完整块和消息写入 Session Event Log 的事件出口。 */
   appendEvent: AppendSessionEvent
   /** 宿主的实时块事件发布入口。 */
+  appendAssistantResponse: AppendAssistantResponse
   publishBlockStream?: AgentLoopOptions["publishBlockStream"]
 }
 
@@ -261,176 +268,114 @@ interface ModelStepOutcome {
 }
 
 /**
- * 执行一次正常模型请求，发布块开始与增量并持久化完整块和本 Step 的 `assistant/message`。
- * 模型流取消时先按内存中已接收的增量收尾文本/思考块、消息及已结束工具调用，再传播取消错误，
- * 使调用方能在这些事件之后关闭 Step。未结束的工具调用不补猜参数。
+ * 在同一 Step 内重试模型请求，流通过结束校验后整批提交响应。
+ * 主动停止时保留已收到的文本内容，未结束的工具调用保持未提交。
  *
  * @param params 当前 Step 的模型请求参数和事件出口。
  * @returns 模型完成状态、Usage、结束原因以及已完成的工具调用。
  * @throws Adapter 流、实时发布或事件持久化失败时向调用方传播原始错误。
  */
 async function runModelStep(params: ModelStepParams): Promise<ModelStepOutcome> {
-  const { turn, step, model, adapter, content, history, tools, executeTool, signal, appendEvent, publishBlockStream } = params
+  const { turn, step, model, adapter, content, history, tools, executeTool, signal, appendEvent,
+    appendAssistantResponse, publishBlockStream } = params
   const contextWindow = adapter.contextWindow
-
   const request: UnifiedModelRequest = { context: history === undefined ? { messages: content } : { history }, tools, model }
-  /**
-   * 已结束的块，key 为统一流的 `index`；未结束的块不在这里，也不进 `assistant/message`。
-   * 连同 `block_end` 事件的 eventId 一起记录：工具小轮要用它关联 `tool/result`。
-   */
-  const endedBlocks = new Map<number, { block: AssistantContentBlock; eventId: string }>()
-  /** 只累计已成功发布的文本 Delta；收到 BlockEnd 后移出，避免停止时重复收尾。 */
-  const openTextBlocks = new Map<number, Extract<AssistantContentBlock, { type: "text" | "thinking" }>>()
-  /** 区分事件发布或写入失败与模型流中断。 */
-  let handlingEvent = false
 
-  /**
-   * Adapter 在块结束后提供 stream_end；未收到完成状态时保留 unknown。
-   */
-  let completion: ModelCompletion = "unknown"
-  let usage: Usage | undefined
-  let finishReason: string | undefined
-
-  try {
-    for await (const event of adapter.stream(request, signal)) {
-      handlingEvent = true
-      switch (event.type) {
-        case "block_start":
-          await publishBlockStream?.({
-            type: "assistant/block_start",
-            turn,
-            step,
-            blockId: blockIdFor(turn, step, event.index),
-            index: event.index,
-            blockType: event.blockType,
-          })
-          if (event.blockType === "text" || event.blockType === "thinking") {
-            openTextBlocks.set(event.index, { type: event.blockType, text: "" })
-          }
-          break
-
-        case "block_delta":
-          await publishBlockStream?.({
-            type: "assistant/block_delta",
-            turn,
-            step,
-            blockId: blockIdFor(turn, step, event.index),
-            delta: event.delta,
-          })
-          if (event.delta.type !== "tool_call") {
-            const block = openTextBlocks.get(event.index)
-            if (block?.type === event.delta.type) block.text += event.delta.text
-          }
-          break
-
-        case "block_end": {
-          const persisted = await appendEvent({
-            type: "assistant/block_end",
-            turn,
-            step,
-            blockId: blockIdFor(turn, step, event.index),
-            index: event.index,
-            block: event.block,
-          })
-          endedBlocks.set(event.index, { block: event.block, eventId: persisted.eventId })
-          openTextBlocks.delete(event.index)
-          break
-        }
-
-        case "stream_end":
-          completion = event.completion
-          usage = event.usage
-          finishReason = event.finishReason
-          break
-      }
-      handlingEvent = false
-    }
+  const maxRetries = 3
+  for (let attempt = 0; ; attempt++) {
     if (signal.aborted) throw createAbortError()
-  } catch (error) {
-    if (handlingEvent) throw error
-    const stopped = signal.aborted || isAbortError(error)
+    const endedBlocks = new Map<number, AssistantContentBlock>()
+    const openTextBlocks = new Map<number, Extract<AssistantContentBlock, { type: "text" | "thinking" }>>()
+    let terminal: Extract<ModelStreamEvent, { type: "stream_end" }> | undefined
+    let handlingEvent = false
+    let failure: { error: unknown } | undefined
 
-    for (const [index, block] of openTextBlocks) {
-      const persisted = await appendEvent({
-        type: "assistant/block_end",
-        turn,
-        step,
-        blockId: blockIdFor(turn, step, index),
-        index,
-        block,
-      })
-      endedBlocks.set(index, { block, eventId: persisted.eventId })
+    try {
+      for await (const event of adapter.stream(request, signal, { retry: "caller" })) {
+        if (terminal) throw new RetryableModelStreamError("Received model output after stream_end")
+        handlingEvent = true
+        switch (event.type) {
+          case "block_start":
+            await publishBlockStream?.({
+              type: "assistant/block_start", turn, step, blockId: blockIdFor(turn, step, event.index),
+              index: event.index, blockType: event.blockType,
+            })
+            if (event.blockType === "text" || event.blockType === "thinking") {
+              openTextBlocks.set(event.index, { type: event.blockType, text: "" })
+            }
+            break
+          case "block_delta":
+            await publishBlockStream?.({
+              type: "assistant/block_delta", turn, step, blockId: blockIdFor(turn, step, event.index), delta: event.delta,
+            })
+            if (event.delta.type !== "tool_call") {
+              const block = openTextBlocks.get(event.index)
+              if (block?.type === event.delta.type) block.text += event.delta.text
+            }
+            break
+          case "block_end":
+            endedBlocks.set(event.index, event.block)
+            openTextBlocks.delete(event.index)
+            break
+          case "stream_end":
+            terminal = event
+            break
+        }
+        handlingEvent = false
+      }
+      if (signal.aborted) throw createAbortError()
+      if (!terminal) throw new RetryableModelStreamError("Model stream ended without stream_end")
+    } catch (error) {
+      if (handlingEvent) throw error
+      const stopped = signal.aborted || isAbortError(error)
+      const retryable = error instanceof RetryableModelStreamError ||
+        (isAppError(error) && error.source === "model" && error.details?.retryable === true)
+      if (!stopped) {
+        await publishBlockStream?.({ type: "assistant/stream_reset", turn, step })
+        if (!retryable || attempt === maxRetries) throw error
+        await sleep(computeBackoffDelay(attempt, RETRY_BASE_DELAY_MS), signal)
+        continue
+      }
+      failure = { error }
+      for (const [index, block] of openTextBlocks) endedBlocks.set(index, block)
     }
-    const ordered = [...endedBlocks.entries()].sort(([left], [right]) => left - right)
-    if (ordered.length > 0) {
-      await appendEvent({
-        type: "assistant/message",
-        turn,
-        step,
-        message: { id: randomUUID(), role: "assistant", content: ordered.map(([, ended]) => ended.block) },
+
+    const blocks: AssistantBlockEndEventInput[] = [...endedBlocks.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([index, block]) => ({
+        type: "assistant/block_end", turn, step, index, block, blockId: blockIdFor(turn, step, index),
+      }))
+    const blockList = blocks.map(({ block }) => block)
+    const toolCalls: AgentLoopToolCall[] = []
+    const usage = terminal?.usage
+    const finishReason = terminal?.finishReason
+    /** Keep the write and tool execution outside the model retry boundary. */
+    if (!failure || blocks.length > 0) {
+      const written = await appendAssistantResponse(blocks, {
+        type: "assistant/message", turn, step,
+        message: { id: randomUUID(), role: "assistant", content: blockList },
         model,
         ...(usage === undefined ? {} : { usage }),
         ...(usage === undefined || contextWindow === undefined ? {} : { contextWindow }),
-        ...(!stopped || finishReason === undefined ? {} : { finishReason }),
+        ...(finishReason === undefined ? {} : { finishReason }),
       })
+      for (const [index, { block, blockId }] of blocks.entries()) {
+        if (block.type !== "tool_call") continue
+        toolCalls.push({ turn, step, blockId, toolCallEventId: written[index].eventId, block })
+      }
     }
-    const toolCalls: AgentLoopToolCall[] = []
-    for (const [index, ended] of ordered) {
-      if (ended.block.type !== "tool_call") continue
-      toolCalls.push({
-        turn, step, blockId: blockIdFor(turn, step, index), toolCallEventId: ended.eventId, block: ended.block,
-      })
+    if (failure) {
+      if (toolCalls.length > 0) {
+        await runToolRound({
+          turn, step, toolCalls, executeTool, content,
+          signal: signal.aborted ? signal : AbortSignal.abort(), appendEvent,
+        })
+      }
+      throw failure.error
     }
-    if (toolCalls.length > 0) {
-      await runToolRound({
-        turn, step, toolCalls, executeTool, content,
-        signal: signal.aborted ? signal : AbortSignal.abort(), appendEvent,
-      })
-    }
-    throw error
+    if (history === undefined && blockList.length > 0) content.push({ role: "assistant", content: blockList })
+    return { completion: terminal?.completion ?? "unknown", usage, finishReason, toolCalls }
   }
-
-  /**
-   * 只收录已有 block_end 的块，并按 index 排序。
-   */
-  const ordered = [...endedBlocks.entries()].sort(([a], [b]) => a - b)
-  const blockList = ordered.map(([, ended]) => ended.block)
-
-  await appendEvent({
-    type: "assistant/message",
-    turn,
-    step,
-    message: { id: randomUUID(), role: "assistant", content: blockList },
-    model,
-    ...(usage === undefined ? {} : { usage }),
-    ...(usage === undefined || contextWindow === undefined ? {} : { contextWindow }),
-    ...(finishReason === undefined ? {} : { finishReason }),
-  })
-
-  /**
-   * 正常模型响应直接追加到内存上下文，供下一 Step 使用。
-   * 空内容的消息不追加：三个协议生成请求时都无法表达空 content 的 assistant 消息。
-   */
-  if (history === undefined && blockList.length > 0) {
-    content.push({ role: "assistant", content: blockList })
-  }
-
-  /**
-   * 只有已结束的完整 tool_call 才是待执行的调用。
-   */
-  const toolCalls: AgentLoopToolCall[] = []
-  for (const [index, ended] of ordered) {
-    if (ended.block.type !== "tool_call") continue
-    toolCalls.push({
-      turn,
-      step,
-      blockId: blockIdFor(turn, step, index),
-      toolCallEventId: ended.eventId,
-      block: ended.block,
-    })
-  }
-
-  return { completion, usage, finishReason, toolCalls }
 }
 
 /** 一次 Tool Call 小轮的输入。 */

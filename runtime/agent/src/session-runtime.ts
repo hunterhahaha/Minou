@@ -847,6 +847,15 @@ export class SessionRuntime implements SessionRepairPorts {
       },
       signal: this.abortController.signal,
       appendEvent: (event) => this.appendEvent(event),
+      appendAssistantResponse: async (blocks, message) => {
+        this.assertOpen()
+        const events = await this.eventLog.appendAssistantResponse(blocks, message)
+        if (message.usage !== undefined) await this.sessionState.synchronizeUsage()
+        for (const [index, event] of events.entries()) {
+          this.publishPersistedEvent(event, index < blocks.length ? "assistant/block_end" : "assistant/message")
+        }
+        return events
+      },
       publishBlockStream: (event) => this.publishBlockStream(event),
     }
   }
@@ -1393,9 +1402,10 @@ export class SessionRuntime implements SessionRepairPorts {
       eventId: randomUUID(),
       sessionId: this.sessionId,
       createdAt: new Date().toISOString(),
-      streamSeq: this.streamEvents.length + 1,
+      streamSeq: (this.streamEvents.at(-1)?.streamSeq ?? 0) + 1,
       afterSeq: this.lastCommittedSeq,
     }
+    if (event.type === "assistant/stream_reset") this.streamEvents.length = 0
     this.streamEvents.push(event)
     this.eventStream.publish(event)
   }

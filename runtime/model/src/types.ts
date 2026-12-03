@@ -405,8 +405,8 @@ export type ModelStreamEvent =
 export interface ModelStreamOptions {
   /** SDK 请求超时（毫秒）；缺省时沿用 SDK 默认值。 */
   timeoutMs?: number
-  /** 设为 false 时只尝试一次，不由网络层自动重试。 */
-  retry?: boolean
+  /** False makes one attempt. Caller mode also classifies retryable failures before normalization. */
+  retry?: boolean | "caller"
 }
 
 /** 已绑定本轮连接和转换器的 Runtime 模型流接口。 */

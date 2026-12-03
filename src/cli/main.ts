@@ -439,6 +439,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     let synchronizationFailure: { error: unknown } | undefined
     const result = await runAgentLoop({
       turn, model: selectedModel, adapter, content: [], signal: controller.signal, appendEvent,
+      appendAssistantResponse: async (blocks, message) => {
+        if (finished) throw new Error("Session event log is closed")
+        const events = await log.appendAssistantResponse(blocks, message)
+        if (message.usage !== undefined) await synchronizeUsage?.()
+        await publishCommittedEvents(events)
+        return events
+      },
       tools: systemTools,
       prepareHistory: async () => modelHistory(system, await log.readEvents() as SessionEvent[]),
       executeTool: async (name, args, context) => {

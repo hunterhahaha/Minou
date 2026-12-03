@@ -369,6 +369,23 @@ router.MODEL_ADAPTER_REGISTRY = {
     assert.equal(failed.code, 1)
     assert.equal(failed.result.stop_reason, "error")
     assert.equal(failed.stdout.includes("private-sdk-error"), false)
+    const retriedAfterTool = await run([], (_body, attempt, response) => {
+      if (attempt === 1) reply(response, [{ name: "read", args: { path: inside } }], "")
+      else if (attempt === 2) {
+        response.writeHead(200, { "content-type": "text/event-stream" })
+        response.end('data: {"choices":[{"index":0,"delta":{"content":"discarded-attempt"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
+      } else reply(response)
+    })
+    assert.equal(retriedAfterTool.code, 0)
+    assert.equal(retriedAfterTool.requests.length, 3)
+    assert.deepEqual(retriedAfterTool.requests[1], retriedAfterTool.requests[2])
+    assert.equal(retriedAfterTool.events.filter((event) => event.type === "tool/result").length, 1)
+    assert.equal(retriedAfterTool.result.metrics.steps, 2)
+    assert.doesNotMatch(retriedAfterTool.stdout, /discarded-attempt/)
+    const retriedLog = new DatabaseSync(retriedAfterTool.result.event_log_path!, { readOnly: true })
+    try {
+      assert.doesNotMatch(JSON.stringify(retriedLog.prepare("SELECT * FROM session_events").all()), /discarded-attempt/)
+    } finally { retriedLog.close() }
     const failedAfterWrite = await run([], (_body, attempt, response) => {
       if (attempt === 1) reply(response, [{ name: "write", args: { path: inside, content: "persist-before-model-error" } }], "")
       else { response.writeHead(400); response.end(JSON.stringify({ error: { message: "failed after write" } })) }

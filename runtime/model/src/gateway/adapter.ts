@@ -16,7 +16,7 @@ import { OpenAIAdapter } from "./openai-adapter.ts"
 import { requestChatCompletionsStream } from "./openai-chat-completions-adapter.ts"
 import { requestResponsesStream } from "./openai-responses-adapter.ts"
 import { XaiAdapter } from "./xai-adapter.ts"
-import { assertRequestMatchesModel, invalidRequest, runModelStream } from "../shared.ts"
+import { assertRequestMatchesModel, invalidRequest, runModelStream, streamInterruptedError } from "../shared.ts"
 import type { ModelAdapter, ModelConfig, ModelStreamEvent, ModelStreamOptions, UnifiedModelRequest } from "../types.ts"
 
 /**
@@ -108,7 +108,7 @@ async function* stream(
     throw invalidRequest("Adapter 生成的请求协议与当前模型配置不一致")
   }
 
-  yield* runModelStream((attemptSignal) => {
+  yield* runModelStream(async function* (attemptSignal) {
     const timeout = options?.timeoutMs
     let raw: ProtocolResponseStream
     switch (outbound.protocol) {
@@ -135,7 +135,13 @@ async function* stream(
         }
         break
     }
-    return converter.mapResponseStream(raw, request, context)
+    for await (const event of converter.mapResponseStream(raw, request, context)) {
+      if (options?.retry === "caller" && raw.protocol === "chat_completions" &&
+          event.type === "stream_end" && event.finishReason === undefined) {
+        throw streamInterruptedError(raw.protocol)
+      }
+      yield event
+    }
   }, signal, options?.retry)
 }
 

@@ -370,7 +370,14 @@ export type AssistantBlockStartEventInput = Omit<AssistantBlockStartEvent, Event
 export type AssistantBlockDeltaEventInput = Omit<AssistantBlockDeltaEvent, EventIdentity>
 
 /** Assistant 块开始与增量的共同输入。 */
-export type AssistantBlockStreamInput = AssistantBlockStartEventInput | AssistantBlockDeltaEventInput
+export type AssistantBlockStreamInput = AssistantBlockStartEventInput | AssistantBlockDeltaEventInput | {
+  /** Clears transient output from a failed model attempt. */
+  type: "assistant/stream_reset"
+  /** Turn containing the failed attempt. */
+  turn: number
+  /** Step whose transient output should be cleared. */
+  step: number
+}
 
 /** 仅在桌面活动 Step 的内存中存在的流事件。 */
 export type AssistantBlockStreamEvent = AssistantBlockStreamInput & {
@@ -390,6 +397,12 @@ export type AssistantBlockStreamEvent = AssistantBlockStreamInput & {
 export type SessionLiveEvent = SessionEvent | AssistantBlockStreamEvent
 export type AssistantBlockEndEventInput = Omit<AssistantBlockEndEvent, EventIdentity>
 export type AssistantMessageEventInput = Omit<AssistantMessageEvent, EventIdentity>
+
+/** Commits all blocks and the message for one model response in order. */
+export type AppendAssistantResponse = (
+  blocks: readonly AssistantBlockEndEventInput[],
+  message: AssistantMessageEventInput,
+) => Promise<readonly SessionEvent[]>
 export type ToolResultEventInput = Omit<ToolResultEvent, EventIdentity>
 export type ApprovalRequestEventInput = Omit<ApprovalRequestEvent, EventIdentity>
 export type ApprovalResultEventInput = Omit<ApprovalResultEvent, EventIdentity>

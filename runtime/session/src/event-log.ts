@@ -15,7 +15,7 @@ import { TEAM_META_SCHEMA } from "./meta-store.ts"
 import { requireProjectId } from "./project-id.ts"
 
 import type {
-  ContextUpdateEventInput, McpToolChangeInput, SessionEvent, SessionEventInput, TurnStartEvent, TurnStartEventInput,
+  AppendAssistantResponse, ContextUpdateEventInput, McpToolChangeInput, SessionEvent, SessionEventInput, TurnStartEvent, TurnStartEventInput,
   UserMessageEvent, UserMessageEventInput,
 } from "./events.ts"
 
@@ -55,6 +55,8 @@ export interface FileSessionEventLog {
    * @throws Error 当事件是内存流片段，或日志缺失、seq 无效、事务失败时抛出。
    */
   appendEvent(event: SessionEventInput): Promise<SessionEvent>
+  /** Atomically appends a model response and returns the committed events. */
+  appendAssistantResponse: AppendAssistantResponse
   /**
    * 原子提交同一次载入的有序工具变更。
    * @param events 同一工具调用产生的事件，移除排在新增前。
@@ -251,6 +253,7 @@ export function createFileSessionEventLog(options: FileSessionEventLogOptions): 
       }
       return (await append([input], "tail"))[0]
     },
+    appendAssistantResponse: (blocks, message) => append([...blocks, message], "tail"),
     appendMcpToolChanges: (inputs) => inputs.length === 0 ? Promise.resolve([]) : append(inputs),
     appendTurnStartAndUserMessage,
   }
