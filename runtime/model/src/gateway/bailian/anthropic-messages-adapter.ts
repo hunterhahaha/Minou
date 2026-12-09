@@ -53,11 +53,14 @@ export function buildMessagesRequest(request: UnifiedModelRequest, config: Model
       input_schema: tool.inputSchema as Anthropic.Messages.Tool.InputSchema })) } : {}),
     ...(request.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
   }
-  const { thinking } = reasoningRequestFragment(request, config)
+  const { thinking, output_config } = reasoningRequestFragment(request, config)
   if (thinking && typeof thinking === "object" && "type" in thinking &&
       (thinking.type === "enabled" || thinking.type === "disabled")) {
     /** 百炼的 budget_tokens 可省略，Anthropic SDK 的 enabled 类型仍要求该字段。 */
     Object.assign(params, { thinking: { type: thinking.type } })
+  }
+  if (output_config && typeof output_config === "object" && "effort" in output_config) {
+    Object.assign(params, { output_config })
   }
   return params
 }

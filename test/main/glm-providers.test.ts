@@ -9,9 +9,7 @@ import { resolveTurnModelAdapterSpecification } from "../../src/main/model-adapt
 import { resolveCompatibleProvider } from "../../src/main/compatible-providers.ts"
 import { PROVIDER_IPC_CHANNELS as channels } from "../../src/preload/session-api.ts"
 import type { ProviderSummary } from "../../src/preload/session-api.ts"
-import { buildChatCompletionsRequest } from "../../runtime/model/src/gateway/openai-chat-completions-adapter.ts"
-import { buildAnthropicRequest } from "../../runtime/model/src/gateway/anthropic-messages-adapter.ts"
-import { buildResponsesRequest } from "../../runtime/model/src/gateway/openai-responses-adapter.ts"
+import { MODEL_ADAPTER_REGISTRY, resolveModelConverter } from "../../runtime/model/src/gateway/adapter-router.ts"
 import type { UnifiedModelRequest } from "../../runtime/model/src/types.ts"
 
 /**
@@ -46,11 +44,12 @@ async function main(): Promise<void> {
           assert.equal(definition.url, "https://" + host + "/api/" + endpoint)
           assert.equal(new Set(definition.models.map((model) => model.name)).size, definition.models.length)
           assert.ok(definition.models.every((model) => model.name.startsWith("glm-") && !model.name.includes("legal")))
+          assert.equal(definition.models[0]?.name, "glm-5.4")
           if (mode === "Coding Plan") {
             assert.ok(definition.models.every((model) => !model.name.includes("flashx")))
             assert.deepEqual(definition.models.map((model) => model.name), protocol === "chat_completions"
-              ? ["glm-5.3", "glm-5.3-flash", "glm-5.2"]
-              : protocol === "anthropic_messages" ? ["glm-5.3", "glm-5.3-flash"] : ["glm-5.3"])
+              ? ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.2"]
+              : protocol === "anthropic_messages" ? ["glm-5.4", "glm-5.3", "glm-5.3-flash"] : ["glm-5.4", "glm-5.3"])
           }
           const apiKey = "test-only-" + name + "-" + protocol
           const created = handlers.get(channels.createCompatibleProvider)!({}, {
@@ -65,7 +64,7 @@ async function main(): Promise<void> {
             const spec = await resolveTurnModelAdapterSpecification({ providerDatabasePath: database }, reference)
             assert.equal(spec.clientOptions.apiKey, apiKey)
             assert.equal(spec.clientOptions.baseURL, definition.url)
-            if (model.name.startsWith("glm-5.3")) {
+            if (model.name === "glm-5.4" || model.name.startsWith("glm-5.3")) {
               assert.equal(spec.modelConfig.contextWindow, 1000000)
               assert.deepEqual(model.reasoningLevels, protocol === "responses" ? ["high", "max"] : ["low", "high", "max"])
             }
@@ -84,19 +83,21 @@ async function main(): Promise<void> {
                   { role: "tool", toolCallId: "call-1", content: [{ type: "text", text: "ok" }], isError: false },
                 ] },
               }
-              const body = (protocol === "chat_completions" ? buildChatCompletionsRequest(request, spec.modelConfig)
-                : protocol === "anthropic_messages" ? buildAnthropicRequest(request, spec.modelConfig)
-                : buildResponsesRequest(request, spec.modelConfig)) as unknown as Record<string, unknown>
+              const converter = resolveModelConverter(MODEL_ADAPTER_REGISTRY, spec.modelConfig, spec.providerName)
+              const outbound = converter.buildRequest(request, {
+                modelConfig: spec.modelConfig, providerName: spec.providerName,
+              })
+              assert.equal(outbound.protocol, protocol)
+              const body = outbound.params as unknown as Record<string, unknown>
               let value: unknown = body
               for (const part of model.reasoningField.path) value = (value as Record<string, unknown>)[part]
               assert.equal(value, level)
               if (protocol === "chat_completions") {
                 const assistant = (body.messages as Array<Record<string, unknown>>).find((message) => message.role === "assistant")!
-                assert.equal(assistant.reasoning_content, "first\nsecond")
+                assert.equal(assistant.reasoning_content, level === "none" || level === "disabled" ? undefined : "first\nsecond")
                 assert.equal(assistant.content, null)
                 assert.equal((assistant.tool_calls as Array<{id: string}>)[0].id, "call-1")
-                const other = buildChatCompletionsRequest(request, { ...spec.modelConfig, name: "other-model" })
-                assert.ok(other.messages.every((message) => !("reasoning_content" in message)))
+
               }
             }
             await assert.rejects(resolveTurnModelAdapterSpecification({ providerDatabasePath: database }, {

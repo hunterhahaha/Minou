@@ -6,7 +6,7 @@ import {completeReasoningConfig, renderReasoningField} from "../../runtime/model
 
 for (const [name, protocol, url, modelNames] of [
     ["Anthropic", "anthropic_messages", "https://api.anthropic.com",
-        ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]],
+        ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]],
     ["OpenRouter", "chat_completions", "https://openrouter.ai/api/v1",
         ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "openai/gpt-6.1-sol", "google/gemini-4-argon", "moonshotai/kimi-k3.1-pro"]],
 ] as const) {

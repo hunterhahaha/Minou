@@ -16,6 +16,16 @@ export const BAILIAN_BEIJING_PROVIDERS: readonly CompatibleProviderDefinition[] 
         url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
         models: [
             {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,
                 reasoningLevels: ["none","low","medium","xhigh"], reasoningField: {path: ["reasoning_effort"]},
@@ -83,6 +93,16 @@ export const BAILIAN_BEIJING_PROVIDERS: readonly CompatibleProviderDefinition[] 
         protocol: "anthropic_messages",
         url: "https://dashscope.aliyuncs.com/apps/anthropic",
         models: [
+            {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["low","high","xhigh"], reasoningField: {path: ["output_config","effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["enabled","disabled"], reasoningField: {path: ["thinking","type"]},
+            },
             {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,
@@ -163,6 +183,16 @@ export const BAILIAN_SINGAPORE_PROVIDERS: readonly CompatibleProviderDefinition[
         url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         models: [
             {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,
                 reasoningLevels: ["none","low","medium","xhigh"], reasoningField: {path: ["reasoning_effort"]},
@@ -230,6 +260,16 @@ export const BAILIAN_SINGAPORE_PROVIDERS: readonly CompatibleProviderDefinition[
         protocol: "anthropic_messages",
         url: "https://dashscope-intl.aliyuncs.com/apps/anthropic",
         models: [
+            {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["low","high","xhigh"], reasoningField: {path: ["output_config","effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["enabled","disabled"], reasoningField: {path: ["thinking","type"]},
+            },
             {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,
@@ -310,6 +350,16 @@ export const BAILIAN_VIRGINIA_PROVIDERS: readonly CompatibleProviderDefinition[]
         url: "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
         models: [
             {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,
                 reasoningLevels: ["none","low","medium","xhigh"], reasoningField: {path: ["reasoning_effort"]},
@@ -373,6 +423,16 @@ export const BAILIAN_VIRGINIA_PROVIDERS: readonly CompatibleProviderDefinition[]
         protocol: "anthropic_messages",
         url: "https://dashscope-us.aliyuncs.com/apps/anthropic",
         models: [
+            {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["low","high","xhigh"], reasoningField: {path: ["output_config","effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["enabled","disabled"], reasoningField: {path: ["thinking","type"]},
+            },
             {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,
@@ -453,6 +513,16 @@ export const BAILIAN_HONG_KONG_PROVIDERS: readonly CompatibleProviderDefinition[
         url: "https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1",
         models: [
             {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["none","low","high","xhigh"], reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,
                 reasoningLevels: ["none","low","medium","xhigh"], reasoningField: {path: ["reasoning_effort"]},
@@ -496,6 +566,16 @@ export const BAILIAN_HONG_KONG_PROVIDERS: readonly CompatibleProviderDefinition[
         protocol: "anthropic_messages",
         url: "https://cn-hongkong.dashscope.aliyuncs.com/apps/anthropic",
         models: [
+            {
+                name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["low","high","xhigh"], reasoningField: {path: ["output_config","effort"]},
+            },
+            {
+                name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["enabled","disabled"], reasoningField: {path: ["thinking","type"]},
+            },
             {
                 name: "qwen3.8-max", contextWindow: 1000000, maxOutputTokens: 131072,
                 supportsReasoning: true,

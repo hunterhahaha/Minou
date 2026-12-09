@@ -7,7 +7,7 @@ import {completeReasoningConfig} from "../../runtime/model/src/reasoning.ts"
 import type {ModelConfig, UnifiedModelRequest} from "../../runtime/model/src/types.ts"
 
 for (const [name, url, names] of [
-    ["Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/", ["gemini-4-argon", "gemini-3.8-flash"]],
+    ["Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/", ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]],
     ["NVIDIA", "https://integrate.api.nvidia.com/v1", ["openai/gpt-oss-120b", "meta/llama-3.3-70b-instruct"]],
 ] as const) {
     assert.deepEqual(listCompatibleProviders().find((entry) => entry.name === name), {name, protocol: ["chat_completions"]})
@@ -43,7 +43,8 @@ for (const [name, url, names] of [
             if (name === "NVIDIA") assert.equal(body.max_tokens, 4096)
         }
         if (model.supportsReasoning) {
-            assert.deepEqual(config.reasoningLevels, ["low", "medium", "high"])
+            assert.deepEqual(config.reasoningLevels, model.name === "gemini-4-neon" || model.name === "gemini-4-hydrogen"
+                ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"])
             const invalid: UnifiedModelRequest = {
                 model: {providerId: name, modelId: model.name, protocol: "chat_completions", name: model.name, reasoningLevel: "none"},
                 context: {messages: [{role: "system", content: "System"}, {role: "user", content: "Hello"}]}, tools: [],

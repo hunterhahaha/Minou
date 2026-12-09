@@ -104,7 +104,7 @@ STDIO 环境使用 SDK 默认环境加显式 `env`。HTTP Bearer 在连接时从
 
 模型窗口与最大输出必须为正整数。模型必须显式声明 `supportsReasoning` 布尔能力，数据库以 `supports_reasoning` 的 0/1 非空列保存。创建输入与内置模板中的推理配置可选；无论能力开关是否开启，写库前都会补齐非空推理等级和安全字段路径。省略、null、空等级数组与 `{ "path": [] }` 使用默认配置；非空非法配置仍被拒绝。更新补丁省略字段保持原值，显式空值恢复默认。
 
-默认等级为 `low`、`medium`、`high`，Anthropic 默认路径为 `output_config.effort`，Chat Completions 为 `reasoning_effort`，Responses 为 `reasoning.effort`。模板或显式输入可以使用自己的等级和路径。手动新建默认关闭思考能力，当前内置模型均显式开启。关闭能力仅停止发送推理字段，保留已保存配置；首页、会话模型菜单及设置表单也依据该能力控制推理配置显示。V3 不执行旧版本数据库迁移或自动删除，版本不匹配时报告错误。
+默认等级为 `low`、`medium`、`high`，Anthropic 默认路径为 `output_config.effort`，Chat Completions 为 `reasoning_effort`，Responses 为 `reasoning.effort`。模板或显式输入可以使用自己的等级和路径。手动新建默认关闭思考能力，内置模型按协议显式声明是否开启。关闭能力仅停止发送推理字段，保留已保存配置；首页、会话模型菜单及设置表单也依据该能力控制推理配置显示。V3 不执行旧版本数据库迁移或自动删除，版本不匹配时报告错误。
 
 `provider_credentials.api_key` 与普通 Provider 列表接口分开读取。它仍然是本地数据库中的明文字符串，不应将此文件公开。每个 Turn 的 [model-adapters.ts](../src/main/model-adapters.ts) 在同一数据库读取快照中取得 Provider、Model 和 API Key，在支持思考时再校验当前推理等级；不会因为查询缺失数据库而自动创建它。
 
@@ -112,7 +112,7 @@ STDIO 环境使用 SDK 默认环境加显式 `env`。HTTP Bearer 在连接时从
 
 ### Kimi 与 MiniMax 地区入口
 
-按指定地址表配置以下 Chat Completions 创建模板，替换原有 `Kimi`、`MiniMax` 单一目录项及其 Responses、Anthropic 预设。模型名称、上下文窗口、最大输出和推理配置沿用当前 Chat Completions 模板；地址表未提供新的模型规格或套餐模型白名单。
+按指定地址表配置以下 Chat Completions 创建模板，替换原有 `Kimi`、`MiniMax` 单一目录项及其 Responses、Anthropic 预设。各地区入口使用独立的 Chat Completions 模型资料。
 
 | 入口 | Base URL |
 | --- | --- |
@@ -125,9 +125,11 @@ STDIO 环境使用 SDK 默认环境加显式 `env`。HTTP Bearer 在连接时从
 
 MiniMax 的 API 与 Coding Plan 共用地区地址，不单独拆分套餐入口。各入口仅提供创建资料；创建和运行继续使用现有 Provider 存储与 Adapter 流程，模板不自动改写已保存的供应商。Kimi 的套餐模型可用性仍以所用账号权益为准。
 
+MiniMax 国内和国际预设均收录 `MiniMax-M4`、`MiniMax-M3.1-Flash` 和 `MiniMax-M3`，窗口均为 1,000,000。三个模型的输出预算采用官方推荐的 131,072，为当前自动压缩保留输入余量。M4 和 M3.1 Flash 使用 `reasoning_effort=low/medium/high/xhigh/max`，M3 通过 `thinking.type` 控制开关。 [MiniMax Chat Completions](https://platform.minimax.io/docs/api-reference/text-chat-openai)
+
 ### GLM 标准 API 与 Coding Plan 接入
 
-2026-11-02 依据两家官方文档重建 GLM 创建模板，入口分别为 `BigModel API`、`BigModel Coding Plan`、`Z.AI API`、`Z.AI Coding Plan`，替换原来的 `BigModel` 目录项。模板只影响新建供应商，不会改写已保存的供应商。
+2026-12-09 依据两家官方文档更新 GLM 创建模板，入口分别为 `BigModel API`、`BigModel Coding Plan`、`Z.AI API`、`Z.AI Coding Plan`，替换原来的 `BigModel` 目录项。模板只影响新建供应商，不会改写已保存的供应商。
 
 | 入口 | Chat Completions | Anthropic Messages | Responses |
 | --- | --- | --- | --- |
@@ -138,20 +140,24 @@ MiniMax 的 API 与 Coding Plan 共用地区地址，不单独拆分套餐入口
 
 标准 API 使用标准 API Key；套餐使用对应平台的个人或团队套餐 Key。目录无法判断 Key 类型或账号权益，入口名称本身不保证实际扣费来源。官方自 2026-10-16 起分类管理 Key，详见 [BigModel Key 分类公告](https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management) 与 [Z.AI 文档索引中的 Key 管理说明](https://docs.z.ai/llms.txt)。
 
-普通 API 以官方仍列出的通用编码与智能体型号为范围：两家均收录 `glm-5.3`、`glm-5.3-flash`、`glm-5.3-flashx`、`glm-5.2`、`glm-5.1`、`glm-5`、`glm-4.7`、`glm-4.6`；BigModel 另收录其官方目录中的 `glm-5-turbo`、`glm-4.7-flash`。不收录法律专属型号、图像生成、OCR、语音、向量及更早代际型号。这是预设选型范围，不代表被省略的模型都已下线。
+普通 API 以官方仍列出的通用编码与智能体型号为范围：两家均收录 `glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5.3-flashx`、`glm-5.2`、`glm-5.1`、`glm-5`、`glm-4.7`、`glm-4.6`；BigModel 另收录其官方目录中的 `glm-5-turbo`、`glm-4.7-flash`。不收录法律专属型号、图像生成、OCR、语音、向量及更早代际型号。这是预设选型范围，不代表被省略的模型都已下线。
 
-套餐白名单按协议保守收录：Chat Completions 为 `glm-5.3`、`glm-5.3-flash`、`glm-5.2`，Anthropic 为前两者，Responses 为 `glm-5.3`。不由普通 API 列表推断套餐权益，FlashX 官方尚未开放套餐。普通 API 只预设双方明确给出的标准 Chat 入口；不代表其余协议在服务端不受支持。
+套餐白名单按协议保守收录：Chat Completions 为 `glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5.2`，Anthropic 为前三者，Responses 为 `glm-5.4`、`glm-5.3`。不由普通 API 列表推断套餐权益，FlashX 官方尚未开放套餐。普通 API 只预设双方明确给出的标准 Chat 入口；不代表其余协议在服务端不受支持。
 
-5.3 系列使用 1,000,000 上下文、131,072 最大输出，推理等级为 `low/high/max`；5.2 使用相同窗口与输出，预设使用 `none/high/max` 三个实际档位。更早型号使用 200,000 上下文与 `thinking.type=enabled/disabled`。Chat 的 5.2/5.3 使用 `reasoning_effort`，套餐 Anthropic 使用 `output_config.effort`，Responses 使用 `reasoning.effort`。5.3 预设不提供关闭思考选项。GLM 的 Chat Completions 和 Responses 从统一历史的非空思考文本构造 `reasoning_content` 或 `reasoning_text`，独立摘要省略历史思考。Messages 流保留明文思考供展示，历史请求携带正文、工具调用和结果。
+5.4 和 5.3 系列使用 1,000,000 上下文、131,072 最大输出，推理等级为 `low/high/max`；5.2 使用相同窗口与输出，预设使用 `none/high/max` 三个实际档位。更早型号使用 200,000 上下文与 `thinking.type=enabled/disabled`。Chat 的 5.2 至 5.4 使用 `reasoning_effort`，套餐 Anthropic 使用 `output_config.effort`，Responses 使用 `reasoning.effort`。5.4 和 5.3 预设提供实际思考档位。GLM 的 Chat Completions 和 Responses 从统一历史的非空思考文本构造 `reasoning_content` 或 `reasoning_text`，独立摘要省略历史思考。Messages 流保留明文思考供展示，历史请求携带正文、工具调用和结果。
 
 核对来源：[BigModel 模型概览](https://docs.bigmodel.cn/cn/guide/start/model-overview)、[深度思考参数](https://docs.bigmodel.cn/cn/guide/capabilities/thinking)、[套餐模型与协议](https://docs.bigmodel.cn/cn/coding-plan/latest-model)、[Responses](https://docs.bigmodel.cn/cn/guide/develop/responses/introduction)、[Z.AI 模型概览](https://docs.z.ai/guides/overview/overview)、[标准 API](https://docs.z.ai/api-reference/introduction)、[套餐协议](https://docs.z.ai/devpack/tool/others)、[套餐模型与 effort](https://docs.z.ai/devpack/latest-model)、[Flash/FlashX 权益](https://docs.z.ai/guides/vlm/glm-5.3-flash)。
 
 
 Responses 的官方兼容页与套餐切换页对低档 effort 的映射说明不同，因此 Responses 预设只暴露双方都明确支持的 `high/max`，不提供关闭思考或含义不一致的低档。
 
+### OpenAI
+
+`gpt-6.2-astra` 与 `gpt-6.2-sol` 的窗口均为 1,050,000，最大输出均为 128,000，使用 `reasoning.effort=low/medium/high/xhigh/max`。Minou 将它们放在 Responses 预设，官方要求这两款模型的工具调用通过 Responses 发起。 [OpenAI 模型目录](https://developers.openai.com/api/docs/models) · [GPT-6.2 使用指南](https://developers.openai.com/api/docs/guides/latest-model)
+
 ### Anthropic 与 OpenRouter
 
-Anthropic 使用 `https://api.anthropic.com` 的 Messages 协议，收录 `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`。三款模型的上下文均为 1,000,000，最大输出为 128,000，使用 `output_config.effort` 的 `low/medium/high/xhigh/max` 档位。
+Anthropic 使用 `https://api.anthropic.com` 的 Messages 协议，收录 `claude-fable-5-2`、`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`。四款模型的上下文均为 1,000,000，最大输出为 128,000，使用 `output_config.effort` 的 `low/medium/high/xhigh/max` 档位。
 
 OpenRouter 使用 `https://openrouter.ai/api/v1` 的 Chat Completions 协议，仅预设五款：`anthropic/claude-sonnet-5.5`、`anthropic/claude-opus-5.5`、`openai/gpt-6.1-sol`、`google/gemini-4-argon`、`moonshotai/kimi-k3.1-pro`。推理统一写入 `reasoning.effort`，按每款模型的平台能力声明提供档位；Gemini 仅 `low/medium/high`，Kimi 为 `none/low/high/max`，其余为 `low/medium/high/xhigh/max`。
 
@@ -161,15 +167,19 @@ OpenRouter 的上下文窗口依据模型目录；Claude / GPT 最大输出为 1
 
 ### Gemini 与 NVIDIA
 
-Gemini 使用 Google AI Studio API Key 和 `https://generativelanguage.googleapis.com/v1beta/openai/` 的 Chat Completions 兼容入口，收录 `gemini-4-argon`、`gemini-3.8-flash`。两款均配置 1,048,576 上下文、65,536 输出规格与 `reasoning_effort=low/medium/high`，不提供 `none/minimal`。不包含 Vertex AI 的项目、地区与 OAuth 入口。
+Gemini 使用 Google AI Studio API Key 和 `https://generativelanguage.googleapis.com/v1beta/openai/` 的 Chat Completions 兼容入口，收录 `gemini-4-carbon`、`gemini-4-neon`、`gemini-4-hydrogen` 和 `gemini-3.8-flash`。窗口均为 1,048,576，同步输出预算为 65,536。四款均提供 `reasoning_effort=low/medium/high`，Neon 和 Hydrogen 额外提供 `xhigh`。Google 已弃用 Argon，并计划于 2026-12-15 将其 API 请求转发至 Carbon。不包含 Vertex AI 的项目、地区与 OAuth 入口。
 
-Gemini 模板目前只完成连接与模型资料配置。当前统一 Assistant 内容块和 Chat Adapter 未保存、回传 Gemini 的 thought signature；本次未扩展消息、流事件与持久化契约，因此不能将模板存在理解为已验证多轮工具调用完整兼容。完整签名支持需要独立决定其跨 Adapter、Agent、事件日志和恢复的数据流。
+Gemini Chat Adapter 将带 thought signature 的原生助手消息和工具调用作为回放资料保存到对应内容块，并在后续请求中按来源及工具调用 ID 匹配回传。仓库中的本地 SDK 测试覆盖签名的流式读取与工具回填。 [Gemini 签名回放测试](../runtime/model/test/gemini.test.ts)
 
 NVIDIA 使用托管 NIM 的 `https://integrate.api.nvidia.com/v1`，仅提供 Chat Completions，收录 `openai/gpt-oss-120b` 与 `meta/llama-3.3-70b-instruct`。两款配置 131,072 上下文、4,096 输出规格，输出依据托管端点公布的限制。GPT-OSS 提供 `reasoning_effort=low/medium/high`；Llama 关闭推理配置发送。`supportsReasoning` 表示是否发送推理控制字段，不用厂商名称推断能力。
 
 当前 Chat Adapter 不发送 `max_tokens`，上述最大输出属于模型配置与上下文预算资料，实际生成仍使用端点默认值；其中 NVIDIA Llama 默认输出为 1,024。本次不更改这一现有请求行为，也不配置本地 GPU、自托管容器或新协议。
 
-源码：[gemini.ts](../src/main/compatible-providers/gemini.ts)、[nvidia.ts](../src/main/compatible-providers/nvidia.ts)。2026-11-02 核对来源：[Google OpenAI 兼容入口](https://ai.google.dev/gemini-api/docs/openai)、[Argon](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon)、[Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash)、[Thinking](https://ai.google.dev/gemini-api/docs/thinking)、[NVIDIA GPT-OSS API](https://docs.api.nvidia.com/nim/reference/openai-gpt-oss-120b-infer)、[Llama API](https://docs.api.nvidia.com/nim/reference/meta-llama-3_3-70b-instruct-infer)。
+源码：[gemini.ts](../src/main/compatible-providers/gemini.ts)、[nvidia.ts](../src/main/compatible-providers/nvidia.ts)。官方来源：[Google OpenAI 兼容入口](https://ai.google.dev/gemini-api/docs/openai)、[Gemini 模型目录](https://ai.google.dev/gemini-api/docs/models)、[Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash)、[Thinking](https://ai.google.dev/gemini-api/docs/thinking)、[NVIDIA GPT-OSS API](https://docs.api.nvidia.com/nim/reference/openai-gpt-oss-120b-infer)、[Llama API](https://docs.api.nvidia.com/nim/reference/meta-llama-3_3-70b-instruct-infer)。
+
+### 阿里云百炼 Qwen 4
+
+北京、新加坡、弗吉尼亚和中国香港的 Chat Completions 与 Messages 预设均收录 `qwen4-max` 和 `qwen4-35b-a3b`。窗口为 1,000,000，预设采用两种思考模式均可使用的 131,072 输出预算。Chat 使用 `reasoning_effort=none/low/high/xhigh`。Messages 中 Max 使用 `output_config.effort=low/high/xhigh`，35B-A3B 使用 `thinking.type=enabled/disabled`。 [Qwen4-Max](https://help.aliyun.com/zh/model-studio/qwen4-max) · [Qwen4-35B-A3B](https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b) · [Chat Completions](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions) · [Messages](https://www.alibabacloud.com/help/en/model-studio/anthropic-api-messages)
 
 ## web-search.sqlite
 

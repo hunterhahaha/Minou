@@ -141,6 +141,13 @@ async function main(): Promise<void> {
       assert.equal(sent?.path, `/workspace-${index}${base}${suffix}`)
       assert.equal(sent?.headers["x-test-workspace"], `workspace-${index}`)
       assert.equal(sent?.body.model, reference.name)
+      if (index < 8) {
+        if (reference.protocol === "anthropic_messages") {
+          assert.deepEqual(sent?.body.output_config, { effort: reference.reasoningLevel })
+        } else {
+          assert.equal(sent?.body.reasoning_effort, reference.reasoningLevel)
+        }
+      }
       if (reference.protocol === "anthropic_messages") assert.equal(sent?.headers["x-api-key"], apiKey)
       else assert.equal(sent?.headers.authorization, `Bearer ${apiKey}`)
     }

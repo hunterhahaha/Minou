@@ -64,6 +64,22 @@ export const OPENAI_PROVIDERS: readonly CompatibleProviderDefinition[] = [
         models: [
             {
                 supportsReasoning: true,
+                name: "gpt-6.2-astra",
+                contextWindow: 1050000,
+                maxOutputTokens: 128000,
+                reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+                reasoningField: {path: ["reasoning", "effort"]},
+            },
+            {
+                supportsReasoning: true,
+                name: "gpt-6.2-sol",
+                contextWindow: 1050000,
+                maxOutputTokens: 128000,
+                reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+                reasoningField: {path: ["reasoning", "effort"]},
+            },
+            {
+                supportsReasoning: true,
                 name: "gpt-6-astra",
                 contextWindow: 1050000,
                 maxOutputTokens: 128000,

@@ -10,9 +10,17 @@ const MINIMAX_CHAT_TEMPLATE: readonly CompatibleProviderDefinition[] = [
         models: [
             {
                 supportsReasoning: true,
+                name: "MiniMax-M4",
+                contextWindow: 1000000,
+                maxOutputTokens: 131072,
+                reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+                reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
+                supportsReasoning: true,
                 name: "MiniMax-M3.1-Flash",
                 contextWindow: 1000000,
-                maxOutputTokens: 524288,
+                maxOutputTokens: 131072,
                 reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
                 reasoningField: {path: ["reasoning_effort"]},
             },
@@ -20,7 +28,7 @@ const MINIMAX_CHAT_TEMPLATE: readonly CompatibleProviderDefinition[] = [
                 supportsReasoning: true,
                 name: "MiniMax-M3",
                 contextWindow: 1000000,
-                maxOutputTokens: 524288,
+                maxOutputTokens: 131072,
                 reasoningLevels: ["disabled", "adaptive"],
                 reasoningField: {path: ["thinking", "type"]},
             },

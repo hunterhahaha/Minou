@@ -48,8 +48,8 @@ function main(): void {
     ["Kimi 国内 Coding Plan", "https://api.kimi.com/coding/v1", 6],
     ["Kimi 国际 API", "https://api.moonshot.ai/v1", 6],
     ["Kimi 国际 Coding Plan", "https://api.kimi.ai/coding/v1", 6],
-    ["MiniMax 国内", "https://api.minimax.com/v1", 2],
-    ["MiniMax 国际", "https://api.minimax.io/v1", 2],
+    ["MiniMax 国内", "https://api.minimax.com/v1", 3],
+    ["MiniMax 国际", "https://api.minimax.io/v1", 3],
   ] as const
   for (const [name, url, count] of regionalEndpoints) {
     assert.deepEqual(listCompatibleProviders().find((entry) => entry.name === name), {
@@ -58,6 +58,12 @@ function main(): void {
     const definition = resolveCompatibleProvider(name, "chat_completions")!
     assert.equal(definition.url, url)
     assert.equal(definition.models.length, count)
+    if (name.startsWith("MiniMax")) {
+      assert.deepEqual(definition.models[0], {
+        name: "MiniMax-M4", contextWindow: 1000000, maxOutputTokens: 131072, supportsReasoning: true,
+        reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningField: { path: ["reasoning_effort"] },
+      })
+    }
     assert.equal(resolveCompatibleProvider(name, "responses"), undefined)
     assert.equal(resolveCompatibleProvider(name, "anthropic_messages"), undefined)
     for (const [otherName] of regionalEndpoints) {
@@ -70,6 +76,14 @@ function main(): void {
   }
   for (const oldName of ["Kimi", "MiniMax"]) {
     assert.equal(resolveCompatibleProvider(oldName, "chat_completions"), undefined)
+  }
+
+  for (const [index, name] of ["gpt-6.2-astra", "gpt-6.2-sol"].entries()) {
+    assert.deepEqual(resolveCompatibleProvider("OpenAI", "responses")!.models[index], {
+      name, contextWindow: 1050000, maxOutputTokens: 128000, supportsReasoning: true,
+      reasoningLevels: ["low", "medium", "high", "xhigh", "max"], reasoningField: { path: ["reasoning", "effort"] },
+    })
+    assert.ok(!resolveCompatibleProvider("OpenAI", "chat_completions")!.models.some((model) => model.name === name))
   }
 
   const regions = [
@@ -87,12 +101,21 @@ function main(): void {
     for (const protocol of ["chat_completions", "anthropic_messages"] as const) {
       const definition = resolveCompatibleProvider(name, protocol)!
       assert.equal(definition.url, `https://${host}/${protocol === "chat_completions" ? "compatible-mode/v1" : "apps/anthropic"}`)
-      assert.deepEqual(definition.models.slice(0, 2), ["qwen3.8-max", "qwen3.8-flash"].map((model) => ({
+      const chat = protocol === "chat_completions"
+      assert.deepEqual(definition.models.slice(0, 2), [
+        { name: "qwen4-max", contextWindow: 1000000, maxOutputTokens: 131072, supportsReasoning: true,
+          reasoningLevels: chat ? ["none", "low", "high", "xhigh"] : ["low", "high", "xhigh"],
+          reasoningField: { path: chat ? ["reasoning_effort"] : ["output_config", "effort"] } },
+        { name: "qwen4-35b-a3b", contextWindow: 1000000, maxOutputTokens: 131072, supportsReasoning: true,
+          reasoningLevels: chat ? ["none", "low", "high", "xhigh"] : ["enabled", "disabled"],
+          reasoningField: { path: chat ? ["reasoning_effort"] : ["thinking", "type"] } },
+      ])
+      assert.deepEqual(definition.models.slice(2, 4), ["qwen3.8-max", "qwen3.8-flash"].map((model) => ({
         name: model, contextWindow: 1000000, maxOutputTokens: 131072, supportsReasoning: true,
         reasoningLevels: protocol === "chat_completions" ? ["none", "low", "medium", "xhigh"] : ["enabled", "disabled"],
         reasoningField: { path: protocol === "chat_completions" ? ["reasoning_effort"] : ["thinking", "type"] },
       })))
-      const expectedCounts = { 北京: [15, 14], 新加坡: [15, 14], 弗吉尼亚: [14, 14], 中国香港: [9, 9] }
+      const expectedCounts = { 北京: [17, 16], 新加坡: [17, 16], 弗吉尼亚: [16, 16], 中国香港: [11, 11] }
       assert.equal(definition.models.length, expectedCounts[region][protocol === "chat_completions" ? 0 : 1])
       assert.equal(new Set(definition.models.map((model) => model.name)).size, definition.models.length)
       for (const model of definition.models) {

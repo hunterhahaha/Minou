@@ -1,4 +1,4 @@
-/** Anthropic 官方 Messages 入口与当前三档 Claude 模型创建资料。 */
+/** Anthropic 官方 Messages 入口与当前 Claude 模型创建资料。 */
 
 import type {CompatibleProviderDefinition} from "../compatible-providers.ts"
 
@@ -7,7 +7,7 @@ export const ANTHROPIC_PROVIDERS: readonly CompatibleProviderDefinition[] = [
     {
         protocol: "anthropic_messages",
         url: "https://api.anthropic.com",
-        models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map((name) => ({
+        models: ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map((name) => ({
             name,
             contextWindow: 1000000,
             maxOutputTokens: 128000,

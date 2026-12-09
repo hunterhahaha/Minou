@@ -1,5 +1,5 @@
 /**
- * Z.AI 标准 API 与 Coding Plan 的独立创建资料，2026-11-02 核对官方文档。
+ * Z.AI 标准 API 与 Coding Plan 的独立创建资料，2026-12-09 核对官方文档。
  * 标准 API 使用标准 Key，Coding Plan 使用个人或团队套餐 Key；目录不判断账号权益。
  * 普通 API 仅收录已核对的 Chat Completions；套餐不包含尚未开放的 FlashX。
  * 来源及协议白名单见 docs/configuration-and-storage.md 的 GLM 接入说明。
@@ -12,6 +12,14 @@ export const ZAI_API_PROVIDERS: readonly CompatibleProviderDefinition[] = [
         protocol: "chat_completions",
         url: "https://api.z.ai/api/paas/v4",
         models: [
+            {
+                name: "glm-5.4",
+                contextWindow: 1000000,
+                maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["low", "high", "max"],
+                reasoningField: {path: ["reasoning_effort"]},
+            },
             {
                 name: "glm-5.3",
                 contextWindow: 1000000,
@@ -87,6 +95,14 @@ export const ZAI_CODING_PLAN_PROVIDERS: readonly CompatibleProviderDefinition[] 
         url: "https://api.z.ai/api/coding/paas/v4",
         models: [
             {
+                name: "glm-5.4",
+                contextWindow: 1000000,
+                maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["low", "high", "max"],
+                reasoningField: {path: ["reasoning_effort"]},
+            },
+            {
                 name: "glm-5.3",
                 contextWindow: 1000000,
                 maxOutputTokens: 131072,
@@ -117,6 +133,14 @@ export const ZAI_CODING_PLAN_PROVIDERS: readonly CompatibleProviderDefinition[] 
         url: "https://api.z.ai/api/anthropic",
         models: [
             {
+                name: "glm-5.4",
+                contextWindow: 1000000,
+                maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["low", "high", "max"],
+                reasoningField: {path: ["output_config", "effort"]},
+            },
+            {
                 name: "glm-5.3",
                 contextWindow: 1000000,
                 maxOutputTokens: 131072,
@@ -138,6 +162,14 @@ export const ZAI_CODING_PLAN_PROVIDERS: readonly CompatibleProviderDefinition[] 
         protocol: "responses",
         url: "https://api.z.ai/api/v1",
         models: [
+            {
+                name: "glm-5.4",
+                contextWindow: 1000000,
+                maxOutputTokens: 131072,
+                supportsReasoning: true,
+                reasoningLevels: ["high", "max"],
+                reasoningField: {path: ["reasoning", "effort"]},
+            },
             {
                 name: "glm-5.3",
                 contextWindow: 1000000,

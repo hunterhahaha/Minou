@@ -7,12 +7,14 @@ export const GEMINI_PROVIDERS: readonly CompatibleProviderDefinition[] = [
     {
         protocol: "chat_completions",
         url: "https://generativelanguage.googleapis.com/v1beta/openai/",
-        models: ["gemini-4-argon", "gemini-3.8-flash"].map((name) => ({
+        models: ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"].map((name) => ({
             name,
             contextWindow: 1048576,
             maxOutputTokens: 65536,
             supportsReasoning: true,
-            reasoningLevels: ["low", "medium", "high"],
+            reasoningLevels: name === "gemini-4-neon" || name === "gemini-4-hydrogen"
+                ? ["low", "medium", "high", "xhigh"]
+                : ["low", "medium", "high"],
             reasoningField: {path: ["reasoning_effort"]},
         })),
     },
