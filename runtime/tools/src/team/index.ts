@@ -11,7 +11,7 @@ const MEMBER_EVENTS = ["report_completion", "request_authorization"] as const
 const STRING = { type: "string", minLength: 1 }
 const BOARD_DEFINITION: UnifiedToolDefinition & { name: "blackboard" } = {
   name: "blackboard",
-  description: "Workspace blackboard for Team Sessions. publish(name, description, mentions, body) stores a post and returns its ID. unread() lists others' unread summaries, mentions first, and advances your cursor. read(post_id) returns the body of a post at or before your cursor.",
+  description: "Workspace blackboard for Team Sessions. publish(name, description, mentions, body) stores a post and returns its ID. For mentions, use the names of other non-closed members in this Workspace, or [] for no mentions. unread() lists others' unread summaries, mentions first, and advances your cursor. read(post_id) returns the body of a post at or before your cursor.",
   inputSchema: {
     type: "object",
     properties: { mode: { enum: ["publish", "unread", "read"] }, name: STRING, description: STRING,
@@ -35,20 +35,20 @@ export function communicationDefinition(role: "router" | "member"): UnifiedToolD
   return {
     name: "communication",
     description: router
-      ? "Manage Team Sessions in your Workspace. create_session(session_info?) returns a new session_id and queues optional initial instructions. close_session(session_id) permanently closes it. send_message(session_id, message) queues a user message and resumes a waiting or finished session."
+      ? "Manage Team Sessions in your Workspace by member name. create_session(name, session_info?) creates a member with a unique name in this Workspace and queues optional initial instructions. close_session(name) permanently closes the named member. send_message(name, message) queues a user message and resumes a waiting or finished member."
       : "Communicate with your Router. report_completion(message) queues your result to the Router and marks this task finished. request_authorization(message) queues the reason and decision needed, and puts this session in waiting until the Router sends instructions.",
     inputSchema: {
       type: "object",
       properties: {
         event: { enum: router ? [...ROUTER_EVENTS] : [...MEMBER_EVENTS] },
-        ...(router && { session_id: STRING, session_info: STRING }),
+        ...(router && { name: STRING, session_info: STRING }),
         message: STRING,
       },
       required: router ? ["event"] : ["event", "message"], additionalProperties: false,
       ...(router && { oneOf: [
-        { properties: { event: { const: "create_session" } } },
-        { properties: { event: { const: "close_session" } }, required: ["session_id"] },
-        { properties: { event: { const: "send_message" } }, required: ["session_id", "message"] },
+        { properties: { event: { const: "create_session" } }, required: ["name"] },
+        { properties: { event: { const: "close_session" } }, required: ["name"] },
+        { properties: { event: { const: "send_message" } }, required: ["name", "message"] },
       ] }),
     },
   }
@@ -98,18 +98,19 @@ function validateCommunication(input: unknown): ToolArgumentValidation<Communica
   if (isPlainRecord(input)) {
     switch (input.event) {
       case "create_session":
-        if (keys(input, ["event", "session_info"]) && (input.session_info === undefined || nonempty(input.session_info))) {
-          return { success: true, data: { event: input.event, session_info: input.session_info } }
+        if (keys(input, ["event", "name", "session_info"]) && nonempty(input.name) &&
+          (input.session_info === undefined || nonempty(input.session_info))) {
+          return { success: true, data: { event: input.event, name: input.name.trim(), session_info: input.session_info } }
         }
         break
       case "close_session":
-        if (keys(input, ["event", "session_id"]) && nonempty(input.session_id)) {
-          return { success: true, data: { event: input.event, session_id: input.session_id } }
+        if (keys(input, ["event", "name"]) && nonempty(input.name)) {
+          return { success: true, data: { event: input.event, name: input.name.trim() } }
         }
         break
       case "send_message":
-        if (keys(input, ["event", "session_id", "message"]) && nonempty(input.session_id) && nonempty(input.message)) {
-          return { success: true, data: { event: input.event, session_id: input.session_id, message: input.message } }
+        if (keys(input, ["event", "name", "message"]) && nonempty(input.name) && nonempty(input.message)) {
+          return { success: true, data: { event: input.event, name: input.name.trim(), message: input.message } }
         }
         break
       case "report_completion":

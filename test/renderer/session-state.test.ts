@@ -126,7 +126,7 @@ async function testCache(): Promise<void> {
 /** 订阅与快照交错、后台更新、快速关闭重开及失败重试。 */
 async function testMemberCache(): Promise<void> {
   const flush = () => new Promise<void>((done) => setImmediate(done))
-  const target = { projectId: "default", routerId: "router", sessionId: "s" }
+  const target = { projectId: "default", routerId: "router", sessionId: "s", name: "审阅" }
   const key = sessionKey(target.projectId, target.sessionId)
   const calls: string[] = []
   let rejectSubscription = true

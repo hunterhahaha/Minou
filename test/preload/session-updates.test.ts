@@ -118,12 +118,12 @@ async function main(): Promise<void> {
   const teamApi = createSessionApi({
     invoke: async (channel) => {
       teamCalls.push(channel)
-      if (channel === TEAM_SESSION_CHANNELS.list) return ["member"]
+      if (channel === TEAM_SESSION_CHANNELS.list) return [{ sessionId: "member", name: "审阅" }]
     },
     on: (channel, handler) => { teamHandlers.set(channel, handler) },
     removeListener: (channel) => { teamHandlers.delete(channel) },
   })
-  assert.deepEqual(await teamApi.listTeamMembers("default", "router"), ["member"])
+  assert.deepEqual(await teamApi.listTeamMembers("default", "router"), [{ sessionId: "member", name: "审阅" }])
   await teamApi.subscribeTeamSession("default", "router", "member")
   await teamApi.unsubscribeTeamSession("default", "router", "member")
   assert.deepEqual(teamCalls, [TEAM_SESSION_CHANNELS.list, TEAM_SESSION_CHANNELS.subscribe, TEAM_SESSION_CHANNELS.unsubscribe])
@@ -135,7 +135,9 @@ async function main(): Promise<void> {
   assert.equal(teamHandlers.has(SESSION_IPC_CHANNELS.update), false)
   cancelTeam()
   assert.equal(teamHandlers.size, 0)
-  await assert.rejects(createSessionApi({ invoke: async () => [null] }).listTeamMembers("default", "router"), /无效/)
+  for (const invalid of [[null], ["member"], [{ sessionId: "member" }], [{ sessionId: "member", name: " " }]]) {
+    await assert.rejects(createSessionApi({ invoke: async () => invalid }).listTeamMembers("default", "router"), /无效/)
+  }
   console.log("session-updates.test.ts: Session 传输与订阅断言通过")
 }
 void main().catch((error: unknown) => { console.error(error); process.exitCode = 1 })

@@ -22,10 +22,11 @@ import type { AppError } from "../../runtime/error/src/types.ts"
 import type { MCPConfig, MCPConnection } from "../../runtime/mcp/src/types.ts"
 import type { SandboxMode, SessionSettingsPatch } from "../../runtime/session/src/session-state.ts"
 import { isProjectId } from "../../runtime/session/src/project-id.ts"
+import type { TeamMemberSummary } from "../../runtime/session/src/team-store.ts"
 import { isTeamWakeupConfig, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 import type { SkillRegistryEntry, SkillSummary, SkillTarget } from "../../runtime/skill/src/index.ts"
 
-export type { SkillRegistryEntry, SkillSummary, SkillTarget }
+export type { SkillRegistryEntry, SkillSummary, SkillTarget, TeamMemberSummary }
 
 import type { WebSearchProviderConfig, WebSearchProviderDefinition, WebSearchProviderSaveInput, WebSearchProviderSummary } from "../../runtime/tools/src/web-search/types.ts"
 export type { WebSearchProviderConfig, WebSearchProviderDefinition, WebSearchProviderSaveInput, WebSearchProviderSummary }
@@ -445,10 +446,10 @@ export interface MinouPreloadApi {
    * 按需查询指定 Router 的成员，包含已关闭成员。
    * @param projectId Router 所属项目或 default。
    * @param routerId 团队 Router 的会话 ID。
-   * @returns 按创建顺序排列的成员 ID。
+   * @returns 按创建顺序排列的成员名称和会话 ID。
    * @throws Error 当团队不存在、查询失败或结果无效时拒绝。
    */
-  listTeamMembers(projectId: string, routerId: string): Promise<string[]>
+  listTeamMembers(projectId: string, routerId: string): Promise<TeamMemberSummary[]>
   /**
    * 为当前窗口登记成员更新订阅，可重复调用。
    * @param projectId Router 所属项目或 default。
@@ -884,9 +885,12 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
     },
     /** @see MinouPreloadApi.listTeamMembers */
     async listTeamMembers(projectId: string, routerId: string) {
-      const ids = await ipcRenderer.invoke(TEAM_SESSION_CHANNELS.list, projectId, routerId)
-      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0)) throw new TypeError("团队成员列表无效")
-      return ids
+      const members = await ipcRenderer.invoke(TEAM_SESSION_CHANNELS.list, projectId, routerId)
+      if (!Array.isArray(members) || !members.every((member): member is TeamMemberSummary =>
+        isRecord(member) && Object.keys(member).length === 2 &&
+        typeof member.sessionId === "string" && member.sessionId.trim() !== "" &&
+        typeof member.name === "string" && member.name.trim() !== "")) throw new TypeError("团队成员列表无效")
+      return members
     },
     /** @see MinouPreloadApi.subscribeTeamSession */
     async subscribeTeamSession(projectId: string, routerId: string, sessionId: string) {

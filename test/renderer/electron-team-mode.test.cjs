@@ -145,7 +145,7 @@ async function main() {
           !history.events.some((event) => event.seq > latestUser.seq && event.type === "tool/result")) {
         yield { type: "block_start", index: 0, blockType: "tool_call" }
         yield { type: "block_end", index: 0, block: { type: "tool_call", name: "communication",
-          toolCallId: "member-create", arguments: { event: "create_session", session_info: "离线成员任务" } } }
+          toolCallId: "member-create", arguments: { event: "create_session", name: "离线审阅", session_info: "离线成员任务" } } }
         yield { type: "stream_end", completion: "tool_calls" }
         return
       }
@@ -154,7 +154,7 @@ async function main() {
           !history.events.some((event) => event.seq > latestUser.seq && event.type === "tool/result")) {
         yield { type: "block_start", index: 0, blockType: "tool_call" }
         yield { type: "block_end", index: 0, block: { type: "tool_call", name: "communication",
-          toolCallId: "member-assign-" + latestUser.seq, arguments: { event: "send_message", session_id: assignment[1], message: assignment[2] } } }
+          toolCallId: "member-assign-" + latestUser.seq, arguments: { event: "send_message", name: assignment[1], message: assignment[2] } } }
         yield { type: "stream_end", completion: "tool_calls" }
         return
       }
@@ -286,22 +286,25 @@ async function main() {
   const deltaCount = (updates) => updates.flatMap((update) => update.streamEvents ?? [])
     .filter((event) => event.type === "assistant/block_delta").length
   const memberPage = '.chat-browser-pane .chat-page[data-session-id="' + member.sessionId + '"]'
-  const tab = '.chat-browser-tab-item button[title="' + member.sessionId + '"]'
+  const tab = '.chat-browser-tab-item button[title="' + member.name + '"]'
   const hasMemberPage = () => evaluate("!!document.querySelector(" + JSON.stringify(memberPage) + ")")
   const memberHas = (label) => evaluate("document.querySelector(" + JSON.stringify(memberPage) + ")?.textContent.includes(" + JSON.stringify(label) + ")")
   const listMembers = async () => {
     await evaluate("(() => { const entry = document.querySelector('[aria-label=团队成员]'); entry.focus(); entry.click() })()")
     await until("成员选择按钮", () => evaluate("!!document.querySelector('.team-members-list button')"))
+    assert.equal(await evaluate("document.querySelector('.team-members-list button').textContent"), member.name)
+    assert.equal(await evaluate("document.querySelector('.team-members-list button').title"), member.name)
   }
   const openMember = async () => {
     await listMembers()
     await click(".team-members-list button")
     await until("只读成员对话已挂载", hasMemberPage)
+    assert.equal(await evaluate("document.querySelector(" + JSON.stringify(tab) + ")?.textContent"), member.name)
     assert.equal(await evaluate("!!document.querySelector(" + JSON.stringify(memberPage + " .composer") + ")"), false)
   }
   const runMember = async (task) => {
     await evaluate("window.minou.continueSession('default'," + JSON.stringify(router) + ", { content: [{ type: 'text', text: " +
-      JSON.stringify("成员续跑 " + member.sessionId + " " + task) + " }] })")
+      JSON.stringify("成员续跑 " + member.name + " " + task) + " }] })")
     await until("Router 已完成且成员等候流式闸门", async () => gatedMembers.has(task) &&
       await evaluate("document.querySelector('.chat-browser-chat .session-phase')?.classList.contains('phase-idle')"))
   }

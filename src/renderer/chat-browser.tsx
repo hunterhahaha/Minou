@@ -544,10 +544,10 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
           </button></div>}
             {visibleTags.map((tag) => {
               const label = tag.kind === "diff" ? tag.file.path : tag.kind === "web" ? tag.title || tag.url
-                : tag.kind === "team-session" ? "成员 " + tag.target.sessionId.slice(0, 8)
+                : tag.kind === "team-session" ? tag.target.name
                 : tag.kind === "file-explorer" ? "项目文件" : tag.kind === "file-reference" ? tag.file.name : "新标签页"
               return <div className="chat-browser-tab chat-browser-tab-item" data-active={!showChatTabContent && active?.id === tag.id} key={tag.id}>
-                <button type="button" title={tag.kind === "file-reference" ? tag.file.absolutePath : tag.kind === "team-session" ? tag.target.sessionId : label} aria-pressed={!showChatTabContent && active?.id === tag.id} onClick={() => {
+                <button type="button" title={tag.kind === "file-reference" ? tag.file.absolutePath : label} aria-pressed={!showChatTabContent && active?.id === tag.id} onClick={() => {
                   setChatTabSelected(false)
                   manager.open(sessionId, tag)
                 }}>

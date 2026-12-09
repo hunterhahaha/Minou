@@ -447,7 +447,7 @@ export function registerSessionIpcHandlers(
     }
     ipcMain.handle(TEAM_SESSION_CHANNELS.list, (_event, rawProjectId, routerId) => {
       const router = requireRouter(requireProjectId(rawProjectId), routerId)
-      return team.store.memberIds(router.workspaceId)
+      return team.store.listMembers(router.workspaceId)
     })
     for (const channel of [TEAM_SESSION_CHANNELS.subscribe, TEAM_SESSION_CHANNELS.unsubscribe]) {
       ipcMain.handle(channel, (event, rawProjectId, routerId, rawSessionId) => {

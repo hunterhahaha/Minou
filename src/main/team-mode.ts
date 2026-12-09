@@ -84,24 +84,24 @@ export class TeamMode {
               const settings = await readSettings()
               if (signal.aborted) throw createAbortError()
               if (this.exiting) throw new Error("应用正在退出")
-              const id = this.store.createMember(identity, settings, input.session_info)
+              const id = this.store.createMember(identity, input.name, settings, input.session_info)
               const member = this.store.identity(identity.projectId, id)!
               if (input.session_info === undefined) this.refresh(member, "idle")
               else this.dispatch?.kick(identity.projectId, id)
-              return { data: { session_id: id, status: this.store.status(member) } }
+              return { data: { name: member.name, status: this.store.status(member) } }
             }
             case "send_message":
             case "close_session": {
               const sent = input.event === "send_message"
-              const result = this.store.assignOrClose(identity, input.session_id, sent ? input.message : undefined)
-              this.clearTimer(input.session_id)
-              if (sent) this.dispatch?.kick(identity.projectId, input.session_id)
+              const { sessionId, status, messageId } = this.store.assignOrClose(identity, input.name, sent ? input.message : undefined)
+              this.clearTimer(sessionId)
+              if (sent) this.dispatch?.kick(identity.projectId, sessionId)
               else {
-                this.dispatch?.cancelMember(identity.projectId, input.session_id)
-                try { await this.closeTerminals?.(identity.projectId, input.session_id) }
-                catch (error) { this.reportFailure({ sessionId: input.session_id, turn: 0, error }) }
+                this.dispatch?.cancelMember(identity.projectId, sessionId)
+                try { await this.closeTerminals?.(identity.projectId, sessionId) }
+                catch (error) { this.reportFailure({ sessionId, turn: 0, error }) }
               }
-              return { data: { session_id: input.session_id, status: result.status, message_id: result.messageId } }
+              return { data: { name: input.name, status, message_id: messageId } }
             }
             case "report_completion":
             case "request_authorization": {

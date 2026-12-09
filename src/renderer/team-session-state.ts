@@ -1,14 +1,12 @@
-import type { MinouPreloadApi, SessionUpdate } from "../preload/session-api.ts"
+import type { MinouPreloadApi, SessionUpdate, TeamMemberSummary } from "../preload/session-api.ts"
 import { errorMessage, sessionKey, WorkspaceSessionState } from "./session-state.ts"
 
 /** 内置浏览器中的成员及其所属 Router。 */
-export interface TeamSessionTarget {
+export interface TeamSessionTarget extends TeamMemberSummary {
   /** 所属项目或独立会话分组。 */
   projectId: string
   /** 拥有此成员的 Router。 */
   routerId: string
-  /** Team Session 的持久化身份。 */
-  sessionId: string
 }
 
 /** 工作台内的成员历史缓存。只有可见成员页订阅它的渲染通知。 */

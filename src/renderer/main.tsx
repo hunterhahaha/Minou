@@ -34,6 +34,7 @@ import type {
   ProjectSummary,
   ProviderSummary,
   SessionSummary,
+  TeamMemberSummary,
 } from "../preload/session-api.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import { SettingsDialog } from "./settings-dialog.tsx"
@@ -56,12 +57,12 @@ import "./workspace.css"
  * @returns 使用现有弹窗样式的成员列表。
  */
 function TeamMembersDialog({ projectId, routerId, onOpen, onClose }: {
-  projectId: string; routerId: string; onOpen(sessionId: string): void; onClose(): void
+  projectId: string; routerId: string; onOpen(member: TeamMemberSummary): void; onClose(): void
 }) {
   const dialog = useRef<HTMLElement>(null)
   useDialogFocus(dialog)
   const [attempt, setAttempt] = useState(0)
-  const [members, setMembers] = useState<LoadState<string[]>>({ status: "loading" })
+  const [members, setMembers] = useState<LoadState<TeamMemberSummary[]>>({ status: "loading" })
   useEffect(() => {
     let active = true
     void window.minou.listTeamMembers(projectId, routerId).then(
@@ -85,8 +86,8 @@ function TeamMembersDialog({ projectId, routerId, onOpen, onClose }: {
         setAttempt((value) => value + 1)
       }} />
       {members.status === "ready" && (members.value.length === 0 ? <p role="status">当前团队暂无成员。</p> :
-        <ul className="team-members-list">{members.value.map((id) => <li key={id}>
-          <button type="button" className="settings-secondary-button" title={id} onClick={() => onOpen(id)}>成员 {id}</button>
+        <ul className="team-members-list">{members.value.map((member) => <li key={member.sessionId}>
+          <button type="button" className="settings-secondary-button" title={member.name} onClick={() => onOpen(member)}>{member.name}</button>
         </li>)}</ul>)}
     </section>
   </div>
@@ -1283,9 +1284,9 @@ function Workspace() {
     {openMenu !== null && <div className="menu-backdrop" role="presentation" onClick={() => setOpenMenu(null)} />}
     {searchOpen && <WorkspaceSearch projects={projects.status === "ready" ? projects.value : []} sessions={defaultSessions.status === "ready" ? defaultSessions.value : []} status={projects.status === "error" || defaultSessions.status === "error" ? "部分摘要加载失败，可在侧栏重试；下方显示已加载结果。" : projects.status === "loading" || defaultSessions.status === "loading" ? "正在加载更多摘要…" : undefined} onClose={() => setSearchOpen(false)} onProject={navigateToNewChat} onSession={navigateToSession} />}
     {teamMembersOpen && <TeamMembersDialog key={browserOwner} projectId={groupId} routerId={browserOwner}
-      onClose={() => setTeamMembersRouter(null)} onOpen={(sessionId) => {
-        const target = { projectId: groupId, routerId: browserOwner, sessionId }
-        browserTags.open(browserOwner, { kind: "team-session", id: JSON.stringify(["team-session", groupId, sessionId]), target })
+      onClose={() => setTeamMembersRouter(null)} onOpen={(member) => {
+        const target = { projectId: groupId, routerId: browserOwner, ...member }
+        browserTags.open(browserOwner, { kind: "team-session", id: JSON.stringify(["team-session", groupId, member.sessionId]), target })
         teamSessions.open(target)
         setTeamMembersRouter(null)
         requestAnimationFrame(() => {

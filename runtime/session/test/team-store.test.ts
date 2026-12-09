@@ -27,8 +27,38 @@ async function main(): Promise<void> {
       insertTeamWorkspace(db, router)
       insertTeamWorkspace(db, otherRouter)
     }))
-    const member = (parent: TeamIdentity, initial?: string) => store.identity(parent.projectId, store.createMember(parent, SETTINGS, initial))!
-    const author = member(router, "publish"), target = member(router), outsider = member(otherRouter)
+    const member = (parent: TeamIdentity, name: string, initial?: string) =>
+      store.identity(parent.projectId, store.createMember(parent, name, SETTINGS, initial))!
+    const author = member(router, " 作者 ", "publish")
+    const target = member(router, "审阅")
+    const outsider = member(otherRouter, "外部")
+    const sameName = member(otherRouter, "审阅")
+    assert.equal(author.name, "作者")
+    assert.equal(sameName.name, target.name)
+    assert.notEqual(sameName.sessionId, target.sessionId)
+    assert.deepEqual(store.listMembers(router.workspaceId), [
+      { sessionId: author.sessionId, name: "作者" }, { sessionId: target.sessionId, name: "审阅" },
+    ])
+    /** 比较失败前后各表中受创建流程影响的行数。 */
+    const creationCounts = () => withSessionDatabase(path, (db) => db.prepare(`
+      SELECT (SELECT count(*) FROM team_member_names) AS names,
+        (SELECT count(*) FROM team_members) AS members,
+        (SELECT count(*) FROM session_message_queue) AS messages,
+        (SELECT count(*) FROM team_coordination_events) AS events
+    `).get())
+    const beforeFailure = creationCounts()
+    assert.throws(() => member(router, " 审阅 ", "duplicate assignment"), /已存在名为「审阅」/)
+    assert.throws(() => member(router, " \t "), /不能为空/)
+    assert.deepEqual(creationCounts(), beforeFailure)
+    withSessionDatabase(path, (db) => db.exec(`
+      CREATE TRIGGER reject_member BEFORE INSERT ON team_members WHEN NEW.name = 'retry'
+      BEGIN SELECT RAISE(ABORT, 'member write failed'); END
+    `))
+    assert.throws(() => member(router, "retry", "rollback"), /member write failed/)
+    assert.deepEqual(creationCounts(), beforeFailure)
+    withSessionDatabase(path, (db) => db.exec("DROP TRIGGER reject_member"))
+    assert.equal(member(router, "retry").name, "retry")
+    assert.equal(member(router, "Retry").name, "Retry")
     const targetQueue = new SessionMessageQueue(path, target.projectId, target.sessionId)
     const logDirectory = join(root, target.sessionId)
     await mkdir(logDirectory)
@@ -50,10 +80,13 @@ async function main(): Promise<void> {
     }
 
     const post = { name: "接口", description: "摘要", body: "正文" }
-    assert.throws(() => store.publish(author, { ...post, mentions: [outsider.sessionId] }), /Workspace/)
-    assert.throws(() => store.publish(author, { ...post, mentions: [author.sessionId] }), /Mention/)
-    assert.throws(() => store.assignOrClose(otherRouter, target.sessionId, "cross workspace"), /Workspace/)
-    assert.equal(store.publish(author, { ...post, mentions: [target.sessionId] }).id, "#1")
+    assert.throws(() => store.publish(author, { ...post, mentions: ["审阅", "外部"] }), /Workspace/)
+    assert.throws(() => store.publish(author, { ...post, mentions: ["missing"] }), /Workspace/)
+    assert.throws(() => store.publish(author, { ...post, mentions: ["作者"] }), /Mention/)
+    assert.throws(() => store.assignOrClose(otherRouter, "作者", "cross workspace"), /Workspace/)
+    const published = store.publish(author, { ...post, mentions: ["审阅", " 审阅 "] })
+    assert.equal(published.id, "#1")
+    assert.deepEqual(published.mentions, [target.sessionId])
     assert.throws(() => store.read(target, 1), /unread/)
     const wakes = await Promise.all([Promise.resolve().then(() => store.wake(target, "publish", config, true)),
       Promise.resolve().then(() => store.wake(target, "poll", config))])
@@ -77,7 +110,7 @@ async function main(): Promise<void> {
     assert.deepEqual(store.unread(author), { mentioned: [], unread: [] })
     assert.deepEqual(store.unread(outsider), { mentioned: [], unread: [] })
     assert.equal(store.publish(outsider, { ...post, mentions: [] }).id, "#1")
-    assert.equal(store.publish(author, { ...post, mentions: [target.sessionId] }).id, "#2")
+    assert.equal(store.publish(author, { ...post, mentions: ["审阅"] }).id, "#2")
     assert.equal(store.wake(target, "publish", config, true), true, "unread 已清零连续未消费次数")
     await consume()
     store.unread(target)
@@ -97,13 +130,16 @@ async function main(): Promise<void> {
     const routerQueue = new SessionMessageQueue(path, router.projectId, router.sessionId)
     routerQueue.pause()
     assert.equal(routerQueue.read()[0].origin, "authorization")
+    assert.match(routerQueue.read()[0].content[0].text, /「作者」请求授权/)
     assert.deepEqual(routerQueue.read(true), [])
-    assert.equal(store.assignOrClose(router, author.sessionId, "批准").status, "running")
+    assert.equal(store.assignOrClose(router, " 作者 ", "批准").status, "running")
     store.report(author, "finished", "完成")
     assert.equal(store.settle(author), "finished")
-    assert.equal(store.assignOrClose(router, author.sessionId).status, "closed")
-    assert.equal(store.assignOrClose(router, author.sessionId).status, "closed")
-    assert.throws(() => store.assignOrClose(router, author.sessionId, "再次运行"), /关闭/)
+    assert.equal(store.assignOrClose(router, "作者").status, "closed")
+    assert.equal(store.assignOrClose(router, "作者").status, "closed")
+    assert.throws(() => store.assignOrClose(router, "作者", "再次运行"), /关闭/)
+    assert.throws(() => member(router, "作者"), /已存在/)
+    assert.throws(() => store.publish(target, { ...post, mentions: ["作者"] }), /未关闭成员/)
     assert.equal(new SessionMessageQueue(path, author.projectId, author.sessionId).read().length, 0)
 
     const ordinaryDirectory = join(root, "ordinary")

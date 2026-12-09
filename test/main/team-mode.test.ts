@@ -66,8 +66,8 @@ async function testPolling(profile: string): Promise<void> {
     const router = mode.router("default", "poll-router", "sandbox-full-access")
     withSessionDatabase(path, (db) => sessionTransaction(db, () => insertTeamWorkspace(db, router)))
     const settings = { currentModel: MODEL, sandboxMode: router.sandboxMode }
-    const authorId = mode.store.createMember(router, settings, "work")
-    const targetId = mode.store.createMember(router, settings)
+    const authorId = mode.store.createMember(router, "author", settings, "work")
+    const targetId = mode.store.createMember(router, "target", settings)
     mode.restore()
     assert.deepEqual(timers.map(({ delay }) => delay), [60_000])
     await mode.updateConfig({ ...mode.readConfig(), pollingInterval: 30 })
@@ -85,10 +85,17 @@ async function testPolling(profile: string): Promise<void> {
     resumed.restore()
     assert.equal(new SessionMessageQueue(path, "default", targetId).read()[0].origin, "blackboard")
     assert.deepEqual(kicks, [targetId], "重启不重复唤醒已入队的成员")
-    const idleId = resumed.store.createMember(router, settings)
+    const idleId = resumed.store.createMember(router, "idle reviewer", settings)
     resumed.restore()
     assert.equal(timers.at(-1)?.delay, 30_000, "恢复使用已持久化的间隔")
-    assert.equal(resumed.store.status(resumed.store.identity("default", idleId)!), "idle")
+    const idle = resumed.store.identity("default", idleId)!
+    assert.equal(resumed.store.status(idle), "idle")
+    const authorTools = resumed.runtime(author).tools(async () => ({ ...settings, name: "author" }))
+    assert.deepEqual(authorTools.blackboard({
+      mode: "publish", post: { name: "review", description: "summary", body: "body", mentions: ["idle reviewer"] },
+    }), { data: { id: "#2" } })
+    assert.deepEqual(kicks, [targetId, idleId], "按名称提及立即唤醒对应成员")
+    assert.equal(resumed.store.unread(idle).mentioned[0]?.name, "review")
   } finally {
     mode.shutdown()
     resumed?.shutdown()
@@ -138,13 +145,14 @@ async function main(): Promise<void> {
       .router(memberProject, "index-test-router", "sandbox-full-access")
     withSessionDatabase(databasePath, (db) => sessionTransaction(db, () => insertTeamWorkspace(db, memberRouter)))
     const restoredMember = store.identity(memberProject, store.createMember(
-      memberRouter, { currentModel: MODEL, sandboxMode: memberRouter.sandboxMode }, "index test assignment",
+      memberRouter, "index member", { currentModel: MODEL, sandboxMode: memberRouter.sandboxMode }, "index test assignment",
     ))!
     const handlers = new Map<string, (_event: unknown, ...args: unknown[]) => unknown>()
     const updates: SessionUpdate[] = []
     const deliveries: number[][] = []
     const failures: SessionCompletionFailure[] = []
     const modelInputs: string[] = []
+    const memberName = "任务审阅"
     let memberId = ""
     let callNumber = 0
     const approvalRisks: string[] = []
@@ -213,16 +221,23 @@ async function main(): Promise<void> {
         }
         let call: { name: string; arguments: object } | undefined
         if (text === "start a team") {
-          if (results.length === 0) call = { name: "communication", arguments: { event: "create_session", session_info: "first assignment" } }
-          else {
-            const output = JSON.parse(results[0].content[0].text) as { session_id: string }
-            assert.ok(output.session_id)
-            memberId = output.session_id
+          if (results.length === 0) call = { name: "communication", arguments: { event: "create_session" } }
+          else if (results.length === 1) {
+            assert.ok(results[0].isError)
+            call = { name: "communication", arguments: { event: "create_session", name: memberName, session_info: "first assignment" } }
+          } else if (results.length === 2) {
+            assert.deepEqual(JSON.parse(results[1].content[0].text), { name: memberName, status: "running" })
+            call = { name: "communication", arguments: { event: "create_session", name: memberName, session_info: "duplicate assignment" } }
+          } else {
+            assert.ok(results[2].isError)
+            assert.match(results[2].content[0].text, /已存在名为「任务审阅」/)
           }
         } else if (text.includes("请求授权") && results.length === 0) {
-          call = { name: "communication", arguments: { event: "send_message", session_id: memberId, message: "approved assignment" } }
+          assert.match(text, /「任务审阅」请求授权/)
+          call = { name: "communication", arguments: { event: "send_message", name: memberName, message: "approved assignment" } }
         } else if (text.includes("报告完成") && results.length === 0) {
-          call = { name: "communication", arguments: { event: "close_session", session_id: memberId } }
+          assert.match(text, /「任务审阅」报告完成/)
+          call = { name: "communication", arguments: { event: "close_session", name: memberName } }
         } else if (text === "first assignment") {
           if (!results.length) call = { name: "write", arguments: {} }
           else if (results.length === 1) {
@@ -293,7 +308,9 @@ async function main(): Promise<void> {
     )
     assert.equal(team.turn, 1)
     assert.equal(store.identity("default", team.sessionId)?.workspaceId, team.workspaceId)
-    const identity = await until(() => memberId ? store.identity("default", memberId) : undefined)
+    const member = await until(() => store.listMembers(team.workspaceId)[0])
+    memberId = member.sessionId
+    const identity = store.identity("default", memberId)!
     await until(() => store.status(identity) === "closed" && ended(team.sessionId, 3))
     assert.deepEqual(approvalRisks, ["medium", "low"])
     assert.ok(updates.some((update) => update.sessionId === team.sessionId && update.kind === "event" &&
@@ -310,7 +327,8 @@ async function main(): Promise<void> {
     assert.equal((await invoke<SessionData>(SESSION_IPC_CHANNELS.getSessionData, "default", team.sessionId)).kind, "router")
     assert.equal(memberData.events.filter(({ type }) => type === "user/message").length, 2)
     await assert.rejects(invoke(SESSION_IPC_CHANNELS.continueSession, "default", memberId, message("invalid")), /Router/)
-    assert.deepEqual(await invoke(TEAM_SESSION_CHANNELS.list, "default", team.sessionId), [memberId])
+    assert.deepEqual(await invoke(TEAM_SESSION_CHANNELS.list, "default", team.sessionId), [{ sessionId: memberId, name: memberName }])
+    assert.ok(!modelInputs.includes("duplicate assignment"))
     await assert.rejects(invoke(TEAM_SESSION_CHANNELS.list, "default", memberId), /Router/)
     const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false })
     const otherSender = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false })
@@ -370,6 +388,16 @@ async function main(): Promise<void> {
     await assert.rejects(invoke(TEAM_WAKEUP_CHANNELS.update, { ...config, pollingInterval: 29 }), /配置/)
     await invoke(TEAM_WAKEUP_CHANNELS.update, { ...config, pollingInterval: 30 })
     assert.equal((await readConfigFile(paths.configPath)).teamWakeup.pollingInterval, 30)
+
+    await until(() => idle(regular.sessionId))
+    withSessionDatabase(databasePath, (db) => db.exec("ALTER TABLE team_members DROP COLUMN name"))
+    const ordinaryHistory = await invoke<SessionData>(SESSION_IPC_CHANNELS.getSessionData, "default", regular.sessionId)
+    assert.equal(ordinaryHistory.kind, "ordinary")
+    assert.equal(ordinaryHistory.events.filter(({ type }) => type === "turn/end").length, 3)
+    await invoke(SESSION_IPC_CHANNELS.continueSession, "default", regular.sessionId, message("resume without member name column"))
+    await until(() => ended(regular.sessionId, 4) && idle(regular.sessionId))
+    assert.ok(modelInputs.includes("resume without member name column"))
+    assert.equal(failures.length, 1, "缺少成员名称列不影响普通会话")
   } finally {
     const shutdown = listeners.get("before-quit")
     if (shutdown && !quit) {

@@ -2,9 +2,9 @@ import type { BlackboardPostInput } from "../../../session/src/team-store.ts"
 
 /** 已完成结构校验的通信操作；调用者身份始终由 Runtime 注入。 */
 export type CommunicationInput =
-  | { event: "create_session"; session_info?: string }
-  | { event: "close_session"; session_id: string }
-  | { event: "send_message"; session_id: string; message: string }
+  | { event: "create_session"; name: string; session_info?: string }
+  | { event: "close_session"; name: string }
+  | { event: "send_message"; name: string; message: string }
   | { event: "report_completion" | "request_authorization"; message: string }
 
 /** 已完成结构校验的黑板操作。 */

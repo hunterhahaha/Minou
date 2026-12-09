@@ -263,6 +263,8 @@ project_group_id, session_id, seq, event_id, type, created_at, event_json
 
 桌面普通会话、Team Router 和 CLI 使用各自数据库中的 `session_events`，Team 成员使用 `team_session_events`。所有入口均以 `assistant/block_end` 保存完整内容块，块开始与增量在活动 Step 中通过内存发布，不占用持久化序号。已结束的块可独立用于重启恢复。
 
+桌面 Team 成员的名称保存在 `team_members.name`，`team_member_names` 以 `(workspace_id, name)` 为联合主键映射成员会话 ID。名称去掉首尾空白后按大小写精确匹配，成员关闭后名称仍保留。创建事务先插入名称映射，再写成员、可选首条任务及协作事件。名称冲突由 SQLite 返回，任何写入失败都会回滚整个事务。该表结构随新库初始化。
+
 含 Composer 文件引用的 `user/message` 在 `message.content` 中保存含绝对路径的模型文本，并在同一事件的 `message.fileReferences` 中保存项目、关联目录、相对路径、绝对路径、文件名和正文中的 UTF-16 偏移。历史页面根据偏移渲染可点击的标签。引用保存于现有事件载荷中，草稿仍是 Renderer 内存状态。
 
 ### 桌面会话 Meta

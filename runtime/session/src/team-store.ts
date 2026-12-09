@@ -26,6 +26,16 @@ export interface TeamIdentity {
   sandboxMode: SandboxMode
   /** 成员未开始首轮时的继承模型。 */
   initialModel?: ModelRef
+  /** 成员在所属 Workspace 内的唯一名称。 */
+  name?: string
+}
+
+/** 可在成员列表中展示并打开历史的成员摘要。 */
+export interface TeamMemberSummary {
+  /** 用于历史读取和订阅的会话 ID。 */
+  sessionId: string
+  /** 在所属 Workspace 内的唯一名称。 */
+  name: string
 }
 
 /** 自动唤醒时由工具宿主提交的黑板摘要。 */
@@ -46,7 +56,7 @@ export interface BlackboardPostInput {
   description: string
   /** read 返回的完整内容。 */
   body: string
-  /** 同一 Workspace 中需特别关注此帖的其他成员 ID。 */
+  /** 同一 Workspace 中需特别关注此帖的其他未关闭成员名称。 */
   mentions: string[]
 }
 
@@ -54,6 +64,7 @@ interface MemberRow {
   session_id: string
   project_id: ProjectId
   workspace_id: string
+  name: string
   status: TeamStatus
   last_read: number
   unread: number
@@ -83,6 +94,7 @@ CREATE TABLE IF NOT EXISTS team_members (
   session_id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
   workspace_id TEXT NOT NULL REFERENCES team_workspaces(workspace_id),
+  name TEXT NOT NULL,
   initial_model TEXT NOT NULL,
   sandbox_mode TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('idle', 'running', 'waiting', 'finished', 'closed')),
@@ -93,6 +105,12 @@ CREATE TABLE IF NOT EXISTS team_members (
   unconsumed INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS team_members_workspace ON team_members(workspace_id, status);
+CREATE TABLE IF NOT EXISTS team_member_names (
+  workspace_id TEXT NOT NULL REFERENCES team_workspaces(workspace_id),
+  name TEXT NOT NULL,
+  session_id TEXT NOT NULL REFERENCES team_members(session_id) DEFERRABLE INITIALLY DEFERRED,
+  PRIMARY KEY(workspace_id, name)
+) STRICT;
 CREATE TABLE IF NOT EXISTS team_posts (
   workspace_id TEXT NOT NULL REFERENCES team_workspaces(workspace_id),
   post_id INTEGER NOT NULL,
@@ -139,7 +157,7 @@ export class TeamStore {
   }
 
   /**
-   * 从持久化数据识别 Router 或 Team Session。
+   * 从持久化数据识别 Router 或 Team Session，仅在确认是成员后读取名称。
    * @param projectId 调用方的 Project。
    * @param sessionId 会话 ID。
    * @returns Team 身份；普通会话返回 undefined。
@@ -155,10 +173,13 @@ export class TeamStore {
           workspace_id: string; router_id: string; sandbox_mode: SandboxMode; initial_model: string | null
         } | undefined
       if (!row) return undefined
+      const identity = { projectId, sessionId, workspaceId: row.workspace_id, routerId: row.router_id, sandboxMode: row.sandbox_mode }
+      if (row.initial_model === null) return { ...identity, role: "router" }
+      const member = db.prepare("SELECT name FROM team_members WHERE project_id = ? AND session_id = ?")
+        .get(projectId, sessionId) as { name: string } | undefined
+      if (!member) return undefined
       return {
-        projectId, sessionId, workspaceId: row.workspace_id, routerId: row.router_id,
-        role: row.initial_model === null ? "router" : "member", sandboxMode: row.sandbox_mode,
-        ...(row.initial_model !== null && { initialModel: JSON.parse(row.initial_model) as ModelRef }),
+        ...identity, role: "member", name: member.name, initialModel: JSON.parse(row.initial_model) as ModelRef,
       }
     })
   }
@@ -166,18 +187,31 @@ export class TeamStore {
   /**
    * 创建 Team Session，有首条指令时同时入队。
    * @param router 已认证 Router。
+   * @param name 成员名称，去掉首尾空白后须在 Workspace 内唯一。
    * @param settings 创建时从 Router 读取的模型与权限。
    * @param message 初始任务，可缺省。
    * @returns 创建的成员 ID。
-   * @throws Error Workspace 已不可用或事务提交失败。
+   * @throws Error 名称为空或重复、Workspace 已不可用或事务提交失败。
    */
-  createMember(router: TeamIdentity, settings: { currentModel: ModelRef; sandboxMode: SandboxMode }, message?: string): string {
+  createMember(router: TeamIdentity, name: string, settings: { currentModel: ModelRef; sandboxMode: SandboxMode }, message?: string): string {
+    name = name.trim()
+    if (!name) throw new Error("Team 成员名称不能为空")
     return withSessionDatabase(this.path, (db) => sessionTransaction(db, () => {
       const id = randomUUID()
       const status = message === undefined ? "idle" : "running"
-      db.prepare(`INSERT INTO team_members (session_id, project_id, workspace_id, initial_model, sandbox_mode, status, unread)
-        VALUES (?, ?, ?, ?, ?, ?, (SELECT COUNT(*) FROM team_posts WHERE workspace_id = ?))`)
-        .run(id, router.projectId, router.workspaceId, JSON.stringify(settings.currentModel), settings.sandboxMode, status, router.workspaceId)
+      const reserveName = db.prepare("INSERT INTO team_member_names (workspace_id, name, session_id) VALUES (?, ?, ?)")
+      try {
+        reserveName.run(router.workspaceId, name, id)
+      } catch (error) {
+        /** SQLite 的 SQLITE_CONSTRAINT_PRIMARYKEY 只对应此语句的联合主键。 */
+        if (error instanceof Error && "errcode" in error && error.errcode === 1555) {
+          throw new Error(`当前 Workspace 已存在名为「${name}」的成员`, { cause: error })
+        }
+        throw error
+      }
+      db.prepare(`INSERT INTO team_members (session_id, project_id, workspace_id, name, initial_model, sandbox_mode, status, unread)
+        VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COUNT(*) FROM team_posts WHERE workspace_id = ?))`)
+        .run(id, router.projectId, router.workspaceId, name, JSON.stringify(settings.currentModel), settings.sandboxMode, status, router.workspaceId)
       const messageId = message === undefined ? undefined : this.message(db, router.projectId, id, message, "assignment")
       this.audit(db, router.workspaceId, id, "team/member_created", { status, messageId })
       return id
@@ -187,28 +221,30 @@ export class TeamStore {
   /**
    * 给所属 Workspace 的成员派单，或永久关闭该成员。
    * @param router 已认证 Router。
-   * @param sessionId 目标成员。
+   * @param name 目标成员在当前 Workspace 中的名称。
    * @param message 指令；缺省时执行关闭。
-   * @returns 操作后的成员状态和可选消息 ID。
+   * @returns 用于后续调度的成员 ID、操作后的状态和可选消息 ID。
    * @throws Error 成员跨 Workspace、缺失或无法派单时抛出。
    */
-  assignOrClose(router: TeamIdentity, sessionId: string, message?: string): { status: TeamStatus; messageId?: string } {
+  assignOrClose(router: TeamIdentity, name: string, message?: string): { sessionId: string; status: TeamStatus; messageId?: string } {
     return withSessionDatabase(this.path, (db) => sessionTransaction(db, () => {
-      const member = this.member(db, router.workspaceId, sessionId)
+      const member = this.memberByName(db, router.workspaceId, name)
+      if (!member) throw new Error(`当前 Workspace 中不存在名为「${name}」的成员`)
+      const sessionId = member.session_id
       if (message === undefined) {
         if (member.status !== "closed") {
           db.prepare("UPDATE team_members SET status = 'closed' WHERE session_id = ?").run(sessionId)
           db.prepare("DELETE FROM session_message_queue WHERE project_id = ? AND session_id = ?").run(router.projectId, sessionId)
           this.audit(db, router.workspaceId, sessionId, "team/member_closed", {})
         }
-        return { status: "closed" }
+        return { sessionId, status: "closed" }
       }
       if (member.status === "closed") throw new Error("Team Session 已关闭")
       db.prepare("UPDATE team_members SET status = 'running' WHERE session_id = ?").run(sessionId)
       db.prepare("DELETE FROM session_queue_pauses WHERE project_id = ? AND session_id = ?").run(router.projectId, sessionId)
       const messageId = this.message(db, router.projectId, sessionId, message, "assignment")
       this.audit(db, router.workspaceId, sessionId, "team/assignment", { messageId })
-      return { status: "running", messageId }
+      return { sessionId, status: "running", messageId }
     }))
   }
 
@@ -228,7 +264,7 @@ export class TeamStore {
       db.prepare("INSERT OR IGNORE INTO session_queue_pauses VALUES (?, ?)").run(identity.projectId, identity.sessionId)
       const origin = status === "waiting" ? "authorization" : "completion"
       const messageId = this.message(db, identity.projectId, identity.routerId,
-        `Team Session ${identity.sessionId} ${status === "waiting" ? "请求授权" : "报告完成"}：\n${message}`, origin)
+        `Team Session 「${member.name}」${status === "waiting" ? "请求授权" : "报告完成"}：\n${message}`, origin)
       this.audit(db, identity.workspaceId, identity.sessionId, "team/" + origin, { status, messageId })
       return messageId
     }))
@@ -267,12 +303,12 @@ export class TeamStore {
   /**
    * 查询所属 Workspace 的成员，包含仍可查看历史的已关闭成员。
    * @param workspaceId 已通过 Router 身份确认的 Workspace。
-   * @returns 按创建顺序排列的成员会话 ID。
+   * @returns 按创建顺序排列的成员名称与会话 ID。
    */
-  memberIds(workspaceId: string): string[] {
+  listMembers(workspaceId: string): TeamMemberSummary[] {
     return withSessionDatabase(this.path, (db) => (db.prepare(
-      "SELECT session_id FROM team_members WHERE workspace_id = ? ORDER BY rowid",
-    ).all(workspaceId) as { session_id: string }[]).map(({ session_id }) => session_id))
+      "SELECT session_id, name FROM team_members WHERE workspace_id = ? ORDER BY rowid",
+    ).all(workspaceId) as Pick<MemberRow, "session_id" | "name">[]).map(({ session_id, name }) => ({ sessionId: session_id, name })))
   }
 
   /**
@@ -287,7 +323,7 @@ export class TeamStore {
         unknown as (MemberRow & { router_id: string; sandbox_mode: SandboxMode; initial_model: string })[]
       return rows.map((row) => ({
         projectId: row.project_id, sessionId: row.session_id, workspaceId: row.workspace_id, routerId: row.router_id,
-        role: "member", sandboxMode: row.sandbox_mode, initialModel: JSON.parse(row.initial_model) as ModelRef,
+        role: "member", name: row.name, sandboxMode: row.sandbox_mode, initialModel: JSON.parse(row.initial_model) as ModelRef,
       }))
     })
   }
@@ -296,18 +332,20 @@ export class TeamStore {
    * 原子发布帖子并为其他未关闭成员更新阅读状态。
    * @param identity 已认证发布者。
    * @param input 已验证的帖子内容。
-   * @returns 编号、可能需要唤醒的成员和本帖的 Mention。
+   * @returns 编号、可能需要唤醒的成员 ID 和本帖提及的成员 ID。
    * @throws Error 发布者已关闭、Mention 无效或事务失败。
    */
   publish(identity: TeamIdentity, input: BlackboardPostInput): { id: string; idle: string[]; mentions: string[] } {
     return withSessionDatabase(this.path, (db) => sessionTransaction(db, () => {
       const author = this.member(db, identity.workspaceId, identity.sessionId)
       if (author.status === "closed") throw new Error("Team Session 已关闭")
-      const mentions = [...new Set(input.mentions)]
-      for (const id of mentions) {
-        if (id === identity.sessionId || this.member(db, identity.workspaceId, id).status === "closed") {
-          throw new Error("Mention 目标必须是同一 Workspace 的其他未关闭成员")
+      const mentions: string[] = []
+      for (const name of new Set(input.mentions.map((name) => name.trim()))) {
+        const target = this.memberByName(db, identity.workspaceId, name)
+        if (!target || target.session_id === identity.sessionId || target.status === "closed") {
+          throw new Error(`Mention 目标「${name}」必须是同一 Workspace 的其他未关闭成员`)
         }
+        mentions.push(target.session_id)
       }
       const { id } = db.prepare("SELECT COALESCE(MAX(post_id), 0) + 1 AS id FROM team_posts WHERE workspace_id = ?")
         .get(identity.workspaceId) as { id: number }
@@ -397,6 +435,20 @@ export class TeamStore {
       this.audit(db, identity.workspaceId, identity.sessionId, "team/blackboard_wakeup", { messageId, trigger, ...context })
       return true
     }))
+  }
+
+  /**
+   * 通过名称索引读取同一 Workspace 的成员及其当前状态。
+   * @param db 当前事务的连接。
+   * @param workspaceId 名称的查找范围。
+   * @param name 成员名称，忽略首尾空白。
+   * @returns 成员记录，名称无匹配时为 undefined。
+   * @throws Error 数据库查询失败。
+   */
+  private memberByName(db: DatabaseSync, workspaceId: string, name: string): MemberRow | undefined {
+    return db.prepare(`SELECT m.* FROM team_member_names n
+      JOIN team_members m ON m.session_id = n.session_id AND m.workspace_id = n.workspace_id
+      WHERE n.workspace_id = ? AND n.name = ?`).get(workspaceId, name.trim()) as unknown as MemberRow | undefined
   }
 
   /** 按 Workspace 验证成员，拒绝跨 Workspace 的身份。 */
