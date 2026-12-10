@@ -6,6 +6,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import type { Writable } from "node:stream"
 import { performance } from "node:perf_hooks"
+import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { composeSystemMessage, contextUpdates, repairSession } from "../../runtime/agent/src/session-runtime.ts"
 import { runAgentLoop } from "../../runtime/agent/src/loop.ts"
 import { reviewToolCall } from "../../runtime/agent/src/tool-approval.ts"
@@ -44,7 +45,6 @@ import {
 import type { RunRequest, RunResult, StopReason, ToolGroup } from "./protocol.ts"
 import { openCliSession } from "./session-store.ts"
 
-const SYSTEM_PROMPT = "You are an AI agent powered by Minou."
 const CLEANUP_MS = 5000
 
 /**

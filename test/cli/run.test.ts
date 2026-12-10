@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { initializeConfigFilesSnapshot, writeMcpServers } from "../../src/main/config-files.ts"
 import { saveModel, saveProvider, setProviderApiKey } from "../../src/main/provider-store.ts"
 import { createMCPTestServer, testTool } from "../../runtime/mcp/test/helpers.ts"
@@ -159,6 +160,7 @@ async function main(): Promise<void> {
     assert.equal(normal.result.model?.reasoningLevel, "low")
     assert.equal(normal.requests[0].model, "fake-api-model")
     assert.equal(normal.requests[0].reasoning_effort, "low")
+    assert.ok(normal.requests[0].messages[0].content.startsWith(`${SYSTEM_PROMPT}\n\n<workspace_info>`))
     assert.match(normal.requests[0].messages[0].content, /Workspace rule from CLI fixture/)
     assert.equal(normal.requests[0].tools.some((tool) => ["skill_load", "memory_list", "tool_search"].includes(tool.function.name)), false)
     assert.ok(normal.result.record_directory?.endsWith(normal.result.session_id))

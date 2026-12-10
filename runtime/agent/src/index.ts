@@ -11,3 +11,4 @@
  */
 export * from "./loop.ts"
 export * from "./session-runtime.ts"
+export { SYSTEM_PROMPT } from "./system-prompt.ts"

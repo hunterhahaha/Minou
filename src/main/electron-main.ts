@@ -10,6 +10,7 @@ import { homedir } from "node:os"
 
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron"
 
+import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { initNetworkDispatcher } from "../../runtime/network/src/dispatcher.ts"
 import { MemoryManager } from "../../runtime/memory/src/index.ts"
 import {
@@ -34,8 +35,6 @@ import { registerWindowIpcHandlers } from "./window-ipc.ts"
 import { registerFileExplorerIpc } from "./file-explorer-ipc.ts"
 import { DesktopSettings } from "./desktop-settings.ts"
 import { ElectronTray } from "./electron-tray.ts"
-
-const SYSTEM_PROMPT = "You are an AI agent powered by Minou."
 
 /**
  * 初始化进程级资源，并以真实实现逐字段调用 `startElectronApp`。
