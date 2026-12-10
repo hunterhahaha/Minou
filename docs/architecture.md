@@ -79,6 +79,8 @@ Router 页头的「团队成员」通过可信会话 IPC 查询同一 Workspace 
 
 Router 使用 `communication` 的 `create_session(name, session_info?)` 创建成员，以 `send_message(name, message)` 派单，以 `close_session(name)` 关闭成员。成员完成报告或请求授权时，Router 收到的消息包含发送者名称。黑板的 `mentions` 接收同一 Workspace 内其他未关闭成员的名称。宿主通过名称索引解析成员，随后用会话 ID 操作队列、黑板和 Runtime。
 
+Router 的独立系统提示词要求首次派单列出当前 Workspace 内其他未关闭成员的准确名称，并将代码修改交给成员。Router 通过现有 `shell` 工具核对改动、运行测试与构建。检查和验收是提示词规定的用途，实际执行权限由现有会话沙箱和审批流程控制。
+
 成员标签与普通聊天共用对话记录组件，缓存和更新通道独立。切走或收起浏览器时卸载成员记录组件，后台增量只进入成员缓存，也不触发侧栏摘要查询。关闭标签后保留已读取的工作台内存缓存，重开时重新订阅并查询历史以补齐缺口。
 
 主进程消费普通会话和 Router 已提交的 `user/message` 或 `turn/end` 时，核对该分组的工作区会话索引。成员的这两类事件只走成员更新通道，随后按原流程结算成员状态和检查队列。

@@ -172,6 +172,11 @@ async function main(): Promise<void> {
       render: (result) => ({ status: "success", content: [{ type: "text", text: JSON.stringify(result) }] }),
     })
     const global = new SessionRuntimeGlobal(paths, tools, renders)
+    global.shellRouter.execute = async (command, cwd) => {
+      assert.equal(command, "git status --short")
+      assert.equal(cwd, join(paths.rootDir, "sessions", "default", "workspace"))
+      return { exitCode: 0, output: "", truncated: false, totalBytes: 0 }
+    }
     const adapter: ModelAdapter = {
       contextWindow: 128_000, maxOutputTokens: 4_096,
       async *stream(request, signal) {
@@ -200,7 +205,8 @@ async function main(): Promise<void> {
         const names = request.tools.map(({ name }) => name)
         if (role === "router") {
           assert.ok(names.includes("communication"))
-          assert.ok(!names.some((name) => /^(blackboard|shell|terminal_|mcp_|tool_search)/.test(name)))
+          assert.ok(names.includes("shell"))
+          assert.ok(!names.some((name) => /^(blackboard|terminal_|mcp_|tool_search)/.test(name)))
         } else if (role === "member" && !results.some(({ content }) => content.some((block) => /"status":"(waiting|finished)"/.test(block.text)))) {
           assert.ok(names.includes("blackboard"))
           assert.ok(names.includes("communication"))
@@ -259,7 +265,13 @@ async function main(): Promise<void> {
         } else if (text === "role boundary") {
           if (!results.length) call = { name: "blackboard", arguments: { mode: "unread" } }
           else if (results.length === 1) call = { name: "communication", arguments: { event: "report_completion", message: "invalid" } }
-          else assert.ok(results.every((result) => result.isError))
+          else if (results.length === 2) {
+            assert.ok(results.every((result) => result.isError))
+            call = { name: "shell", arguments: { command: "git status --short" } }
+          } else {
+            assert.equal(results[2].isError, false)
+            assert.match(results[2].content[0].text, /^Exit code: 0/)
+          }
         }
         if (call) {
           yield { type: "block_start", index: 0, blockType: "tool_call" }
@@ -353,6 +365,11 @@ async function main(): Promise<void> {
     assert.equal(deliveries.length, deliveredBeforeReload, "主文档导航清空订阅")
     await until(() => idle(team.sessionId))
     await invoke(SESSION_IPC_CHANNELS.continueSession, "default", team.sessionId, message("role boundary"))
+    const shellApproval = await until(() => updates.find((update) => update.sessionId === team.sessionId &&
+      update.kind === "event" && update.event.type === "approval/request" && update.event.toolName === "shell"))
+    assert.ok(shellApproval.kind === "event" && shellApproval.event.type === "approval/request")
+    assert.deepEqual(await invoke(SESSION_IPC_CHANNELS.decideSessionApproval,
+      "default", team.sessionId, shellApproval.event.approvalId, "approved"), { accepted: true })
     await until(() => ended(team.sessionId, 4) && idle(team.sessionId))
 
     const regular = await invoke<{ sessionId: string }>(

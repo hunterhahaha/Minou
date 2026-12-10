@@ -63,7 +63,7 @@ export function communicationDefinition(role: "router" | "member"): UnifiedToolD
 export function teamAllowsTool(name: string, role?: "router" | "member"): boolean {
   if (name === "communication") return role !== undefined
   if (name === "blackboard") return role === "member"
-  if (role === "router") return name !== "shell" && name !== "tool_search" &&
+  if (role === "router") return name !== "tool_search" &&
     !name.startsWith("terminal_") && !name.startsWith("mcp_")
   return role !== "member" || !name.startsWith("memory_")
 }
