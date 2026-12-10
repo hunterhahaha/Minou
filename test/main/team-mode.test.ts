@@ -16,11 +16,12 @@ import { loadFileAccessState } from "../../src/main/file-access.ts"
 import { startElectronApp, type ElectronAppLifecycleEvent } from "../../src/main/index.ts"
 import type { SessionCompletionFailure } from "../../src/main/session-ipc.ts"
 import { SessionRuntimeGlobal } from "../../src/main/session-runtime-global.ts"
-import { TeamMode } from "../../src/main/team-mode.ts"
+import { MEMBER_PROMPT, ROUTER_PROMPT, TeamMode } from "../../src/main/team-mode.ts"
 import { insertProjectWorkspace, readDefaultWorkspace, readProjectWorkspace } from "../../src/main/workspace-store.ts"
 import { SESSION_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS, TEAM_WAKEUP_CHANNELS, type SessionData, type SessionUpdate } from "../../src/preload/session-api.ts"
 
 const MODEL: ModelRef = { providerId: "offline", protocol: "responses", modelId: "script", name: "Fake model", reasoningLevel: "medium" }
+const ORDINARY_PROMPT = "Offline"
 const message = (text: string) => ({ content: [{ type: "text" as const, text }] })
 
 /**
@@ -194,6 +195,8 @@ async function main(): Promise<void> {
         const results = history.events.filter((event) => event.type === "tool/result").filter((event) => event.seq > user.seq)
         const role = history.system.includes("You are the Team Router") ? "router"
           : history.system.includes("You are a Team Session") ? "member" : "ordinary"
+        const expectedPrompt = role === "router" ? ROUTER_PROMPT : role === "member" ? MEMBER_PROMPT : ORDINARY_PROMPT
+        assert.ok(history.system.startsWith(`${expectedPrompt}\n\n<workspace_info>\n`), `${role} 的基础系统提示词应紧接工作区信息`)
         const names = request.tools.map(({ name }) => name)
         if (role === "router") {
           assert.ok(names.includes("communication"))
@@ -278,7 +281,7 @@ async function main(): Promise<void> {
       ipcMain: { handle: (channel, handler) => { handlers.set(channel, handler) } },
       windows: { createMainWindow: () => {}, hasOpenWindows: () => true },
       dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
-      configPaths: paths, teamWakeup: startupConfig.teamWakeup, sessionRuntime: { systemPrompt: "Offline", global },
+      configPaths: paths, teamWakeup: startupConfig.teamWakeup, sessionRuntime: { systemPrompt: ORDINARY_PROMPT, global },
       onSessionCompletionFailure: (failure) => { failures.push(failure) },
       sessionEventForwarding: { sendSessionUpdateToRenderer: (update, recipients) => {
         updates.push(update)

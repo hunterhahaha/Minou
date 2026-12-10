@@ -66,7 +66,7 @@ export interface MainWindowLifecyclePort {
   hasOpenWindows(): boolean
 }
 
-/** 主进程为所有 Session 共用的运行能力与基础 System Prompt。 */
+/** 主进程共享的运行能力与普通会话的基础 System Prompt。 */
 export interface SessionRuntimeStartupDependencies {
   systemPrompt: string
   global: SessionRuntimeGlobal
@@ -135,7 +135,8 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
       projectGroupId: String(projectId),
       databasePath: eventsPath,
       metaDatabasePath: identity?.role === "member" ? eventsPath : options.configPaths.metaDatabasePath,
-      systemPrompt: identity ? `${options.sessionRuntime.systemPrompt}\n\n${identity.role === "router" ? ROUTER_PROMPT : MEMBER_PROMPT}`
+      systemPrompt: identity?.role === "router" ? ROUTER_PROMPT
+        : identity?.role === "member" ? MEMBER_PROMPT
         : options.sessionRuntime.systemPrompt,
       global: options.sessionRuntime.global,
       onStateChanged,
