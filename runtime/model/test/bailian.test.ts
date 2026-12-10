@@ -89,11 +89,22 @@ function verifyRequest(config: ModelConfig, request: UnifiedModelRequest): objec
       assert.equal(limitRequest.params[newLimit ? "max_tokens" : "max_completion_tokens"], undefined)
       assert.ok(!("reasoning_effort" in limitRequest.params) && !("enable_thinking" in limitRequest.params))
     }
-    const emptyThinking = adapter.buildRequest({ ...request, context: { messages: [
-      { role: "system", content: "system" }, { role: "assistant", content: [{ type: "thinking", text: "" }, { type: "text", text: "正文" }] },
-    ] } }, { modelConfig: config })
-    assert.equal(emptyThinking.protocol, "chat_completions")
-    assert.deepEqual(emptyThinking.params.messages.at(-1), { role: "assistant", content: "正文" })
+    const historyRequest = adapter.buildRequest({ ...request, context: { history: {
+      system: "system", mcpBaseline: [], events: [
+        { seq: 1, type: "assistant/message", content: [{ type: "thinking", text: "" }, { type: "text", text: "正文" }] },
+        { seq: 2, type: "assistant/message", content: [CALL] },
+        { seq: 3, type: "assistant/message", content: [{ type: "thinking", text: "中断前的思考" }] },
+      ],
+    } } }, { modelConfig: config })
+    assert.equal(historyRequest.protocol, "chat_completions")
+    assert.deepEqual(historyRequest.params.messages, [
+      { role: "system", content: "system" },
+      { role: "assistant", content: "正文" },
+      { role: "assistant", content: null, tool_calls: [
+        { type: "function", id: "call-1", function: { name: "lookup", arguments: '{"city":"北京"}' } },
+      ] },
+      { role: "assistant", content: "null", reasoning_content: "中断前的思考" },
+    ])
   } else if (outbound.protocol === "responses") {
     assert.equal(outbound.params.instructions, "查询城市信息")
     assert.equal(outbound.params.store, false)

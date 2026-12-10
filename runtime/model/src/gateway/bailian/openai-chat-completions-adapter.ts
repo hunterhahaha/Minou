@@ -30,6 +30,7 @@ function supportsCompletionTokens(model: string): boolean {
 
 /**
  * 构造百炼 Chat 请求，按 assistant 消息拼接明文思考，并保留工具关联。
+ * 纯思考消息使用字符串 `"null"` 补足百炼要求的正文。
  * @param request 本轮上下文、模型引用及工具定义。
  * @param config 本轮输出上限与推理字段配置。
  * @returns 可由 OpenAI SDK 直接发送的流式请求。
@@ -57,7 +58,7 @@ export function buildChatRequest(request: UnifiedModelRequest, config: ModelConf
       if (!content && !reasoningContent && calls.length === 0) continue
       const assistant = {
         role: "assistant" as const,
-        content: content || null,
+        content: content || (calls.length === 0 ? "null" : null),
         ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
         ...(calls.length ? { tool_calls: calls } : {}),
       }
