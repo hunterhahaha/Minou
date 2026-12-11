@@ -40,7 +40,7 @@
 
 这是各功能实际使用位置的汇总，不表示首次启动会生成所有文件。启动补齐根目录、默认 workspace、空配置和数据库；已登记 Project 的 Skill 来源也会初始化并扫描。会话派生文件、项目记忆和 CLI 运行目录由对应功能按需生成。CLI 隔离 Skill 时通过 `skipSkills` 跳过来源初始化、扫描和同步。
 
-既有 `config.json` 必须是普通文件并通过 V2 校验，失败时保留原文件并报告路径。合法 V2 文件缺少整个 `teamWakeup` 字段时，启动会原子补齐该段，并保留其余配置值。当前启动不迁移旧全局 JSON、旧 Provider 库、`credentials.json` 或 `workspace.json`。各存储对已有数据的检查与修复范围并不相同，不能假定所有数据库都会在启动时完整校验。
+既有 `config.json` 必须是普通文件并通过 V2 校验，失败时保留原文件并报告路径。合法 V2 文件缺少整个 `teamWakeup` 字段时，启动会原子补齐该段，并保留其余配置值。缺少 `mxcEnvironment` 时读取内存默认值，由 MXC 设置保存时写入该字段。当前启动不迁移旧全局 JSON、旧 Provider 库、`credentials.json` 或 `workspace.json`。各存储对已有数据的检查与修复范围并不相同，不能假定所有数据库都会在启动时完整校验。
 
 桌面设置由 [desktop-settings.ts](../src/main/desktop-settings.ts) 管理。`desktop-settings.json` 的 `closeBehavior` 接受 `"tray"` 或 `"quit"`。缺少文件或读取无效时使用 `"tray"`。在「设置 → 通用」保存时，主进程串行写入并原子替换文件，成功后立即应用，失败时继续使用上次生效值。
 
@@ -58,17 +58,24 @@
     "pollingInterval": 60,
     "wakeupCooldown": 60,
     "unconsumedWakeupAlertThreshold": 2
-  }
+  },
+  "mxcEnvironment": { "mode": "sdk-default", "excludedVariables": [] }
 }
 ```
 
-当前顶层允许 `version`、`mcpServers`、`runtime` 和 `teamWakeup`。`runtime` 只允许 `userMessageMode`，校验器接受 `insert` 或 `queue`。桌面对话使用运行中消息队列。模型、API Key、默认模型和对话 Sandbox Mode 有独立的存储。
+当前顶层允许 `version`、`mcpServers`、`runtime`、`teamWakeup` 和 `mxcEnvironment`。`runtime` 只允许 `userMessageMode`，校验器接受 `insert` 或 `queue`。桌面对话使用运行中消息队列。模型、API Key、默认模型和对话 Sandbox Mode 有独立的存储。
 
 ### Team 唤醒
 
 `teamWakeup` 包含四个安全整数。轮询间隔与冷却以秒计，下限为 30。未读阈值和连续未消费提醒阈值下限为 0。已有字段缺项或值无效时，启动报告 `config.json` 路径。
 
-「设置 → 团队协作」读取主进程当前生效的参数。Team 与 MCP 使用同一文件写入队列，每次读取最新配置后原子保存各自的字段。Team 保存成功后立即应用，空闲成员按新的间隔重新安排轮询。手工编辑文件后，在下次启动时读取并校验。
+「设置 → 团队协作」读取主进程当前生效的参数。Team、MCP 和 MXC 使用同一文件写入队列，每次读取最新配置后原子保存各自的字段。Team 保存成功后立即应用，空闲成员按新的间隔重新安排轮询。手工编辑文件后，在下次启动时读取并校验。
+
+### MXC 环境设置
+
+`mxcEnvironment.mode` 接受 `sdk-default` 和 `inherit-filtered`。`excludedVariables` 保存追加排除的完整大写变量名，例如 `PROGRAMFILES(X86)`。变量名不能为空或包含空白、控制字符、等号、`*` 或 `?`，保存时按首次出现的顺序去重。IPC 与磁盘均只保存模式和名称，切换模式会保留名单。
+
+主进程在原子写入成功后更新生效配置。后续新启动的 MXC Shell 或 PTY 使用新设置，已启动的 PTY 继续使用创建时的环境。
 
 ### MCP 条目
 

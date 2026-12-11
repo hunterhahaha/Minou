@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 
 import type { ModelRef } from "../../runtime/model/src/types.ts"
 import { DEFAULT_TEAM_WAKEUP_CONFIG } from "../../runtime/session/src/team-wakeup-config.ts"
+import { DEFAULT_MXC_ENVIRONMENT_CONFIG, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
 import {
   createSessionApi,
   exposeSessionApi,
@@ -9,6 +10,7 @@ import {
   SESSION_IPC_CHANNELS,
   START_TEAM_SESSION_CHANNEL,
   TEAM_WAKEUP_CHANNELS,
+  MXC_ENVIRONMENT_CHANNELS,
   STARTUP_DATA_IPC_CHANNELS,
   PROJECT_IPC_CHANNELS,
   PROVIDER_IPC_CHANNELS,
@@ -244,6 +246,7 @@ async function testExposesOnlyMinouApi(): Promise<void> {
       "listWebSearchProviderDefinitions", "listWebSearchProviders", "getWebSearchProvider", "createWebSearchProvider",
       "updateWebSearchProvider", "deleteWebSearchProvider", "setActiveWebSearchProvider",
       "startTeamSession", "getTeamWakeupConfig", "setTeamWakeupConfig",
+      "getMxcEnvironmentConfig", "setMxcEnvironmentConfig",
       "listTeamMembers", "subscribeTeamSession", "unsubscribeTeamSession", "onTeamSessionUpdate"].sort(),
   )
 }
@@ -267,6 +270,27 @@ async function testTeamApi(): Promise<void> {
   const invalid = createSessionApi({ invoke: async () => ({ ...started, workspaceId: "default" }) })
   await assert.rejects(invalid.startTeamSession(PROJECT_ID, input), /Workspace/)
   await assert.rejects(invalid.getTeamWakeupConfig(), /唤醒配置/)
+}
+
+/**
+ * 校验 MXC 设置走固定通道，只传有效模式和排除名称。
+ * @returns 已校验发出的请求与主进程返回值。
+ */
+async function testMxcEnvironmentApi(): Promise<void> {
+  const calls: unknown[][] = []
+  const config: MxcEnvironmentConfig = { mode: "inherit-filtered", excludedVariables: ["PROGRAMFILES(X86)", "GH_TOKEN"] }
+  const api = createSessionApi({ invoke: async (channel, ...args) => {
+    calls.push([channel, ...args])
+    return channel === MXC_ENVIRONMENT_CHANNELS.read ? DEFAULT_MXC_ENVIRONMENT_CONFIG : args[0]
+  } })
+  assert.deepEqual(await api.getMxcEnvironmentConfig(), DEFAULT_MXC_ENVIRONMENT_CONFIG)
+  assert.deepEqual(await api.setMxcEnvironmentConfig(config), config)
+  await assert.rejects(api.setMxcEnvironmentConfig({ ...config, excludedVariables: ["GH_TOKEN=fake"] }), /配置无效/)
+  const invalidConfig = { ...config, environment: { GH_TOKEN: "fake" } }
+  await assert.rejects(api.setMxcEnvironmentConfig(invalidConfig), /配置无效/)
+  assert.deepEqual(calls, [[MXC_ENVIRONMENT_CHANNELS.read], [MXC_ENVIRONMENT_CHANNELS.update, config]])
+  const invalid = createSessionApi({ invoke: async () => invalidConfig })
+  await assert.rejects(invalid.getMxcEnvironmentConfig(), /无效的 MXC 环境配置/)
 }
 
 async function testRejectsInvalidMainResponse(): Promise<void> {
@@ -350,6 +374,7 @@ async function main(): Promise<void> {
   await testCallsFixedChannels()
   await testExposesOnlyMinouApi()
   await testTeamApi()
+  await testMxcEnvironmentApi()
   await testRejectsInvalidMainResponse()
   console.log("session-api.test.ts: preload Session API 断言通过")
 }

@@ -8,7 +8,9 @@ import type { ExecuteToolCall } from "../../runtime/agent/src/loop.ts"
 import type { ToolCallContext, ToolResult } from "../../runtime/tools/src/types.ts"
 import { createExecuteToolCall, registerShellTools, registerTerminalTools, registerMCPTools, registerPermissionTool, ShellRouter, TerminalRouter, type MxcBackend, type RenderRegistry, type ToolRegistry } from "../../runtime/tools/src/index.ts"
 import { MCPManager } from "../../runtime/mcp/src/index.ts"
-import type { ConfigFilePaths } from "./config-files.ts"
+import { writeMxcEnvironmentConfig, type ConfigFilePaths } from "./config-files.ts"
+import { DEFAULT_MXC_ENVIRONMENT_CONFIG, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
+import { PwshPtyBackend } from "../../runtime/tools/src/terminal/backend.ts"
 import { createTurnModelAdapter } from "./model-adapters.ts"
 import { resolveProjectContext } from "./project-context.ts"
 import { estimateLocalTokens } from "./token-estimator.ts"
@@ -23,10 +25,11 @@ export class SessionRuntimeGlobal {
   private readonly paths: ConfigFilePaths
   private readonly toolRegistry: ToolRegistry
   private readonly toolExecutor: ExecuteToolCall
-  /** 不缓存配置；只持有应用期间的进程资源。 */
-  readonly shellRouter = new ShellRouter()
+  private mxcEnvironment: MxcEnvironmentConfig
+  /** 全应用共享 Shell 进程资源。 */
+  readonly shellRouter: ShellRouter
   /** 联合 Session 身份绑定终端，正常 Runtime 关闭不会清理它。 */
-  readonly terminalRouter = new TerminalRouter()
+  readonly terminalRouter: TerminalRouter
   /** 全应用共享连接与目录，Session 载入状态由各自 SessionState 保存。 */
   readonly mcpManager = new MCPManager(estimateLocalTokens)
   /**
@@ -41,6 +44,7 @@ export class SessionRuntimeGlobal {
    * @param toolRegistry - 应用共用的模型工具定义和业务执行注册表。
    * @param renderRegistry - 应用共用的工具结果整理器注册表。
    * @param sandbox 桌面启动探测结果。
+   * @param mxcEnvironment 启动读取的 MXC 环境策略，省略时使用 SDK 默认环境。
    * @throws Error - 配置根目录无效，或 Shell、PTY、MCP、Skill 工具登记失败；启动装配负责报告初始化错误。
    */
   constructor(
@@ -48,6 +52,7 @@ export class SessionRuntimeGlobal {
     toolRegistry: ToolRegistry,
     renderRegistry: RenderRegistry,
     sandbox?: MxcBackend | null,
+    mxcEnvironment: MxcEnvironmentConfig = { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, excludedVariables: [] },
   ) {
     if (!isAbsolute(paths.rootDir)) {
       throw new Error("Project Context 根目录必须是绝对路径：" + paths.rootDir)
@@ -55,6 +60,11 @@ export class SessionRuntimeGlobal {
     this.skillManager = new SkillManager(paths.rootDir, estimateLocalTokens)
     this.paths = paths
     this.toolRegistry = toolRegistry
+    this.mxcEnvironment = structuredClone(mxcEnvironment)
+    /** @returns 新进程请求在构造环境时读取的当前生效配置。 */
+    const readMxcEnvironment = () => this.mxcEnvironment
+    this.shellRouter = new ShellRouter(undefined, readMxcEnvironment)
+    this.terminalRouter = new TerminalRouter(new PwshPtyBackend(undefined, readMxcEnvironment))
     const loadProcessAccess = (projectId: string, sessionId: string) => {
       const state = loadFileAccessState(this.paths, projectId, sessionId)
       return { ...state, cwd: state.roots[1] ?? state.roots[0] }
@@ -66,6 +76,22 @@ export class SessionRuntimeGlobal {
     registerSkillTools(toolRegistry, renderRegistry, this.skillManager)
     registerTeamTools(toolRegistry, renderRegistry)
     this.toolExecutor = createExecuteToolCall(toolRegistry, renderRegistry)
+  }
+
+  /** @returns 当前生效的 MXC 环境配置副本，仅包含模式和变量名称。 */
+  getMxcEnvironmentConfig(): MxcEnvironmentConfig {
+    return structuredClone(this.mxcEnvironment)
+  }
+
+  /**
+   * 在配置文件保存成功后替换供后续 MXC 进程启动读取的快照。
+   * @param input 可信设置 IPC 提交的待校验配置。
+   * @returns 本次成功保存的配置副本。
+   * @throws Error 配置无效或磁盘保存失败，原生效配置保留。
+   */
+  async setMxcEnvironmentConfig(input: unknown): Promise<MxcEnvironmentConfig> {
+    this.mxcEnvironment = await writeMxcEnvironmentConfig(this.paths.configPath, input)
+    return this.getMxcEnvironmentConfig()
   }
 
   /**

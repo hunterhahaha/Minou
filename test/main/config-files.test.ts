@@ -7,8 +7,9 @@ import { join, resolve, sep } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 import { initializeConfigFiles } from "../../src/main/index.ts"
-import { readConfigFile, writeMcpServers, writeTeamWakeupConfig } from "../../src/main/config-files.ts"
+import { initializeConfigFilesSnapshot, readConfigFile, writeMcpServers, writeMxcEnvironmentConfig, writeTeamWakeupConfig } from "../../src/main/config-files.ts"
 import { DEFAULT_TEAM_WAKEUP_CONFIG } from "../../runtime/session/src/team-wakeup-config.ts"
+import { DEFAULT_MXC_ENVIRONMENT_CONFIG } from "../../runtime/tools/src/security/mxc-environment-config.ts"
 import type { ConfigFilePaths } from "../../src/main/index.ts"
 import { listProviders, saveProvider } from "../../src/main/provider-store.ts"
 import { readDefaultWorkspace, saveDefaultWorkspace } from "../../src/main/workspace-store.ts"
@@ -76,6 +77,7 @@ async function main(): Promise<void> {
     assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")), {
       version: 2, mcpServers: [], runtime: { userMessageMode: "queue" },
       teamWakeup: DEFAULT_TEAM_WAKEUP_CONFIG,
+      mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
     })
     assert.equal((await stat(paths.providerDatabasePath)).isFile(), true)
     assert.deepEqual(listProviders(paths.providerDatabasePath), [])
@@ -100,14 +102,20 @@ async function main(): Promise<void> {
     assert.deepEqual(await initializeConfigFiles(profile), paths)
     const initialized = await readFile(paths.configPath, "utf8")
     assert.deepEqual(JSON.parse(initialized), { ...validConfig, teamWakeup: DEFAULT_TEAM_WAKEUP_CONFIG })
-    await initializeConfigFiles(profile)
+    const restarted = await initializeConfigFilesSnapshot(profile)
+    assert.deepEqual(restarted.config.mxcEnvironment, DEFAULT_MXC_ENVIRONMENT_CONFIG)
     assert.equal(await readFile(paths.configPath, "utf8"), initialized)
     const nextMcp = [{ name: "another", enabled: false, transport: "stdio" as const, command: "server" }]
     const nextTeam = { ...DEFAULT_TEAM_WAKEUP_CONFIG, pollingInterval: 30 }
     await Promise.all([writeMcpServers(paths.configPath, nextMcp), writeTeamWakeupConfig(paths.configPath, nextTeam)])
-    assert.deepEqual(await readConfigFile(paths.configPath), { ...validConfig, mcpServers: nextMcp, teamWakeup: nextTeam })
+    assert.deepEqual(await readConfigFile(paths.configPath), {
+      ...validConfig, mcpServers: nextMcp, teamWakeup: nextTeam, mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
+    })
     await assert.rejects(writeTeamWakeupConfig(paths.configPath, { ...nextTeam, pollingInterval: 29 }), /Team 唤醒配置/)
     assert.deepEqual((await readConfigFile(paths.configPath)).teamWakeup, nextTeam)
+    assert.equal(Object.hasOwn(JSON.parse(await readFile(paths.configPath, "utf8")), "mxcEnvironment"), false)
+    assert.deepEqual(await writeMxcEnvironmentConfig(paths.configPath, DEFAULT_MXC_ENVIRONMENT_CONFIG), DEFAULT_MXC_ENVIRONMENT_CONFIG)
+    assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")).mxcEnvironment, DEFAULT_MXC_ENVIRONMENT_CONFIG)
     assert.equal(await readFile(credentialsPath, "utf8"), "invalid legacy credentials")
     assert.equal(await readFile(oldWorkspacePath, "utf8"), "legacy workspace content")
     assert.equal(listProviders(paths.providerDatabasePath)[0].id, "example")
@@ -127,6 +135,16 @@ async function main(): Promise<void> {
   for (const teamWakeup of [null, { ...DEFAULT_TEAM_WAKEUP_CONFIG, pollingInterval: 29 },
     { ...DEFAULT_TEAM_WAKEUP_CONFIG, unreadThreshold: 0.5 }, { ...DEFAULT_TEAM_WAKEUP_CONFIG, extra: 1 }]) {
     await assertInvalidConfig(JSON.stringify({ ...validConfig, teamWakeup }), "config.teamWakeup")
+  }
+  for (const mxcEnvironment of [
+    null,
+    { mode: "inherit-filtered" },
+    { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, mode: "other" },
+    { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, excludedVariables: [null] },
+    { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, excludedVariables: ["OPENAI_API_KEY=fake"] },
+    { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, environment: { FAKE_VALUE: "invalid-field" } },
+  ]) {
+    await assertInvalidConfig(JSON.stringify({ ...validConfig, mxcEnvironment }), "config.mxcEnvironment")
   }
   await assertInvalidConfig(JSON.stringify({ ...validConfig, mcpServers: [{ name: "x", enabled: true, transport: "stdio" }] }), ".command")
   await assertInvalidConfig(JSON.stringify({ ...validConfig, apiKey: "secret" }), "config.apiKey 不是 V2 字段")

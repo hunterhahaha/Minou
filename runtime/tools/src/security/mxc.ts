@@ -5,6 +5,7 @@ import { finished } from "node:stream/promises"
 import { canonicalPath, isWithinRoot } from "../filesystem/index.ts"
 import { pathPermission, permissionError, type ToolPermissions } from "./permissions.ts"
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1"
+import type { MxcEnvironmentConfig } from "./mxc-environment-config.ts"
 
 /** 探测后选定的具体 MXC 后端。 */
 export type MxcBackend = "processcontainer" | "bubblewrap"
@@ -19,6 +20,18 @@ export interface MxcProcessAccess {
 
 /** Windows 的 PowerShell 和控制台进程需要 Win32k；剪贴板与全局输入保持禁用。 */
 const windowsUi = { disable: false, clipboard: "none", allowInputInjection: false } as const
+
+/** 除用户追加名单外，每次继承宿主环境时都移除的变量。 */
+const builtInExcludedVariables = [
+  "NODE_REPL_AUTH_TOKEN",
+  "CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN",
+  "CODEX_GUARDIAN_DECISIONS_API_KEY",
+  "OPENAI_IDENTITY_TOKEN_FILE",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+]
 
 /**
  * 确认预期后端可用，再运行一条无副作用的启动探测。
@@ -67,10 +80,14 @@ export async function detectMxcBackend(): Promise<MxcBackend | null> {
  * @param args 固定选项及已编码的脚本，不含原始命令文本。
  * @param cwd 启动目录。
  * @param terminal 是否创建可交互终端。
+ * @param readMxcEnvironment 用于在请求构造末尾读取最新生效的环境设置。
  * @returns 可交给 MXC 的一次启动配置。
  * @throws Error 规则无法安全传递给后端或必要路径不可解析。
  */
-export async function mxcRequest(access: MxcProcessAccess, executable: string, args: string[], cwd: string, terminal = false): Promise<ContainerRequest> {
+export async function mxcRequest(
+  access: MxcProcessAccess, executable: string, args: string[], cwd: string, terminal = false,
+  readMxcEnvironment?: () => MxcEnvironmentConfig,
+): Promise<ContainerRequest> {
   const { backend, policy } = access
   const [runtimePath, workingDirectory] = await Promise.all([canonicalPath(dirname(executable)), canonicalPath(cwd)])
   const rules = policy.paths
@@ -105,17 +122,11 @@ export async function mxcRequest(access: MxcProcessAccess, executable: string, a
     ? (part: string) => `"${part}"`
     : (part: string) => "'" + part.replaceAll("'", "'\\''") + "'"
   const windows = backend === "processcontainer"
-  return {
+  const request: ContainerRequest = {
     containment: windows ? { type: backend, config: {} } : { type: backend },
     ...(windows && { ui: windowsUi }),
     command: [executable, ...args].map(quote).join(" "),
     workingDirectory,
-    environment: windows ? {
-      SystemRoot: process.env.SystemRoot ?? "C:\\Windows",
-      LOCALAPPDATA: process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"),
-      PATH: process.env.Path,
-      ...(terminal && { TERM: "xterm-256color" }),
-    } : { PATH: process.env.PATH, ...(terminal && { TERM: "xterm-256color" }) },
     filesystem: {
       readwritePaths: rules.filter((rule) => rule.access === "WRITE").map((rule) => rule.path),
       readonlyPaths: [
@@ -126,4 +137,20 @@ export async function mxcRequest(access: MxcProcessAccess, executable: string, a
     },
     network: { egress: { default: address }, ingress: { default: address, hostLoopback: address } },
   }
+  const config = readMxcEnvironment?.()
+  if (config?.mode === "inherit-filtered") {
+    const environment = { ...process.env }
+    const windowsNames = new Map(windows ? Object.keys(environment).map((name) => [name.toUpperCase(), name]) : [])
+    if (windows) {
+      environment[windowsNames.get("SYSTEMROOT") ?? "SystemRoot"] ??= "C:\\Windows"
+      environment[windowsNames.get("LOCALAPPDATA") ?? "LOCALAPPDATA"] ??= join(homedir(), "AppData", "Local")
+    }
+    if (terminal) environment[windowsNames.get("TERM") ?? "TERM"] = "xterm-256color"
+
+    const excluded = new Set([...builtInExcludedVariables, ...config.excludedVariables])
+    request.environment = Object.fromEntries(Object.entries(environment)
+      .filter(([name, value]) => value !== undefined && !excluded.has(name.toUpperCase())))
+    request.inheritDefaultEnvironment = false
+  }
+  return request
 }

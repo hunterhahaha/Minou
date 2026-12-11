@@ -2,6 +2,7 @@ import { createRequire } from "node:module"
 import type { IPty } from "node-pty"
 import { finished } from "node:stream/promises"
 import { mxcRequest, type MxcProcessAccess } from "../security/mxc.ts"
+import type { MxcEnvironmentConfig } from "../security/mxc-environment-config.ts"
 import type { MxcPtyProcess } from "@microsoft/mxc-sdk/v1"
 import { resolvePwsh } from "../process/pwsh.ts"
 
@@ -97,11 +98,16 @@ export class PtyMarkerParser {
  */
 export class PwshPtyBackend implements PtyBackend {
   private readonly executable?: string
+  private readonly readMxcEnvironment?: () => MxcEnvironmentConfig
   /**
    * 绑定 PowerShell 7 后端的可执行文件，构造时不加载 node-pty 或创建终端。
    * @param executable - 可选的绝对路径，默认使用内置 PowerShell 7。
+   * @param readMxcEnvironment MXC 启动时读取生效配置的入口。
    */
-  constructor(executable?: string) { this.executable = executable }
+  constructor(executable?: string, readMxcEnvironment?: () => MxcEnvironmentConfig) {
+    this.executable = executable
+    this.readMxcEnvironment = readMxcEnvironment
+  }
   /**
    * 从 MXC 或 node-pty 启动持久 PowerShell，注入随机身份和执行序号标记，挂接跨块解析与退出监听。该方法返回句柄，不等待首次就绪标记。
    * @param cwd - 本次新终端的初始工作目录。
@@ -144,8 +150,9 @@ $ErrorActionPreference = 'Continue'
       let ended = false
       const parser = new PtyMarkerParser(nonce, (event) => { if (!disposed) receive(event) })
       const lifecycle = (async () => {
-        const request = await mxcRequest(access, executable, args, cwd, true)
         const sdk = await import("@microsoft/mxc-sdk/v1")
+        if (disposed) return
+        const request = await mxcRequest(access, executable, args, cwd, true, this.readMxcEnvironment)
         if (disposed) return
         child = await sdk.spawnWithPty(request, { size: { columns: 120, rows: 30 } })
         let waiting: ReturnType<MxcPtyProcess["wait"]> | undefined

@@ -24,6 +24,7 @@ import type { SandboxMode, SessionSettingsPatch } from "../../runtime/session/sr
 import { isProjectId } from "../../runtime/session/src/project-id.ts"
 import type { TeamMemberSummary } from "../../runtime/session/src/team-store.ts"
 import { isTeamWakeupConfig, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
+import { isMxcEnvironmentConfig, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
 import type { SkillRegistryEntry, SkillSummary, SkillTarget } from "../../runtime/skill/src/index.ts"
 
 export type { SkillRegistryEntry, SkillSummary, SkillTarget, TeamMemberSummary }
@@ -120,6 +121,12 @@ export const START_TEAM_SESSION_CHANNEL = "minou:session:start-team"
 export const TEAM_WAKEUP_CHANNELS = {
   read: "minou:team:get-wakeup-config",
   update: "minou:team:set-wakeup-config",
+} as const
+
+/** 受信任 Renderer 读取与保存全局 MXC 环境设置的固定通道。 */
+export const MXC_ENVIRONMENT_CHANNELS = {
+  read: "minou:mxc:get-environment-config",
+  update: "minou:mxc:set-environment-config",
 } as const
 
 /** 由主进程按持久化身份识别的会话角色。 */
@@ -749,6 +756,20 @@ export interface MinouPreloadApi {
    * @throws Error 输入、保存或返回值校验失败时拒绝。
    */
   setTeamWakeupConfig(config: TeamWakeupConfig): Promise<TeamWakeupConfig>
+
+  /**
+   * 读取当前生效的 MXC 环境设置。
+   * @returns 模式与排除变量名称。
+   */
+  getMxcEnvironmentConfig(): Promise<MxcEnvironmentConfig>
+
+  /**
+   * 保存下次 MXC 启动时使用的环境设置。
+   * @param config 模式与排除变量名称。
+   * @returns 成功保存的配置。
+   * @throws Error 输入无效、IPC 失败或配置无法保存。
+   */
+  setMxcEnvironmentConfig(config: MxcEnvironmentConfig): Promise<MxcEnvironmentConfig>
   /**
    * 在指定 Project 分组中恢复已有 Session。
    *
@@ -1276,6 +1297,18 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
       return requireTeamWakeupConfig(await ipcRenderer.invoke(TEAM_WAKEUP_CHANNELS.update, config))
     },
 
+    async getMxcEnvironmentConfig(): Promise<MxcEnvironmentConfig> {
+      return requireMxcEnvironmentConfig(await ipcRenderer.invoke(MXC_ENVIRONMENT_CHANNELS.read))
+    },
+
+    async setMxcEnvironmentConfig(config: MxcEnvironmentConfig): Promise<MxcEnvironmentConfig> {
+      if (!isMxcEnvironmentConfig(config)) throw new TypeError("MXC 环境配置无效")
+      return requireMxcEnvironmentConfig(await ipcRenderer.invoke(MXC_ENVIRONMENT_CHANNELS.update, {
+        mode: config.mode,
+        excludedVariables: [...config.excludedVariables],
+      }))
+    },
+
     /**
      * 在指定 Project 分组中恢复已有 Session。
      * @param projectId Session 所属 Project UUID 或 default。
@@ -1449,6 +1482,17 @@ function requireStartedSessionResponse(value: unknown): StartedSessionResponse {
 function requireTeamWakeupConfig(value: unknown): TeamWakeupConfig {
   if (!isTeamWakeupConfig(value)) throw new TypeError("主进程返回了无效的 Team 唤醒配置")
   return value
+}
+
+/**
+ * 检查主进程返回的模式和名称后，复制到 preload 返回值。
+ * @param value 主进程返回的配置。
+ * @returns 只含受支持模式和排除名称的副本。
+ * @throws TypeError IPC 返回了无效设置。
+ */
+function requireMxcEnvironmentConfig(value: unknown): MxcEnvironmentConfig {
+  if (!isMxcEnvironmentConfig(value)) throw new TypeError("主进程返回了无效的 MXC 环境配置")
+  return { mode: value.mode, excludedVariables: [...value.excludedVariables] }
 }
 
 /**

@@ -13,15 +13,17 @@ import { initializeProviderDatabase } from "./provider-store.ts"
 import { initializeSkillSource, synchronizeSkillSource } from "../../runtime/skill/src/index.ts"
 import { initializeWorkspaceDatabase, listProjectWorkspaces } from "./workspace-store.ts"
 import { initializeWebSearchDatabase, WEB_SEARCH_DATABASE_FILE } from "../../runtime/tools/src/web-search/store.ts"
+import { DEFAULT_MXC_ENVIRONMENT_CONFIG, isMxcEnvironmentConfig, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
 
 const INITIAL_CONFIG = `${JSON.stringify({
   version: 2,
   mcpServers: [],
   runtime: { userMessageMode: "queue" },
   teamWakeup: DEFAULT_TEAM_WAKEUP_CONFIG,
+  mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
 }, null, 2)}\n`
 
-/** 按文件路径串行提交配置更新，避免 Team 和 MCP 同时保存时覆盖彼此。 */
+/** 按文件路径串行提交配置更新，避免不同设置同时保存时覆盖彼此。 */
 const pendingConfigWrites = new Map<string, Promise<ValidatedStartupConfig>>()
 /**
  * 启动时确定的 Minou 配置根目录和各共享数据库路径。
@@ -49,6 +51,8 @@ export interface ValidatedStartupConfig {
   runtime: { userMessageMode: "insert" | "queue" }
   /** 已校验的 Team 全局唤醒参数。 */
   teamWakeup: TeamWakeupConfig
+  /** 已校验的 MXC 进程环境设置。 */
+  mxcEnvironment: MxcEnvironmentConfig
 }
 
 /** 同一次初始化中得到的路径与已校验配置快照。 */
@@ -142,6 +146,19 @@ function checkFile<T>(filePath: string, check: () => T): T {
 }
 
 /**
+ * 为已校验的 V2 内容补齐缺少的全局设置段。
+ * @param config 已完成 V2 检查的 JSON 对象。
+ * @returns 含缺省设置的配置快照。
+ */
+function withConfigDefaults(config: Record<string, unknown>): ValidatedStartupConfig {
+  return {
+    teamWakeup: { ...DEFAULT_TEAM_WAKEUP_CONFIG },
+    mxcEnvironment: { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, excludedVariables: [] },
+    ...config,
+  } as unknown as ValidatedStartupConfig
+}
+
+/**
  * 读取现有普通配置并校验 V2，不创建文件或改写内容。
  * @param configPath 已初始化的 config.json 路径。
  * @returns 本次从磁盘读取的已校验配置。
@@ -150,7 +167,7 @@ function checkFile<T>(filePath: string, check: () => T): T {
 export async function readConfigFile(configPath: string): Promise<ValidatedStartupConfig> {
   const config = await readJsonObjectFile(configPath)
   checkFile(configPath, () => checkConfig(config))
-  return { teamWakeup: { ...DEFAULT_TEAM_WAKEUP_CONFIG }, ...config } as unknown as ValidatedStartupConfig
+  return withConfigDefaults(config)
 }
 
 /**
@@ -177,6 +194,19 @@ export async function writeTeamWakeupConfig(configPath: string, input: unknown):
 }
 
 /**
+ * 校验 MXC 环境设置，保留名称首次出现的顺序，提交到全局配置写入队列。
+ * @param configPath 已初始化的 config.json 路径。
+ * @param input 设置 IPC 提交的模式和排除变量名。
+ * @returns 磁盘确认保存的 MXC 环境配置。
+ * @throws TypeError 输入结构或名称无效；读取或保存失败时传播文件错误。
+ */
+export async function writeMxcEnvironmentConfig(configPath: string, input: unknown): Promise<MxcEnvironmentConfig> {
+  if (!isMxcEnvironmentConfig(input)) throw new TypeError("MXC 环境配置无效")
+  const mxcEnvironment = { mode: input.mode, excludedVariables: [...new Set(input.excludedVariables)] }
+  return (await updateConfigFile(configPath, { mxcEnvironment })).mxcEnvironment
+}
+
+/**
  * 串行读取并提交一次配置变更；单次失败不会阻塞后续写入。
  * @param configPath 共享的全局配置路径。
  * @param patch 本次替换的字段；启动补齐时省略。
@@ -186,9 +216,9 @@ function updateConfigFile(configPath: string, patch?: Partial<ValidatedStartupCo
   const saved = Promise.resolve(pendingConfigWrites.get(configPath)).catch(() => undefined).then(async () => {
     const config = await readJsonObjectFile(configPath)
     checkFile(configPath, () => checkConfig(config))
-    const updated = { teamWakeup: { ...DEFAULT_TEAM_WAKEUP_CONFIG }, ...config, ...patch } as unknown as ValidatedStartupConfig
+    const updated = { teamWakeup: { ...DEFAULT_TEAM_WAKEUP_CONFIG }, ...config, ...patch }
     if (patch || !("teamWakeup" in config)) await replaceConfigFile(configPath, updated)
-    return updated
+    return withConfigDefaults(updated)
   })
   pendingConfigWrites.set(configPath, saved)
   const release = () => {
@@ -204,8 +234,8 @@ function updateConfigFile(configPath: string, patch?: Partial<ValidatedStartupCo
  * @param config 完整配置快照。
  * @throws Error 校验或替换失败时报告路径。
  */
-async function replaceConfigFile(configPath: string, config: ValidatedStartupConfig): Promise<void> {
-  checkFile(configPath, () => checkConfig({ ...config }))
+async function replaceConfigFile(configPath: string, config: Record<string, unknown>): Promise<void> {
+  checkFile(configPath, () => checkConfig(config))
   const temporaryPath = `${configPath}.${randomUUID()}.tmp`
   try {
     await writeFile(temporaryPath, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", flag: "wx" })
@@ -218,7 +248,8 @@ async function replaceConfigFile(configPath: string, config: ValidatedStartupCon
 /**
  * 按启动顺序补齐配置目录、配置文件和四份 SQLite 数据库，并检查全局配置的 V2 结构。
  *
- * 已有合法配置仅在缺少 Team 字段时补齐；Skill registry 会按实际来源目录扫描并同步。
+ * 已有合法配置缺少 Team 字段时补齐，缺少 MXC 设置段时读取内存默认值。
+ * Skill registry 会按实际来源目录扫描并同步。
  * 检查失败时由调用方决定如何呈现启动错误。
  *
  * @param userProfile 用户目录；省略时读取当前进程的 USERPROFILE。
@@ -261,7 +292,7 @@ export async function initializeConfigFilesSnapshot(
   await mkdir(rootDir, { recursive: true })
   const initial = await ensureJsonObjectFile(configPath, INITIAL_CONFIG)
   checkFile(configPath, () => checkConfig(initial))
-  const config = "teamWakeup" in initial ? initial as unknown as ValidatedStartupConfig : await updateConfigFile(configPath)
+  const config = "teamWakeup" in initial ? withConfigDefaults(initial) : await updateConfigFile(configPath)
 
   if (!options.skipSkills) await mkdir(join(rootDir, "skills"), { recursive: true })
   await mkdir(sessionsDir, { recursive: true })

@@ -35,6 +35,7 @@ import { registerWindowIpcHandlers } from "./window-ipc.ts"
 import { registerFileExplorerIpc } from "./file-explorer-ipc.ts"
 import { DesktopSettings } from "./desktop-settings.ts"
 import { ElectronTray } from "./electron-tray.ts"
+import { MXC_ENVIRONMENT_CHANNELS } from "../preload/session-api.ts"
 
 /**
  * 初始化进程级资源，并以真实实现逐字段调用 `startElectronApp`。
@@ -65,7 +66,7 @@ async function main(): Promise<void> {
   registerMemoryTools(toolRegistry, renderRegistry, memoryManager)
   registerWebSearchTool(toolRegistry, renderRegistry, join(paths.rootDir, WEB_SEARCH_DATABASE_FILE), estimateLocalTokens)
   registerWebFetchTool(toolRegistry, renderRegistry)
-  const sessionRuntimeGlobal = new SessionRuntimeGlobal(paths, toolRegistry, renderRegistry, sandbox)
+  const sessionRuntimeGlobal = new SessionRuntimeGlobal(paths, toolRegistry, renderRegistry, sandbox, config.mxcEnvironment)
   let windows: ElectronWindowManager | undefined
   const trustedIpcMain = createTrustedIpcMain(ipcMain, (event) => windows?.isTrustedSender(event) ?? false)
   const iconPath = join(__dirname, "../../../resources/minou.png")
@@ -86,6 +87,8 @@ async function main(): Promise<void> {
   const tray = new ElectronTray(windows, desktopSettings)
   registerWindowIpcHandlers(trustedIpcMain, BrowserWindow, tray)
   registerFileExplorerIpc(trustedIpcMain, paths.workspaceDatabasePath, rgPath)
+  trustedIpcMain.handle(MXC_ENVIRONMENT_CHANNELS.read, () => sessionRuntimeGlobal.getMxcEnvironmentConfig())
+  trustedIpcMain.handle(MXC_ENVIRONMENT_CHANNELS.update, (_event, input) => sessionRuntimeGlobal.setMxcEnvironmentConfig(input))
   await startElectronApp({
     app,
     ipcMain: trustedIpcMain,

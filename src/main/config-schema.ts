@@ -1,6 +1,7 @@
 /** 全局普通配置的 V2 持久化字段检查。 */
 
 import { isTeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
+import { isMxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
 
 type JsonObject = Record<string, unknown>
 
@@ -108,9 +109,12 @@ function stringList(value: unknown, field: string): void {
  */
 export function checkConfig(value: JsonObject): void {
   if (value.version !== 2) throw new Error("config.version 必须是 2；旧版配置不会自动迁移。")
-  fields(value, "config", ["version", "mcpServers", "runtime", "teamWakeup"])
+  fields(value, "config", ["version", "mcpServers", "runtime", "teamWakeup", "mxcEnvironment"])
   if ("teamWakeup" in value && !isTeamWakeupConfig(value.teamWakeup)) {
     throw new Error("config.teamWakeup 必须包含四个合法的唤醒配置整数。")
+  }
+  if ("mxcEnvironment" in value && !isMxcEnvironmentConfig(value.mxcEnvironment)) {
+    throw new Error("config.mxcEnvironment 必须包含合法的 MXC 环境模式和排除变量名称列表。")
   }
 
   if (!Array.isArray(value.mcpServers)) throw new Error("config.mcpServers 必须是数组。")

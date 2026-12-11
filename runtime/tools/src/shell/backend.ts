@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { join } from "node:path"
 import { finished } from "node:stream/promises"
 import { mxcRequest, type MxcProcessAccess } from "../security/mxc.ts"
+import type { MxcEnvironmentConfig } from "../security/mxc-environment-config.ts"
 import { ToolOutputStore } from "../process/output-store.ts"
 import { processException } from "../process/access.ts"
 import { resolvePwsh } from "../process/pwsh.ts"
@@ -25,12 +26,17 @@ export async function terminateProcess(child: ChildProcess): Promise<void> {
 /** PowerShell 7 后端，收集一次性进程的 stdout/stderr。 */
 export class PwshShellBackend {
   private readonly executable?: string
+  private readonly readMxcEnvironment?: () => MxcEnvironmentConfig
   private readonly processes = new Map<object, { cancel: () => void; done: Promise<void> }>()
   /**
    * 绑定一次性 Shell 使用的可执行文件，构造时不创建进程。
    * @param executable - 可选的绝对路径，默认使用内置 PowerShell 7。
+   * @param readMxcEnvironment MXC 启动时读取生效配置的入口。
    */
-  constructor(executable?: string) { this.executable = executable }
+  constructor(executable?: string, readMxcEnvironment?: () => MxcEnvironmentConfig) {
+    this.executable = executable
+    this.readMxcEnvironment = readMxcEnvironment
+  }
 
   /**
    * 以一次性 PowerShell 进程运行命令，按接收顺序合并 stdout/stderr，等待流关闭后发布本次输出。取消时请求终止进程树；无论成功或失败均释放本次缓冲资源。
@@ -72,7 +78,7 @@ export class PwshShellBackend {
     const script = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n" + command
     const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")]
     const mxc = access ? await import("@microsoft/mxc-sdk/v1").then(async (sdk) => {
-      const request = await mxcRequest(access, executable, args, cwd)
+      const request = await mxcRequest(access, executable, args, cwd, false, this.readMxcEnvironment)
       if (signal.aborted) throw processException("CANCELLED", "工具调用已取消")
       return sdk.spawn(request)
     }) : undefined
