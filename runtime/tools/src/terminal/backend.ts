@@ -191,20 +191,34 @@ $ErrorActionPreference = 'Continue'
     const requirePty = createRequire(typeof __filename === "string" ? __filename : `${process.cwd()}/package.json`)
     const pty = requirePty("node-pty") as { spawn(file: string, args: string[], options: object): IPty }
     const runner = process.platform === "win32" ? resolveShellRunner() : undefined
-    const child = pty.spawn(runner ?? executable, runner ? ["pty", nonce, executable, ...args] : args, { cwd, cols: 120, rows: 30, name: "xterm-256color", env: { ...process.env, TERM: "xterm-256color" } })
+    const child = pty.spawn(runner ?? executable, runner ? ["pty", nonce, executable, ...args] : args, {
+      cwd, cols: 120, rows: 30, name: "xterm-256color",
+      env: { ...process.env, TERM: "xterm-256color" },
+      /** Windows 使用随 node-pty 分发的 ConPTY，关闭时无需另起进程枚举控制台。 */
+      useConptyDll: process.platform === "win32",
+    })
     let disposed = false
     let killRequested = false
     let resolveExit!: () => void
     const exitedPromise = new Promise<void>((resolve) => { resolveExit = resolve })
     const parser = new PtyMarkerParser(nonce, (event) => { if (!disposed) receive(event) })
     const data = child.onData((text) => parser.push(text))
-    const exit = child.onExit(() => { resolveExit(); if (!disposed) parser.end(); receive({ type: "exit" }) })
+    const exit = child.onExit(() => {
+      resolveExit()
+      if (runner) {
+        /** node-pty 1.1.0 的 DLL 分支仅在 kill 后又收到数据时释放输出线程。退出后可能再无数据，需显式结束该终端的线程。 */
+        const windowsPty = child as IPty & { _agent: { _conoutSocketWorker: { dispose(): void } } }
+        windowsPty._agent._conoutSocketWorker.dispose()
+      }
+      if (!disposed) parser.end()
+      receive({ type: "exit" })
+    })
     return {
       write: (input) => child.write(input),
       dispose: async () => {
         disposed = true
         data.dispose()
-        /** node-pty 的系统 ConPTY 路径在自然退出后仍需 kill 释放输出辅助线程。 */
+        /** 显式关闭与自然退出后的清理共用一次 node-pty 释放请求。 */
         if (!killRequested) {
           child.kill()
           killRequested = true

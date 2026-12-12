@@ -140,7 +140,7 @@ AgentLoop 在带用量的 `assistant/message` 中携带该请求 Adapter 的 `co
 
 Windows 原生 Shell（包括 CLI 和桌面完全访问模式）由 [Shell 后端](../runtime/tools/src/shell/backend.ts) 启动独立的 [Go runner](../runtime/tools/runner/main_windows.go)。每次调用先将 runner 自身加入启用 KILL_ON_JOB_CLOSE 的匿名 Job，再启动 PowerShell。runner 独占 Job 句柄，标准输入管道用于感知宿主退出，PowerShell 使用空输入并继承输出流。命令结束、超时、取消或宿主关闭时，runner 退出，系统随最后一个句柄关闭清理 Job 内仍在运行的进程。持续运行的任务应使用 PTY。
 
-Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 由 node-pty 以 `pty` 模式启动同一个 runner，每个终端持有独立的 Job。PowerShell 直接使用终端输入输出，runner 只拦截自己收到的 Ctrl+C。单次命令完成、3 秒输出收集结束和 Ctrl+C 都保留终端。关闭、淘汰、宿主清理或 PowerShell 自然退出时，runner 退出并由系统清理该 Job 中的剩余进程。MXC 路径继续由 SDK 管理，非 Windows 原生路径直接启动 PowerShell。
+Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 node-pty 随附的 ConPTY DLL（`useConptyDll: true`），关闭时跳过控制台进程枚举助手。node-pty 1.1.0 的 DLL 分支依赖关闭后的新输出来释放输出线程，后端在退出事件中显式调用内部连接的 `dispose()`。升级 node-pty 时需复核该接口，并确认真实 PTY 测试能自行退出。node-pty 以 `pty` 模式启动同一个 runner，每个终端持有独立的 Job。PowerShell 直接使用终端输入输出，runner 只拦截自己收到的 Ctrl+C。单次命令完成、3 秒输出收集结束和 Ctrl+C 都保留终端。关闭、淘汰、宿主清理或 PowerShell 自然退出时，runner 退出并由系统清理该 Job 中的剩余进程。MXC 路径继续由 SDK 管理，非 Windows 原生路径直接启动 PowerShell。
 
 [MXC 装配](../runtime/tools/src/security/mxc.ts)选择 Windows 11 24H2 及以上的 `processcontainer` 或 Linux 的 `bubblewrap`。应用启动时检查 SDK 支持并创建探测进程，失败进入受阻模式。Windows 若显式拒绝进程工作目录的上级路径，当前调用返回错误，避免 PowerShell 在系统盘根目录启动。普通 Shell、PTY 创建使用 MXC，`temporary` 在启动前逐项批准并合并本次权限，`unrestricted` 展示完整命令并等待人工确认。完全访问 Shell 使用原生执行路径，Windows 完全访问 PTY 使用 node-pty，Linux MXC 完全访问 PTY 授予当前用户主目录读写并开放网络。无法进入指定工作目录时，调用报错。受阻模式下，进程工具要求显式 `unrestricted`，经批准走原生后端；文件工具继续执行会话权限检查和显式完全访问审批，拒绝临时模式。已有 PTY 保持创建时的权限，`terminal_input` 按所属会话找到并续写，空输入仍用于读取输出。
 
