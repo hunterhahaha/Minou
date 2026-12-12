@@ -27,16 +27,21 @@
 
 ## 现有工程命令
 
+Windows x64 / ARM64 构建还需要 PATH 中可用的 Go 工具链（建议 Go 1.24 或更新版本）。[构建脚本](../scripts/build-shell-runner.mjs)按当前 Node 架构编译 [Go runner](../runtime/tools/runner/main_windows.go)，仅使用标准库，不需要 C 编译器。产物为 `resources/shell-runner/minou-shell-runner.exe`，由 Git 忽略。其他系统跳过此步骤。直接运行源码测试前，先执行 `npm run build:shell-runner`，再执行 `node runtime/tools/test/shell-tools.test.ts`。修改 Go 后需重新编译，编译时请先结束正在运行的原生 Shell 命令。
+
+源码和 dist 都从模块位置定位仓库的 resources。未来使用 Electron ASAR 时，将 shell-runner 和 powershell 两个目录复制到 process.resourcesPath 下，与 app.asar 同级，保持目录内结构。当前未配置打包任务。
+
 命令从仓库根目录运行。当前说明使用 Windows、Node.js 24 与 npm。进程工具及相关测试使用仓库的 `resources/powershell` 中的 PowerShell 7。Windows x64 可用 `scripts/setup-pwsh.ps1` 准备资源。Windows 的入口是 `pwsh.exe`，macOS 和 Linux 使用对应发行包中的可执行文件 `pwsh`。
 
 | 命令 | 实际作用 |
 | --- | --- |
 | `npm ci` | 按 lockfile 安装依赖 |
 | `npm start` | 执行完整 build 后启动 Electron |
-| `npm run dev` | 编译主进程与 preload，启动 Vite 和 Electron 开发窗口 |
+| `npm run dev` | 执行 build:cli 编译后启动 Vite 和 Electron 开发窗口 |
 | `npm run typecheck` | 分别运行测试/主进程与 Renderer 的 TypeScript 检查，不产出文件 |
-| `npm run build` | `tsc` 编译后执行 `vite build` |
-| `npm run build:cli` | 运行 `tsc`，不启动 Electron 或 Vite；按 tsconfig 编译，并非只编译 CLI 文件 |
+| `npm run build` | 执行 build:cli 后执行 `vite build` |
+| `npm run build:shell-runner` | Windows 编译原生 Shell runner，其他平台跳过 |
+| `npm run build:cli` | 先运行 build:shell-runner，再运行 `tsc`，不启动 Electron 或 Vite；按 tsconfig 编译，并非只编译 CLI 文件 |
 | `npm run cli -- run ...` | 手动调用编译后的 CLI 入口 |
 | `npm run test:cli` | 先编译，再运行 CLI 协议和真实子进程集成测试 |
 

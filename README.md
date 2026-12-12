@@ -107,6 +107,7 @@ Configure and activate one search provider at a time in **Settings → Search** 
 ## Quick Start
 
 ### Prerequisites
+- **Windows x64 / ARM64** requires Go on PATH to build the native Shell runner. `npm run dev`, `npm start`, `npm run build` and `npm run build:cli` build it automatically. Run `npm run build:shell-runner` before running Shell tests directly.
 - **Node.js 24+** (required for built-in `node:sqlite`) and **npm**
 - **PowerShell 7** placed in `resources/powershell` (used by `shell` and `terminal_*` tools)
 

@@ -107,6 +107,7 @@ Minou 在本机运行，直接接入你自己的模型和搜索服务 API Key。
 ## 快速开始
 
 ### 环境要求
+- **Windows x64 / ARM64** 需要安装 Go 并将 `go` 加入 PATH。`npm run dev`、`npm start`、`npm run build` 和 `npm run build:cli` 会自动编译 Shell runner。直接运行 Shell 测试前请先执行 `npm run build:shell-runner`。
 - **Node.js 24+**（需支持内置 `node:sqlite`）与 **npm**
 - 位于 `resources/powershell` 的 **PowerShell 7**（供 `shell` 与 `terminal_*` 工具调用）
 

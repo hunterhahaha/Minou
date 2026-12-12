@@ -34,3 +34,4 @@ Thumbs.db
 # Keep the bundled PowerShell files local; track only the setup guide.
 /resources/powershell/*
 !/resources/powershell/README.md
+/resources/shell-runner/

@@ -9,11 +9,12 @@
     "minou": "dist/src/cli/main.js"
   },
   "scripts": {
-    "dev": "tsc && node scripts/dev-electron.mjs",
+    "build:shell-runner": "node scripts/build-shell-runner.mjs",
+    "dev": "npm run build:cli && node scripts/dev-electron.mjs",
     "typecheck": "tsc -p tsconfig.test.json && tsc -p tsconfig.renderer.json",
-    "build": "tsc && vite build",
+    "build": "npm run build:cli && vite build",
     "start": "npm run build && electron .",
-    "build:cli": "tsc",
+    "build:cli": "npm run build:shell-runner && tsc",
     "cli": "node dist/src/cli/main.js",
     "test:cli": "npm run build:cli && node --experimental-strip-types test/cli/protocol.test.ts && node --experimental-strip-types test/cli/run.test.ts"
   },

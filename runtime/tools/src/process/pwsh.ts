@@ -1,7 +1,19 @@
 import { accessSync, constants, statSync } from "node:fs"
-import { dirname, isAbsolute, resolve } from "node:path"
+import { dirname, isAbsolute, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { getCallSites } from "node:util"
+
+/**
+ * 从当前模块定位源码或 dist 共用的资源目录。未来 Electron ASAR 构建将可执行文件放在归档外。
+ * @returns 不依赖会话工作目录的资源根路径。
+ */
+export function processResources(): string {
+  // Node 直接运行 TypeScript 测试时以 ESM 加载源码，tsc 产物以 CommonJS 加载。
+  const moduleFile = typeof __filename === "string" ? __filename : fileURLToPath(getCallSites(1)[0].scriptName)
+  const root = moduleFile.endsWith(".ts") ? "../../../.." : "../../../../.."
+  if (process.resourcesPath && moduleFile.startsWith(resolve(process.resourcesPath, "app.asar") + sep)) return process.resourcesPath
+  return resolve(dirname(moduleFile), root, "resources")
+}
 
 /**
  * 定位源码或编译产物对应的内置 PowerShell 7，并在启动前检查文件可执行性。
@@ -10,10 +22,7 @@ import { getCallSites } from "node:util"
  * @throws Error - 路径非绝对路径，或目标缺失、不可执行或不是普通文件。
  */
 export function resolvePwsh(executable?: string): string {
-  // Node 直接运行 TypeScript 测试时以 ESM 加载源码，tsc 产物以 CommonJS 加载。
-  const moduleFile = typeof __filename === "string" ? __filename : fileURLToPath(getCallSites(1)[0].scriptName)
-  const root = moduleFile.endsWith(".ts") ? "../../../.." : "../../../../.."
-  const path = executable ?? resolve(dirname(moduleFile), root, "resources/powershell", process.platform === "win32" ? "pwsh.exe" : "pwsh")
+  const path = executable ?? resolve(processResources(), "powershell", process.platform === "win32" ? "pwsh.exe" : "pwsh")
   if (!isAbsolute(path)) throw new Error("PowerShell 7 可执行文件必须使用绝对路径：" + path)
   try {
     if (statSync(path).isFile()) {

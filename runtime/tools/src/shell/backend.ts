@@ -1,28 +1,14 @@
-import { spawn, type ChildProcess } from "node:child_process"
+import { spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { finished } from "node:stream/promises"
 import { mxcRequest, type MxcProcessAccess } from "../security/mxc.ts"
 import type { MxcEnvironmentConfig } from "../security/mxc-environment-config.ts"
 import { ToolOutputStore } from "../process/output-store.ts"
 import { processException } from "../process/access.ts"
-import { resolvePwsh } from "../process/pwsh.ts"
+import { processResources, resolvePwsh } from "../process/pwsh.ts"
 import type { ShellResult } from "./types.ts"
 
-/**
- * 请求终止仍在运行的子进程；Windows 使用隐藏的 taskkill 辅助进程请求结束进程树，启动错误时回退到 child.kill。此处不检查 taskkill 退出码，最终流关闭由执行方法等待。
- * @param child - 本次 Shell 调用创建的子进程对象。
- * @returns 终止请求处理完成时兑现的 Promise；没有 PID 或已取得退出码时直接完成。
- * @throws Error - 创建辅助进程或发出终止请求时出现同步异常；调用方负责处理终止失败。
- */
-export async function terminateProcess(child: ChildProcess): Promise<void> {
-  if (child.pid === undefined || child.exitCode !== null) return
-  if (process.platform !== "win32") { child.kill("SIGKILL"); return }
-  await new Promise<void>((resolve) => {
-    const killer = spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
-    killer.once("error", () => { child.kill(); resolve() })
-    killer.once("close", () => resolve())
-  })
-}
 /** PowerShell 7 后端，收集一次性进程的 stdout/stderr。 */
 export class PwshShellBackend {
   private readonly executable?: string
@@ -84,18 +70,25 @@ export class PwshShellBackend {
       if (signal.aborted) throw processException("CANCELLED", "工具调用已取消")
       return sdk.spawn(request)
     }) : undefined
-    const child = mxc ? undefined : spawn(executable, args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
+    const runner = !mxc && process.platform === "win32"
+    /** 每次启动独立的错误标记，避免把命令自身的输出和退出码 125 误判为 runner 失败。 */
+    const marker = runner ? randomUUID() : ""
+    const child = mxc ? undefined : spawn(
+      runner ? join(processResources(), "shell-runner", "minou-shell-runner.exe") : executable,
+      runner ? [marker, executable, ...args] : args,
+      { cwd, windowsHide: true, stdio: [runner ? "pipe" : "ignore", "pipe", "pipe"] },
+    )
     const stdout = mxc ? mxc.standardOutput : child!.stdout
     const stderr = mxc ? mxc.standardError : child!.stderr
     let failure: unknown
-    let termination: Promise<void> | undefined
+    let terminating = false
     const kill = () => {
-      if (termination) return
-      if (mxc) {
-        try { mxc.kill() }
-        catch (error) { failure ??= error }
-        termination = Promise.resolve()
-      } else termination = terminateProcess(child!)
+      if (terminating) return
+      terminating = true
+      try {
+        if (mxc) mxc.kill()
+        else child!.kill("SIGKILL")
+      } catch (error) { failure ??= error }
     }
     const append = (chunk: Buffer) => { try { if (failure === undefined) output.append(chunk) } catch (error) { failure = processException("OUTPUT_WRITE_FAILED", String(error)); kill() } }
     stdout?.on("data", append)
@@ -106,7 +99,7 @@ export class PwshShellBackend {
     let timedOut = false
     const waiting = mxc?.wait()
     const timer = setTimeout(() => {
-      if (termination) return
+      if (terminating) return
       timedOut = true
       kill()
     }, timeoutMs)
@@ -115,10 +108,9 @@ export class PwshShellBackend {
         waiting,
         ...[stdout, stderr].flatMap((stream) => stream ? [finished(stream, { cleanup: true })] : []),
       ]))[0].exitCode : await new Promise<number | null>((resolve) => {
-        child!.once("error", (error) => { failure = processException("SHELL_START_FAILED", error.message) })
+        child!.once("error", (error) => { failure = processException("SHELL_START_FAILED", runner ? error.message + "；请运行 npm run build:shell-runner" : error.message) })
         child!.once("close", (code) => resolve(code))
       })
-      await termination
       if (signal.aborted) throw processException("CANCELLED", "工具调用已取消")
       if (failure !== undefined) throw failure
       if (timedOut) {
@@ -127,7 +119,11 @@ export class PwshShellBackend {
         throw processException("SHELL_TIMEOUT", "Shell 命令执行超时（" + timeoutMs + " ms）" + path + "\n" + partial.output)
       }
       if (exitCode === null) throw processException("SHELL_EXIT_FAILED", "Shell 进程没有返回退出码")
-      return { ...output.finish(callId), exitCode }
+      const result = output.finish(callId)
+      if (runner && exitCode === 125 && result.output.startsWith(marker)) {
+        throw processException("SHELL_START_FAILED", result.output.slice(marker.length).trim())
+      }
+      return { ...result, exitCode }
     } finally {
       clearTimeout(timer)
       signal.removeEventListener("abort", abort)

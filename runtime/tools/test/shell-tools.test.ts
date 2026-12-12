@@ -1,9 +1,41 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createExecuteToolCall, ToolRegistry, RenderRegistry, ShellRouter, registerShellTools } from "../src/index.ts"
 import type { ToolCallContext } from "../src/types.ts"
+
+/**
+ * 验证中间进程先退出后，Windows Job 仍会清理孙进程且不影响并发命令。
+ * @param router 共用的原生 Shell 后端。
+ * @param directory 仅供本次测试写入 PID 的工作目录。
+ * @returns 所有命令和存活检查完成后兑现。
+ * @throws Error 子进程启动、超时分类、进程清理或隔离断言失败。
+ */
+async function verifyWindowsJob(router: ShellRouter, directory: string): Promise<void> {
+  const invalid = join(directory, "invalid.exe")
+  await writeFile(invalid, "invalid")
+  await assert.rejects(new ShellRouter(invalid).execute("exit 0", directory, directory, "invalid", new AbortController().signal),
+    { code: "SHELL_START_FAILED" })
+  const middle = [
+    "$p = Start-Process -WindowStyle Hidden -PassThru (Join-Path $PSHOME 'pwsh.exe') -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 45'",
+    "[IO.File]::WriteAllText((Join-Path $pwd 'grandchild.pid'), [string]$p.Id)",
+  ].join("; ")
+  const command = [
+    "& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -EncodedCommand " + Buffer.from(middle, "utf16le").toString("base64"),
+    "$grandchild = Get-Process -Id ([int](Get-Content grandchild.pid)) -ErrorAction Stop",
+    "if (!$grandchild.HasExited) { [Console]::Write('middle exited') }",
+    "Start-Sleep -Seconds 45",
+  ].join("; ")
+  const signal = new AbortController().signal
+  const timed = assert.rejects(router.execute(command, directory, directory, "tree", signal, undefined, 10_000),
+    { code: "SHELL_TIMEOUT", message: /middle exited/ })
+  const other = router.execute("Start-Sleep -Seconds 12; [Console]::Write('alive')", directory, directory, "other", signal)
+  await Promise.all([timed, other.then((result) => assert.equal(result.output, "alive"))])
+  const pid = Number(await readFile(join(directory, "grandchild.pid"), "utf8"))
+  assert.ok(Number.isInteger(pid) && pid > 0)
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
+}
 
 /**
  * 运行本文件的离线断言或本机临时进程验证，并在结束时释放测试资源。
@@ -33,6 +65,7 @@ async function main(): Promise<void> {
     const missing = join(directory, "missing-pwsh")
     await assert.rejects(() => new ShellRouter(missing).execute("x", directory, directory, "bad", signal), (error: unknown) =>
       error instanceof Error && "code" in error && error.code === "SHELL_START_FAILED" && error.message.includes(missing))
+    if (process.platform === "win32") await verifyWindowsJob(router, directory)
     const controller = new AbortController()
     const stopped = router.execute("[Console]::Write('partial'); Start-Sleep -Seconds 30", directory, directory, "stop", controller.signal)
     setTimeout(() => controller.abort(), 300)
