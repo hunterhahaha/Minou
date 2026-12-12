@@ -59,7 +59,7 @@
 
 ### 4.1 工具入口与角色
 
-以下为操作契约。工具注册名称可按仓库命名规范确定。角色与 Workspace 均由宿主判定。
+七个工具提供以下操作。`issue_create` 通过 `type` 区分 task、notification、submission、rejection 和 acceptance。`team_member_manage` 通过 `action` 区分 create 和 close，查询仍使用 `team_member_list`。角色与 Workspace 均由宿主判定。
 
 | 操作 | 调用身份 | 参数与结果 |
 | --- | --- | --- |

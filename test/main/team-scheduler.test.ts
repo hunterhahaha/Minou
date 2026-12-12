@@ -51,7 +51,7 @@ async function main(): Promise<void> {
     }))
     const tools = (actor: TeamIdentity) => mode.runtime(actor).tools(async () => settings)
     const create = async (name: string) => {
-      assert.deepEqual(await tools(router).execute({ tool: "team_member_create", name, description: "验证任务", identityPrompt: "支持测试。" }, active),
+      assert.deepEqual(await tools(router).execute({ tool: "team_member_manage", action: "create", name, description: "验证任务", identityPrompt: "支持测试。" }, active),
         { data: { name, status: "idle" } })
       const member = mode.store.listMembers(router).find((item) => item.name === name)
       assert.ok(member)
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
     const read = (actor: TeamIdentity) => withSessionDatabase(database, (db) => sessionTransaction(db,
       () => mode.runtime(actor).readNotifications(db, 10)))
     const notify = (actor: TeamIdentity, mentions: string[]) => tools(actor).execute({
-      tool: "issue_publish", type: "notification", mentions, ...issueText,
+      tool: "issue_create", type: "notification", mentions, ...issueText,
     }, active)
 
     assert.deepEqual(await notify(router, ["不存在"]), { error: {
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
     const closing = mode.recover(bob)
     const closedAttempt = assert.rejects(closing, /成员已关闭/)
     await Promise.resolve()
-    assert.deepEqual(await tools(router).execute({ tool: "team_member_close", name: "小乙" }, active), { data: { name: "小乙", status: "closed" } })
+    assert.deepEqual(await tools(router).execute({ tool: "team_member_manage", action: "close", name: "小乙" }, active), { data: { name: "小乙", status: "closed" } })
     await closedAttempt
     repairs.get(bob.sessionId)!.resolve()
     await Promise.resolve()

@@ -77,7 +77,7 @@ Composer 的 `@` 查询调用 [文件查看器 IPC](../src/main/file-explorer-ip
 
 Router 页头的「团队成员」通过可信会话 IPC 查询所属 Workspace 内的名称、描述和调度状态。选中成员可打开只读历史。工作台先订阅再读历史，按序号合并查询期间到达的事件。主进程按项目、成员及窗口维护订阅，取消订阅、主文档重载、渲染进程退出或窗口销毁时解除。
 
-Router 使用 `team_member_create` 建立成员身份，用 `issue_publish` 发布任务或通知。成员通过 `issue_update_task` 开始或认领任务，通过 `issue_record` 交付。任务发布者使用 `issue_record` 验收当前提交，Router 可以使用 `issue_manage_task` 按状态规则改派或关闭任务。两个角色可用 `issue_list` 浏览公开摘要，用 `issue_read` 读取有权限的详情。存储事务按持久 Workspace 和会话身份判断归属及权限，交付和验收正文的访问者来自记录写入时的作者和接收人。详细状态及投递规则见 [Team Issue 协作开发设计](team-issue-design.md)。
+Router 使用 `team_member_manage` 的 `create` 和 `close` 创建或关闭成员，用 `issue_create` 发布任务或通知。成员通过 `issue_update_task` 开始或认领任务，通过 `issue_create` 交付。任务发布者使用 `issue_create` 验收当前提交，Router 可以使用 `issue_manage_task` 按状态规则改派或关闭任务。两个角色可用 `issue_list` 浏览公开摘要，用 `issue_read` 读取有权限的详情。存储事务按持久 Workspace 和会话身份判断归属及权限，交付和验收正文的访问者来自记录写入时的作者和接收人。详细状态及投递规则见 [Team Issue 协作开发设计](team-issue-design.md)。
 
 Router 的系统提示词要求划分写入范围，派发后依靠通知跟进。成员的持久 `identityPrompt` 追加至成员基础提示词。需要决策时使用定向通知，成员开始任务前须取得处理资格。Router 使用现有 `shell` 检查结果，执行权限继续由会话沙箱及审批判断。
 

@@ -275,14 +275,14 @@ async function main() {
       const create = userText === "独立工作，创建成员" || userText === "项目工作，创建成员"
       const assignment = /^成员续跑 (\S+) (.+)$/.exec(userText)
       if (create || assignment) {
-        assert.ok(request.tools.some(({ name }) => name === "team_member_create"), "离线 Router 可用成员管理工具")
-        assert.ok(request.tools.some(({ name }) => name === "issue_publish"), "离线 Router 可用 Issue 发布工具")
+        assert.ok(request.tools.some(({ name }) => name === "team_member_manage"), "离线 Router 可用成员管理工具")
+        assert.ok(request.tools.some(({ name }) => name === "issue_create"), "离线 Router 可用 Issue 发布工具")
         const results = history.events.filter(({ seq, type }) => seq > latestUser.seq && type === "tool/result")
         if (create) {
           const createId = "member-create-" + latestUser.seq
           const created = results.find(({ toolCallId }) => toolCallId === createId)
           if (!created) {
-            yield* toolReply("team_member_create", createId, { name: memberName, description: memberDescription, identityPrompt: memberIdentityPrompt })
+            yield* toolReply("team_member_manage", createId, { action: "create", name: memberName, description: memberDescription, identityPrompt: memberIdentityPrompt })
             return
           }
           assert.equal(created.isError, false, JSON.stringify(created.content))
@@ -290,7 +290,7 @@ async function main() {
         const notifyId = "member-notify-" + latestUser.seq
         const published = results.find(({ toolCallId }) => toolCallId === notifyId)
         if (!published) {
-          yield* toolReply("issue_publish", notifyId, { type: "notification", title: "离线任务",
+          yield* toolReply("issue_create", notifyId, { type: "notification", title: "离线任务",
             content: assignment?.[2] ?? "离线成员任务", mentions: [assignment?.[1] ?? memberName] })
           return
         }

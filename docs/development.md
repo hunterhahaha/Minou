@@ -102,7 +102,7 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types t
 
 调度行为的判断应查看实际 start/end 和结果轨迹，而不是仅凭总耗时猜测是否并发。
 
-Team Issue 的定向测试沿用 Node 断言和临时数据库。`runtime/session/test/team-store.test.ts` 覆盖状态机、查询、历史与未读权限、独立 SQLite 连接竞态及回滚。`runtime/tools/test/team-tools.test.ts` 验证九个工具的角色、结构和文本预算。`runtime/agent/test/team-notification.test.ts` 覆盖每步限额、通知回滚、取消和真实用户发送的恢复入口。`test/main/team-scheduler.test.ts` 用可控定时器验证轮询、唤醒和恢复时限，`test/main/team-mode.test.ts` 通过离线模型运行主进程闭环，并强杀测试子进程验证启动结算。
+Team Issue 的定向测试沿用 Node 断言和临时数据库。`runtime/session/test/team-store.test.ts` 覆盖状态机、查询、历史与未读权限、独立 SQLite 连接竞态及回滚。`runtime/tools/test/team-tools.test.ts` 验证七个工具的角色、结构和文本预算。`runtime/agent/test/team-notification.test.ts` 覆盖每步限额、通知回滚、取消和真实用户发送的恢复入口。`test/main/team-scheduler.test.ts` 用可控定时器验证轮询、唤醒和恢复时限，`test/main/team-mode.test.ts` 通过离线模型运行主进程闭环，并强杀测试子进程验证启动结算。
 
 ## 真实 Electron 验证
 

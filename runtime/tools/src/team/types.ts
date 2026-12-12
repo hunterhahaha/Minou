@@ -40,22 +40,20 @@ export interface TeamIssueListFilter {
 export type TeamToolInput =
   | ({ tool: "issue_list" } & TeamIssueListFilter)
   | { tool: "issue_read"; ids: readonly number[] }
-  | ({ tool: "issue_publish" } & IssueText & (
+  | ({ tool: "issue_create" } & IssueText & (
       | { type: "task"; assignee: string | null; priority: TeamTaskPriority }
       | { type: "notification"; mentions: readonly string[] }
+      | { type: "submission"; taskId: number }
+      | { type: "rejection" | "acceptance"; taskId: number; submissionId: number }
     ))
   | { tool: "issue_update_task"; taskId: number; status: "todo" | "in_progress" }
-  | ({ tool: "issue_record"; taskId: number } & IssueText & (
-      | { type: "submission" }
-      | { type: "rejection" | "acceptance"; submissionId: number }
-    ))
   | ({ tool: "issue_manage_task"; taskId: number } & (
       | { action: "reassign"; assignee: string | null }
       | { action: "set_status"; status: "todo" | "closed" }
     ))
-  | { tool: "team_member_create"; name: string; description: string; identityPrompt: string }
+  | { tool: "team_member_manage"; action: "create"; name: string; description: string; identityPrompt: string }
   | { tool: "team_member_list" }
-  | { tool: "team_member_close"; name: string }
+  | { tool: "team_member_manage"; action: "close"; name: string }
 
 /** 工具注册及角色检查使用的模型工具名。 */
 export type TeamToolName = TeamToolInput["tool"]

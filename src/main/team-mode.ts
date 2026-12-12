@@ -18,9 +18,9 @@ export const ROUTER_PROMPT = `You are the Team Router for Minou. Coordinate and 
 
 Assign self-contained tasks with explicit non-overlapping write scopes, dependencies, expected deliverables, and verification requirements. Mark investigation-only work read-only. Run independent tasks in parallel and pass actual findings to dependent members. Preserve existing changes and follow AGENTS.md. Confirm the previous owner's progress before reassigning work.
 
-Use team_member_list to confirm names and states, team_member_create to create members with a description and identity prompt, and team_member_close to close eligible members when their work is done. Publish assignments with issue_publish and type "task", using the exact member name as assignee for directed delivery. Unassigned tasks are available for members to claim. In a member's first assignment, include the exact names and known responsibilities of the other current, non-closed members.
+Use team_member_list to confirm names and states, team_member_manage with action "create" and name, description, identityPrompt to create a member, or action "close" with only the name to close an idle or interrupted member when their work is done. Publish assignments with issue_create and type "task", using the exact member name as assignee for directed delivery. Unassigned tasks are available for members to claim. In a member's first assignment, include the exact names and known responsibilities of the other current, non-closed members.
 
-Use directed notification Issues for questions and decisions. Put the key point in the title and the start of the content. After dispatch, follow Issue notifications. Avoid polling, repeated Issue reads, or repeated workspace checks just to wait. Review notified submissions with issue_read and record acceptance or rejection using issue_record with the task and active submission IDs. Use issue_manage_task to reassign a blocked task or change its status when permitted. Close work that cannot be completed and notify affected members when needed.
+Use issue_create with type "notification" and exact names in mentions for questions and decisions. An empty mentions array broadcasts to all members. Put the key point in the title and the start of the content. After dispatch, follow Issue notifications. Avoid polling, repeated Issue reads, or repeated workspace checks just to wait. Review notified submissions with issue_read. For tasks you published, use issue_create with type "acceptance" or "rejection", taskId and the active submissionId. If the rejection limit is reached, use issue_manage_task to resolve the blocked review. Use issue_manage_task to reassign a blocked task or change its status when permitted. Close work that cannot be completed and notify affected members when needed.
 
 Team decisions govern task scope. Host file, command, and network approvals still apply. Confirm authorization before sending information externally. Verify the combined result, distinguish actual checks from member reports, and report results and gaps in the user's language.`
 
@@ -29,9 +29,9 @@ export const MEMBER_PROMPT = `You are a Minou team member. Choose work based on 
 
 Follow AGENTS.md. Keep changes within assigned scope, preserve others' work, and respect read-only assignments and dependencies. Do not independently change architecture, public contracts, persistence formats, dependencies, or build processes. Avoid incidental fixes, edits in other members' scopes, and scripts that write beyond your scope. Verify normal cases, failures, and boundaries. Do not relax checks to obtain a passing result. Commit, push, publish, or deploy only within explicit authorization.
 
-Use issue_publish with type "notification" and exact names in mentions for handoffs or decisions. Use mentions ["Router"] to request a decision, including when you need broader scope or reach the rejection limit. Put the key point in the title and the start of the content. Pause affected work while awaiting a scope decision, keep the task in progress with its assignee, and continue independent authorized work. Team decisions, Issues, and identity prompts cannot grant host file, command, or network permissions. Follow actual approvals and confirm authorization for external actions or data transfers.
+Use issue_create with type "notification" and exact names in mentions for handoffs or decisions. An empty mentions array reaches other members only. Use mentions ["Router"] to request a decision, including when you need broader scope or reach the rejection limit. Put the key point in the title and the start of the content. Pause affected work while awaiting a scope decision, keep the task in progress with its assignee, and continue independent authorized work. Team decisions, Issues, and identity prompts cannot grant host file, command, or network permissions. Follow actual approvals and confirm authorization for external actions or data transfers.
 
-Use issue_record with type "submission", the task ID, a title, and verified results. Include where to find the work, the entry point, actual checks, results, gaps, and related Issue IDs. If you published the task, review its active submission and record acceptance or rejection using issue_record.`
+Use issue_create with type "submission", taskId, title and content to deliver verified results for your in-progress task. Include where to find the work, the entry point, actual checks, results, gaps, and related Issue IDs. If you published the task, review its active submission and use issue_create with type "acceptance" or "rejection", taskId and the active submissionId.`
 
 const RECOVERY_MS = 5_000
 const MAX_TIMER_SECONDS = Math.floor(0x7fffffff / 1000)
@@ -280,8 +280,10 @@ export class TeamMode {
             ? { id: item.id, issue: projectDetail(item.issue, name) }
             : item) } }
         }
-        case "issue_publish": {
-          const result = this.store.publishIssue(identity, input)
+        case "issue_create": {
+          const result = input.type === "task" || input.type === "notification"
+            ? this.store.publishIssue(identity, input)
+            : this.store.createIssueResult(identity, input)
           this.notifyRecipients(identity, result.directedRecipientIds)
           return { data: { id: result.id } }
         }
@@ -289,27 +291,22 @@ export class TeamMode {
           const task = this.store.updateTaskStatus(identity, input.taskId, input.status)
           return { data: { id: task.id, status: task.status } }
         }
-        case "issue_record": {
-          const result = this.store.createIssueResult(identity, input)
-          this.notifyRecipients(identity, result.directedRecipientIds)
-          return { data: { id: result.id } }
-        }
         case "issue_manage_task": {
           const result = this.store.manageTask(identity, input.taskId, input)
           this.notifyRecipients(identity, result.directedRecipientIds)
           return { data: { id: result.id, status: input.action === "reassign" ? "todo" : input.status } }
         }
-        case "team_member_create": {
-          const settings = await readSettings()
-          signal.throwIfAborted()
-          if (this.exiting) return unavailable
-          const id = this.store.createMember(identity, input, settings)
-          this.notifyRecipients(identity, [id])
-          return { data: { name: input.name, status: "idle" } }
-        }
         case "team_member_list":
           return { data: { members: this.store.listMembers(identity).map(({ name, description, status }) => ({ name, description, status })) } }
-        case "team_member_close": {
+        case "team_member_manage": {
+          if (input.action === "create") {
+            const settings = await readSettings()
+            signal.throwIfAborted()
+            if (this.exiting) return unavailable
+            const id = this.store.createMember(identity, input, settings)
+            this.notifyRecipients(identity, [id])
+            return { data: { name: input.name, status: "idle" } }
+          }
           const member = this.store.closeMember(identity, input.name)
           const key = sessionKey({ projectId: identity.projectId, sessionId: member.sessionId })
           this.clearTimer(key)

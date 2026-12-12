@@ -33,6 +33,12 @@ const TASK_PUBLICATION = {
 const NOTIFICATION_PUBLICATION = { ...ISSUE_TEXT, type: { const: "notification" }, mentions: MENTIONS }
 const SUBMISSION = { ...ISSUE_TEXT, type: { const: "submission" }, taskId: ISSUE_ID }
 const REVIEW = { ...ISSUE_TEXT, type: { enum: REVIEW_TYPES }, taskId: ISSUE_ID, submissionId: ISSUE_ID }
+const MEMBER_CREATE = {
+  action: { const: "create" }, name: MEMBER_NAME,
+  description: { ...NONBLANK, maxLength: DESCRIPTION_CODE_POINTS },
+  identityPrompt: { type: "string", description: "追加到成员系统提示词，最多 " + IDENTITY_TOKENS + " token。" },
+}
+const MEMBER_CLOSE = { action: { const: "close" }, name: MEMBER_NAME }
 const REASSIGN = { action: { const: "reassign" }, taskId: ISSUE_ID, assignee: ASSIGNEE }
 const SET_STATUS = { action: { const: "set_status" }, taskId: ISSUE_ID, status: { enum: ROUTER_TARGETS } }
 
@@ -62,35 +68,28 @@ const TEAM_TOOLS = {
     }, ["ids"]),
     validate: validateRead,
   },
-  issue_publish: {
+  issue_create: {
     roles: ["router", "member"],
-    description: "发布任务或通知。任务负责人使用 member 名称或 null。通知 mentions 使用成员名称或 Router，空数组群发。",
+    description: "创建 Issue。task 可指定成员 assignee 或 null；notification 的 mentions 使用成员名或 Router，空数组群发给发布者以外的成员。仅处理中任务的负责人可用 taskId 提交 submission。仅任务发布者可用 taskId 和当前有效 submissionId 验收通过 acceptance 或打回 rejection。",
     inputSchema: {
-      ...objectSchema({ ...TASK_PUBLICATION, type: { enum: ISSUE_TYPES }, mentions: MENTIONS }, ["type", "title", "content"]),
+      ...objectSchema({
+        ...ISSUE_TEXT, type: { enum: [...ISSUE_TYPES, "submission", ...REVIEW_TYPES] },
+        assignee: ASSIGNEE, priority: TASK_PUBLICATION.priority, mentions: MENTIONS, taskId: ISSUE_ID, submissionId: ISSUE_ID,
+      }, ["type", "title", "content"]),
       oneOf: [
         objectSchema(TASK_PUBLICATION, ["type", "title", "content"]),
         objectSchema(NOTIFICATION_PUBLICATION, ["type", "title", "content", "mentions"]),
+        objectSchema(SUBMISSION, ["type", "taskId", "title", "content"]),
+        objectSchema(REVIEW, ["type", "taskId", "title", "content", "submissionId"]),
       ],
     },
-    validate: validatePublish,
+    validate: validateIssueCreate,
   },
   issue_update_task: {
     roles: ["member"],
     description: "开始或暂缓任务。开始无负责人的待办任务时尝试认领。只有操作成功才能开始处理。",
     inputSchema: objectSchema({ taskId: ISSUE_ID, status: { enum: MEMBER_TARGETS } }, ["taskId", "status"]),
     validate: validateUpdate,
-  },
-  issue_record: {
-    roles: ["router", "member"],
-    description: "提交交付，或验收当前提交。只有负责人可提交，只有任务发布者可验收。验收通过或打回时提供 submissionId。",
-    inputSchema: {
-      ...objectSchema({ ...REVIEW, type: { enum: ["submission", ...REVIEW_TYPES] } }, ["type", "taskId", "title", "content"]),
-      oneOf: [
-        objectSchema(SUBMISSION, ["type", "taskId", "title", "content"]),
-        objectSchema(REVIEW, ["type", "taskId", "title", "content", "submissionId"]),
-      ],
-    },
-    validate: validateRecord,
   },
   issue_manage_task: {
     roles: ["router"],
@@ -104,15 +103,17 @@ const TEAM_TOOLS = {
     },
     validate: validateManage,
   },
-  team_member_create: {
+  team_member_manage: {
     roles: ["router"],
-    description: "创建当前 Workspace 的成员并初始化未读。name 使用唯一成员名称。description 描述职责，identityPrompt 追加到成员系统提示词。",
-    inputSchema: objectSchema({
-      name: MEMBER_NAME,
-      description: { ...NONBLANK, maxLength: DESCRIPTION_CODE_POINTS },
-      identityPrompt: { type: "string", description: "最多 " + IDENTITY_TOKENS + " token。" },
-    }, ["name", "description", "identityPrompt"]),
-    validate: validateMemberCreate,
+    description: "create 按唯一名称创建成员并初始化未读，需职责 description 和身份提示词 identityPrompt。close 仅按名称关闭空闲或异常中断的成员。",
+    inputSchema: {
+      ...objectSchema({ ...MEMBER_CREATE, action: { enum: ["create", "close"] } }, ["action", "name"]),
+      oneOf: [
+        objectSchema(MEMBER_CREATE, ["action", "name", "description", "identityPrompt"]),
+        objectSchema(MEMBER_CLOSE, ["action", "name"]),
+      ],
+    },
+    validate: validateMemberManage,
   },
   team_member_list: {
     roles: ["router", "member"],
@@ -121,14 +122,6 @@ const TEAM_TOOLS = {
     validate: (input) => hasOnly(input, [])
       ? { success: true, data: { tool: "team_member_list" } }
       : invalid("team_member_list 不接受业务参数"),
-  },
-  team_member_close: {
-    roles: ["router"],
-    description: "按名称关闭当前 Workspace 中空闲或异常中断的成员。",
-    inputSchema: objectSchema({ name: MEMBER_NAME }, ["name"]),
-    validate: (input) => hasOnly(input, ["name"]) && memberName(input.name)
-      ? { success: true, data: { tool: "team_member_close", name: input.name.trim() } }
-      : invalid("team_member_close 需要有效的成员 name"),
   },
 } satisfies Record<TeamToolName, {
   roles: readonly TeamToolRole[]
@@ -218,29 +211,38 @@ function validateRead(input: unknown): ToolArgumentValidation<TeamToolInput> {
 }
 
 /**
- * 校验任务或通知各自的发布字段，规范负责人和通知名称。
+ * 按 Issue 类型校验互斥字段，规范负责人和通知名称。
  * @param input 模型提供的发布参数。
  * @returns 已检查的发布请求或参数错误。
  */
-function validatePublish(input: unknown): ToolArgumentValidation<TeamToolInput> {
+function validateIssueCreate(input: unknown): ToolArgumentValidation<TeamToolInput> {
   if (!isPlainRecord(input) || !nonblank(input.title) || !nonblank(input.content)) {
-    return invalid("issue_publish 需要非空白的 title 和 content")
+    return invalid("issue_create 需要非空白的 title 和 content")
   }
   const text = { title: input.title, content: input.content }
   if (input.type === "task" && hasOnly(input, Object.keys(TASK_PUBLICATION)) &&
       (input.assignee === undefined || input.assignee === null || memberName(input.assignee)) &&
       (input.priority === undefined || isChoice(input.priority, TASK_PRIORITIES))) {
     return { success: true, data: {
-      tool: "issue_publish", type: "task", ...text, assignee: input.assignee?.trim() ?? null, priority: input.priority ?? "normal",
+      tool: "issue_create", type: "task", ...text, assignee: input.assignee?.trim() ?? null, priority: input.priority ?? "normal",
     } }
   }
   if (input.type === "notification" && hasOnly(input, Object.keys(NOTIFICATION_PUBLICATION)) && Array.isArray(input.mentions)) {
     const mentions: unknown[] = Array.from(input.mentions)
     if (mentions.every(nonblank)) return { success: true, data: {
-      tool: "issue_publish", type: "notification", ...text, mentions: [...new Set(mentions.map((name) => name.trim()))],
+      tool: "issue_create", type: "notification", ...text, mentions: [...new Set(mentions.map((name) => name.trim()))],
     } }
   }
-  return invalid("issue_publish 需使用 task 的 assignee/priority 或 notification 的 mentions")
+  if (input.type === "submission" && hasOnly(input, Object.keys(SUBMISSION)) && safeId(input.taskId)) {
+    return { success: true, data: { tool: "issue_create", type: input.type, ...text, taskId: input.taskId } }
+  }
+  if (isChoice(input.type, REVIEW_TYPES) && hasOnly(input, Object.keys(REVIEW)) &&
+      safeId(input.taskId) && safeId(input.submissionId)) {
+    return { success: true, data: {
+      tool: "issue_create", type: input.type, ...text, taskId: input.taskId, submissionId: input.submissionId,
+    } }
+  }
+  return invalid("issue_create 参数与类型不匹配。task 可选 assignee/priority，notification 需 mentions，submission 需 taskId，rejection/acceptance 需 taskId 和 submissionId")
 }
 
 /**
@@ -253,25 +255,6 @@ function validateUpdate(input: unknown): ToolArgumentValidation<TeamToolInput> {
     return { success: true, data: { tool: "issue_update_task", taskId: input.taskId, status: input.status } }
   }
   return invalid("issue_update_task 需要有效的 taskId 和 todo 或 in_progress")
-}
-
-/**
- * 检查交付与验收各自的字段；验收必须指定关联的提交。
- * @param input 模型提供的交付或验收参数。
- * @returns 已检查的请求或参数错误。
- */
-function validateRecord(input: unknown): ToolArgumentValidation<TeamToolInput> {
-  if (!isPlainRecord(input) || !safeId(input.taskId) || !nonblank(input.title) || !nonblank(input.content)) {
-    return invalid("issue_record 需要有效的 taskId 和非空白的 title、content")
-  }
-  const record = { tool: "issue_record" as const, taskId: input.taskId, title: input.title, content: input.content }
-  if (input.type === "submission" && hasOnly(input, Object.keys(SUBMISSION))) {
-    return { success: true, data: { ...record, type: input.type } }
-  }
-  if (isChoice(input.type, REVIEW_TYPES) && hasOnly(input, Object.keys(REVIEW)) && safeId(input.submissionId)) {
-    return { success: true, data: { ...record, type: input.type, submissionId: input.submissionId } }
-  }
-  return invalid("issue_record 类型须为 submission、rejection 或 acceptance。仅验收需要 submissionId")
 }
 
 /**
@@ -297,20 +280,26 @@ function validateManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
 }
 
 /**
- * 检查成员名称、职责描述和身份提示词类型。
- * @param input 模型提供的成员信息。
- * @returns 已检查的创建请求或参数错误。
+ * 按操作检查成员字段，关闭只接受成员名。
+ * @param input 模型提供的成员管理参数。
+ * @returns 已检查的管理请求或参数错误。
  */
-function validateMemberCreate(input: unknown): ToolArgumentValidation<TeamToolInput> {
-  if (!hasOnly(input, ["name", "description", "identityPrompt"]) || !memberName(input.name) ||
+function validateMemberManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
+  if (!isPlainRecord(input) || !memberName(input.name)) {
+    return invalid("team_member_manage 需要有效的成员 name")
+  }
+  if (input.action === "close" && hasOnly(input, Object.keys(MEMBER_CLOSE))) {
+    return { success: true, data: { tool: "team_member_manage", action: "close", name: input.name.trim() } }
+  }
+  if (input.action !== "create" || !hasOnly(input, Object.keys(MEMBER_CREATE)) ||
       !nonblank(input.description) || typeof input.identityPrompt !== "string") {
-    return invalid("team_member_create 需要有效的成员 name、非空白 description 和字符串 identityPrompt")
+    return invalid("team_member_manage 的 close 仅接受 name，create 还需要非空白 description 和字符串 identityPrompt")
   }
   if (Array.from(input.description).length > DESCRIPTION_CODE_POINTS) {
     return invalid("description 不能超过 " + DESCRIPTION_CODE_POINTS + " 个 Unicode 码点")
   }
   return { success: true, data: {
-    tool: "team_member_create", name: input.name.trim(), description: input.description, identityPrompt: input.identityPrompt,
+    tool: "team_member_manage", action: "create", name: input.name.trim(), description: input.description, identityPrompt: input.identityPrompt,
   } }
 }
 
@@ -327,10 +316,12 @@ async function execute(input: TeamToolInput, context: ToolCallContext): Promise<
     return { source: "tool", code: "TEAM_TOOL_FORBIDDEN", message: "当前会话角色不能执行此 Team 操作" }
   }
   const budgets: [field: string, text: string, limit: number][] = []
-  if (input.tool === "issue_publish" || input.tool === "issue_record") {
+  if (input.tool === "issue_create") {
     budgets.push(["title", input.title, TITLE_TOKENS], ["content", input.content, CONTENT_TOKENS])
   }
-  if (input.tool === "team_member_create") budgets.push(["identityPrompt", input.identityPrompt, IDENTITY_TOKENS])
+  if (input.tool === "team_member_manage" && input.action === "create") {
+    budgets.push(["identityPrompt", input.identityPrompt, IDENTITY_TOKENS])
+  }
   for (const [field, text, limit] of budgets) {
     if (port.estimateTokens(text) > limit) return invalid(field + " 不能超过 " + limit + " token").error
   }

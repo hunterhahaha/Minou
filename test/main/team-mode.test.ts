@@ -192,10 +192,15 @@ async function main(): Promise<void> {
         if (results.length === 0) modelInputs.push(text)
         const names = request.tools.map(({ name }) => name)
         if (history.system.startsWith(ROUTER_PROMPT)) {
+          assert.ok(names.includes("issue_create") && names.includes("team_member_manage"))
+          assert.match(history.system, /team_member_manage with action "create"/)
+          assert.match(history.system, /issue_create with type "acceptance" or "rejection"/)
           assert.ok(names.includes("issue_manage_task") && names.includes("shell"))
           assert.ok(!names.some((name) => /^(communication|blackboard|issue_update_task|terminal_|mcp_|tool_search)/.test(name)))
         } else if (history.system.startsWith(MEMBER_PROMPT)) {
-          assert.ok(names.includes("issue_update_task") && !names.includes("team_member_create"))
+          assert.ok(names.includes("issue_create"))
+          assert.match(history.system, /issue_create with type "submission"/)
+          assert.ok(names.includes("issue_update_task") && !names.includes("team_member_manage"))
           if (text.includes("first assignment")) assert.ok(history.system.includes(IDENTITY))
         } else {
           assert.ok(history.system.startsWith(ORDINARY_PROMPT))
@@ -211,14 +216,14 @@ async function main(): Promise<void> {
           throw new Error("expected offline model failure")
         }
         let call: { name: string; arguments: object } | undefined
-        const create = { name: "team_member_create", arguments: { name: MEMBER_NAME, description: "审查提交", identityPrompt: IDENTITY } }
+        const create = { name: "team_member_manage", arguments: { action: "create", name: MEMBER_NAME, description: "审查提交", identityPrompt: IDENTITY } }
         if (text === "start a team") {
           if (results.length === 0) call = { name: create.name, arguments: {} }
           if (results.length === 1) { assert.ok(results[0].isError); call = create }
           if (results.length === 2) { assert.equal(results[1].isError, false); call = create }
           if (results.length === 3) {
             assert.ok(results[2].isError)
-            call = { name: "issue_publish", arguments: { type: "task", title: "审阅任务", content: "first assignment", assignee: MEMBER_NAME } }
+            call = { name: "issue_create", arguments: { type: "task", title: "审阅任务", content: "first assignment", assignee: MEMBER_NAME } }
           }
         } else if (text.includes("first assignment")) {
           if (results.length === 0) {
@@ -232,30 +237,40 @@ async function main(): Promise<void> {
             call = { name: "write", arguments: {} }
           } else if (results.length === 2) {
             assert.match(results[1].content[0].text, /denied/)
-            call = { name: "issue_publish", arguments: { type: "notification", title: "授权请求", content: "request decision", mentions: ["Router"] } }
+            call = { name: "issue_create", arguments: { type: "notification", title: "授权请求", content: "request decision", mentions: ["Router"] } }
           }
         } else if (text.includes("request decision") && results.length === 0) {
           await until("成员等待 Router 答复时已空闲", () => Boolean(memberId && store.status(store.identity("default", memberId)!) === "idle"))
-          call = { name: "issue_publish", arguments: { type: "notification", title: "授权答复", content: "decision granted", mentions: [MEMBER_NAME] } }
+          call = { name: "issue_create", arguments: { type: "notification", title: "授权答复", content: "decision granted", mentions: [MEMBER_NAME] } }
         } else if (text.includes("decision granted")) {
           if (results.length === 0) call = { name: "write", arguments: {} }
           if (results.length === 1) {
             assert.match(results[0].content[0].text, /approved/)
-            call = { name: "issue_record", arguments: { type: "submission", taskId: firstTaskId, title: "交付", content: "ready for review" } }
+            call = { name: "issue_create", arguments: { type: "submission", taskId: firstTaskId, title: "交付", content: "ready for review" } }
           }
-        } else if (text.includes("ready for review") && results.length === 0) {
+        } else if (text.includes("ready for review") && results.length < 2) {
           const submissionId = Number(/^#(\d+) \[(?:提交|交付)\]/m.exec(text)?.[1])
           assert.ok(Number.isSafeInteger(submissionId))
-          call = { name: "issue_record", arguments: { type: "acceptance", taskId: firstTaskId, submissionId, title: "验收", content: "accepted result" } }
+          if (results.length === 0) {
+            call = { name: "issue_create", arguments: {
+              type: "acceptance", taskId: firstTaskId, submissionId: firstTaskId, title: "无效验收", content: "wrong submission",
+            } }
+          } else {
+            assert.ok(results[0].isError)
+            assert.match(results[0].content[0].text, /指定提交已失效/)
+            call = { name: "issue_create", arguments: {
+              type: "acceptance", taskId: firstTaskId, submissionId, title: "验收", content: "accepted result",
+            } }
+          }
         } else if (text === "role boundary") {
           if (results.length === 0) call = { name: "issue_update_task", arguments: { taskId: firstTaskId, status: "in_progress" } }
           if (results.length === 1) { assert.ok(results[0].isError); call = { name: "shell", arguments: { command: "git status --short" } } }
           if (results.length === 2) assert.equal(results[1].isError, false)
         } else if (userCommand === "prepare issue-only router wake" && results.length === 0) {
-          call = { name: "issue_publish", arguments: { type: "notification", title: "调度验证", content: "notify router after idle", mentions: [MEMBER_NAME] } }
+          call = { name: "issue_create", arguments: { type: "notification", title: "调度验证", content: "notify router after idle", mentions: [MEMBER_NAME] } }
         } else if (text.includes("notify router after idle") && results.length === 0) {
           await until("Router 先完成真实发送", () => store.status(router!) === "idle")
-          call = { name: "issue_publish", arguments: { type: "notification", title: "唤醒验证", content: "issue-only router wake", mentions: ["Router"] } }
+          call = { name: "issue_create", arguments: { type: "notification", title: "唤醒验证", content: "issue-only router wake", mentions: ["Router"] } }
         } else if (text.includes("notice while interrupted")) {
           assert.ok(router)
           assert.ok(store.listMembers(router).some(({ name, status }) => name === "恢复失败成员" && status === "interrupted"))
