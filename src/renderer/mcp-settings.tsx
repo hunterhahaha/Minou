@@ -229,6 +229,7 @@ export function McpSettings({ onBusyChange }: McpSettingsProps) {
     {!loaded && <p className="mcp-message" role="status">{busy ? "正在加载 MCP…" : "列表未加载，可点击刷新重试。"}</p>}
     <div className="mcp-management">
       <aside className="mcp-sidebar" aria-label="MCP 列表">
+        <div className="provider-sidebar-heading"><h3>MCP 列表</h3></div>
         {!servers.length && loaded && <p className="settings-empty-note">暂无 MCP 服务器</p>}
         <ul className="provider-list">{servers.map((server) => <li key={server.config.name}>
           <button type="button" className={`provider-list-item${selected === server.config.name ? " provider-list-item-active" : ""}`} aria-current={selected === server.config.name ? "true" : undefined} disabled={busy} onClick={() => choose(server)}>
@@ -243,22 +244,24 @@ export function McpSettings({ onBusyChange }: McpSettingsProps) {
         </p>}
         <form onSubmit={(event) => { void save(event) }} noValidate>
           <fieldset className="mcp-form" disabled={busy || !loaded}>
-            <label className="settings-field"><span>名称</span><input aria-label="MCP 名称" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-            <label className="settings-field"><span>传输类型</span><select aria-label="MCP 传输类型" value={draft.transport} onChange={(event) => setDraft({ ...draft, transport: event.target.value as MCPConfig["transport"] })}><option value="stdio">本地进程（stdio）</option><option value="streamable-http">Streamable HTTP</option></select></label>
-            <label className="mcp-enabled"><input type="checkbox" aria-label="启用 MCP" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />启用此服务器</label>
-            {draft.transport === "stdio" ? <>
-              <label className="settings-field"><span>启动命令</span><input aria-label="MCP 启动命令" value={draft.command} placeholder="node / npx / 可执行文件路径" onChange={(event) => setDraft({ ...draft, command: event.target.value })} /></label>
-              <label className="settings-field"><span>工作目录（可选）</span><input aria-label="MCP 工作目录" value={draft.cwd} onChange={(event) => setDraft({ ...draft, cwd: event.target.value })} /></label>
-              <div className="mcp-rows"><div className="mcp-row-heading"><span>启动参数</span><button type="button" className="settings-secondary-button" onClick={() => setDraft({ ...draft, args: [...draft.args, valueRow()] })}>添加参数</button></div>
-                {draft.args.map((row, index) => <div className="mcp-value-row" key={row.id}><input aria-label={`启动参数 ${index + 1}`} value={row.value} onChange={(event) => setDraft({ ...draft, args: draft.args.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry) })} /><button type="button" className="settings-icon-button" aria-label={`删除参数 ${index + 1}`} onClick={() => setDraft({ ...draft, args: draft.args.filter((entry) => entry.id !== row.id) })}><IconX size={16} /></button></div>)}
-              </div>
-              <PairEditor label="环境变量" rows={draft.env} onChange={(env) => setDraft({ ...draft, env })} />
-            </> : <>
-              <label className="settings-field"><span>服务器 URL</span><input aria-label="MCP URL" value={draft.url} placeholder="https://example.com/mcp" onChange={(event) => setDraft({ ...draft, url: event.target.value })} /></label>
-              <label className="settings-field"><span>Bearer 环境变量名（可选）</span><input aria-label="MCP Bearer 环境变量名" value={draft.bearer} placeholder="保存 Token 的宿主环境变量名" onChange={(event) => setDraft({ ...draft, bearer: event.target.value })} /></label>
-              <PairEditor label="请求头" rows={draft.headers} onChange={(headers) => setDraft({ ...draft, headers })} />
-            </>}
-            <div className="mcp-timeouts">
+            <div className="settings-card">
+              <label className="settings-field"><span>名称</span><input aria-label="MCP 名称" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+              <label className="settings-field"><span>传输类型</span><select aria-label="MCP 传输类型" value={draft.transport} onChange={(event) => setDraft({ ...draft, transport: event.target.value as MCPConfig["transport"] })}><option value="stdio">本地进程（stdio）</option><option value="streamable-http">Streamable HTTP</option></select></label>
+              <label className="mcp-enabled"><input type="checkbox" aria-label="启用 MCP" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />启用此服务器</label>
+              {draft.transport === "stdio" ? <>
+                <label className="settings-field"><span>启动命令</span><input aria-label="MCP 启动命令" value={draft.command} placeholder="node / npx / 可执行文件路径" onChange={(event) => setDraft({ ...draft, command: event.target.value })} /></label>
+                <label className="settings-field"><span>工作目录（可选）</span><input aria-label="MCP 工作目录" value={draft.cwd} onChange={(event) => setDraft({ ...draft, cwd: event.target.value })} /></label>
+                <div className="mcp-rows"><div className="mcp-row-heading"><span>启动参数</span><button type="button" className="settings-secondary-button" onClick={() => setDraft({ ...draft, args: [...draft.args, valueRow()] })}>添加参数</button></div>
+                  {draft.args.map((row, index) => <div className="mcp-value-row" key={row.id}><input aria-label={`启动参数 ${index + 1}`} value={row.value} onChange={(event) => setDraft({ ...draft, args: draft.args.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry) })} /><button type="button" className="settings-icon-button" aria-label={`删除参数 ${index + 1}`} onClick={() => setDraft({ ...draft, args: draft.args.filter((entry) => entry.id !== row.id) })}><IconX size={16} /></button></div>)}
+                </div>
+                <PairEditor label="环境变量" rows={draft.env} onChange={(env) => setDraft({ ...draft, env })} />
+              </> : <>
+                <label className="settings-field"><span>服务器 URL</span><input aria-label="MCP URL" value={draft.url} placeholder="https://example.com/mcp" onChange={(event) => setDraft({ ...draft, url: event.target.value })} /></label>
+                <label className="settings-field"><span>Bearer 环境变量名（可选）</span><input aria-label="MCP Bearer 环境变量名" value={draft.bearer} placeholder="保存 Token 的宿主环境变量名" onChange={(event) => setDraft({ ...draft, bearer: event.target.value })} /></label>
+                <PairEditor label="请求头" rows={draft.headers} onChange={(headers) => setDraft({ ...draft, headers })} />
+              </>}
+            </div>
+            <div className="mcp-timeouts settings-card">
               <label className="settings-field"><span>启动超时（秒，可选）</span><input aria-label="MCP 启动超时" inputMode="decimal" placeholder="默认 10" value={draft.startup} onChange={(event) => setDraft({ ...draft, startup: event.target.value })} /></label>
               <label className="settings-field"><span>工具超时（秒，可选）</span><input aria-label="MCP 工具超时" inputMode="decimal" placeholder="默认 60" value={draft.timeout} onChange={(event) => setDraft({ ...draft, timeout: event.target.value })} /></label>
             </div>

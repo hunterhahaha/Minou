@@ -195,88 +195,90 @@ export function MxcSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =>
     </div>}
     {!config && !loadError && <p className="settings-state" role="status">正在读取 MXC 沙箱设置…</p>}
     {config && <form className="desktop-settings-form" onSubmit={(event) => void save(event)} noValidate>
-      <label className="settings-field">
-        <span>环境变量模式</span>
-        <select
-          name="mxcEnvironmentMode"
-          aria-label="环境变量模式"
-          value={mode}
-          disabled={saving}
-          aria-describedby={modeHintId}
-          onChange={(event) => {
-            if (isMxcEnvironmentMode(event.currentTarget.value)) setMode(event.currentTarget.value)
-            setSaveStatus(undefined)
-          }}
-        >
-          <option value="sdk-default">使用 MXC 默认环境</option>
-          <option value="inherit-filtered">继承宿主环境并过滤</option>
-        </select>
-        <span id={modeHintId} className="settings-field-hint">
-          {mode === "sdk-default"
-            ? "不向 MXC 传入宿主环境变量，Windows 下使用系统生成的默认用户环境块。仅影响新启动的 MXC 进程。"
-            : "向新启动的 MXC 进程传入完整宿主环境，并按内置敏感名单与下方自定义名单过滤。"}
-        </span>
-      </label>
-
-      <div className="settings-field">
-        <label htmlFor={inputId} className="mxc-field-label">自定义排除变量名</label>
-        <div className="mxc-variable-add-row">
-          <input
-            ref={variableInputRef}
-            id={inputId}
-            name="excludedVariableInput"
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="例如：OPENAI_API_KEY"
-            aria-label="新增排除变量名"
-            aria-describedby={inlineVariableError !== null ? `${listHintId} ${variableErrorId}` : listHintId}
-            aria-invalid={inlineVariableError !== null || undefined}
-            value={variableInput}
+      <div className="settings-card">
+        <label className="settings-field settings-row settings-row-inline">
+          <span className="settings-row-copy">环境变量模式</span>
+          <select className="settings-row-control"
+            name="mxcEnvironmentMode"
+            aria-label="环境变量模式"
+            value={mode}
             disabled={saving}
+            aria-describedby={modeHintId}
             onChange={(event) => {
-              setVariableInput(event.currentTarget.value)
-              setVariableError(null)
+              if (isMxcEnvironmentMode(event.currentTarget.value)) setMode(event.currentTarget.value)
+              setSaveStatus(undefined)
             }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                addVariable()
-              }
-            }}
-          />
-          <button
-            className="settings-secondary-button mxc-variable-add-button"
-            type="button"
-            disabled={saving}
-            onClick={addVariable}
           >
-            <IconPlus size={16} stroke={1.7} aria-hidden="true" />
-            添加
-          </button>
+            <option value="sdk-default">使用 MXC 默认环境</option>
+            <option value="inherit-filtered">继承宿主环境并过滤</option>
+          </select>
+          <span id={modeHintId} className="settings-field-hint">
+            {mode === "sdk-default"
+              ? "不向 MXC 传入宿主环境变量，Windows 下使用系统生成的默认用户环境块。仅影响新启动的 MXC 进程。"
+              : "向新启动的 MXC 进程传入完整宿主环境，并按内置敏感名单与下方自定义名单过滤。"}
+          </span>
+        </label>
+
+        <div className="settings-field settings-row settings-row-stack">
+          <label htmlFor={inputId} className="mxc-field-label">自定义排除变量名</label>
+          <div className="mxc-variable-add-row">
+            <input
+              ref={variableInputRef}
+              id={inputId}
+              name="excludedVariableInput"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="例如：OPENAI_API_KEY"
+              aria-label="新增排除变量名"
+              aria-describedby={inlineVariableError !== null ? `${listHintId} ${variableErrorId}` : listHintId}
+              aria-invalid={inlineVariableError !== null || undefined}
+              value={variableInput}
+              disabled={saving}
+              onChange={(event) => {
+                setVariableInput(event.currentTarget.value)
+                setVariableError(null)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  addVariable()
+                }
+              }}
+            />
+            <button
+              className="settings-secondary-button mxc-variable-add-button"
+              type="button"
+              disabled={saving}
+              onClick={addVariable}
+            >
+              <IconPlus size={16} stroke={1.7} aria-hidden="true" />
+              添加
+            </button>
+          </div>
+          <span id={listHintId} className="settings-field-hint">
+            {mode === "inherit-filtered"
+              ? "按完整大写变量名精确匹配过滤，仅保存变量名，不读取或展示变量值。"
+              : "按完整大写变量名精确匹配过滤，仅在「继承宿主环境并过滤」模式下生效；切换模式会保留当前名单。"}
+          </span>
+          {inlineVariableError !== null && <p id={variableErrorId} className="settings-inline-error" role="alert">{inlineVariableError}</p>}
+          {excludedVariables.length === 0
+            ? <p className="settings-empty-note">暂未添加自定义排除变量。</p>
+            : <ul ref={listRef} className="mxc-variable-list" aria-label="自定义排除变量名单">
+                {excludedVariables.map((name, index) => <li className="mxc-variable-item" key={name}>
+                  <code className="mxc-variable-name">{name}</code>
+                  <button
+                    type="button"
+                    className="mxc-variable-remove"
+                    aria-label={`移除环境变量 ${name}`}
+                    disabled={saving}
+                    onClick={() => removeVariable(name, index)}
+                  >
+                    <IconX size={14} aria-hidden="true" />
+                  </button>
+                </li>)}
+              </ul>}
         </div>
-        <span id={listHintId} className="settings-field-hint">
-          {mode === "inherit-filtered"
-            ? "按完整大写变量名精确匹配过滤，仅保存变量名，不读取或展示变量值。"
-            : "按完整大写变量名精确匹配过滤，仅在「继承宿主环境并过滤」模式下生效；切换模式会保留当前名单。"}
-        </span>
-        {inlineVariableError !== null && <p id={variableErrorId} className="settings-inline-error" role="alert">{inlineVariableError}</p>}
-        {excludedVariables.length === 0
-          ? <p className="settings-empty-note">暂未添加自定义排除变量。</p>
-          : <ul ref={listRef} className="mxc-variable-list" aria-label="自定义排除变量名单">
-              {excludedVariables.map((name, index) => <li className="mxc-variable-item" key={name}>
-                <code className="mxc-variable-name">{name}</code>
-                <button
-                  type="button"
-                  className="mxc-variable-remove"
-                  aria-label={`移除环境变量 ${name}`}
-                  disabled={saving}
-                  onClick={() => removeVariable(name, index)}
-                >
-                  <IconX size={14} aria-hidden="true" />
-                </button>
-              </li>)}
-            </ul>}
       </div>
 
       {!valid && <p className="project-dialog-error" role="alert">当前 MXC 沙箱配置无效，请检查模式和排除名单。</p>}

@@ -1018,11 +1018,11 @@ async function main() {
   await until(() => evaluate("Boolean(document.querySelector('.provider-detail'))"))
   await screenshot("workspace-models")
   await assertPaletteContrast("settings")
-  assert.equal(await evaluate(`['.settings-dialog', '.settings-dialog-nav', '.provider-sidebar', '.settings-field input'].every(selector => {
+  assert.equal(await evaluate(`['.settings-dialog', '.settings-dialog-nav', '.provider-sidebar', '.provider-detail-form.settings-card', '.provider-models-section.settings-card', '.settings-field input'].every(selector => {
     const style = getComputedStyle(document.querySelector(selector))
-    return ['Top', 'Right', 'Bottom', 'Left'].every(side => style['border' + side + 'Width'] === '0px')
-  })`), true, "设置弹窗、分区与字段移除描边")
-  assert.equal(await evaluate("[...document.querySelectorAll('.provider-model-editor')].every(node => { const style = getComputedStyle(node); return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' && style.borderTopWidth === '0px' })"), true, "模型编辑区不再用卡片包字段")
+    return (selector.endsWith('-nav') || selector.endsWith('-sidebar') ? ['Right'] : ['Top', 'Right', 'Bottom', 'Left']).every(side => style['border' + side + 'Width'] === '1px')
+  })`), true, "设置弹窗、分栏、分组与字段使用 1px 边界")
+  assert.equal(await evaluate("[...document.querySelectorAll('.provider-model-editor')].every(node => { const style = getComputedStyle(node); return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' && style.borderTopWidth === '1px' && Boolean(node.closest('.provider-models-section.settings-card')) })"), true, "模型编辑区在同一卡片内用细线分隔")
   window.webContents.focus()
   await evaluate("document.querySelector('.settings-field input').focus()")
   await screenshot("workspace-field-focus")

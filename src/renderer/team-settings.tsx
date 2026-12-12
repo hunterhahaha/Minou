@@ -64,16 +64,18 @@ export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =
     </div>}
     {!config && !loadError && <p className="settings-state" role="status">正在读取团队唤醒设置…</p>}
     {config && <form className="desktop-settings-form" onSubmit={(event) => void save(event)}>
-      <label className="settings-field">
-        <span>轮询间隔（秒）</span>
-        <input name="pollingInterval" type="number" min={MIN_TEAM_POLLING_INTERVAL} max={Number.MAX_SAFE_INTEGER} step={1} required disabled={saving}
-          aria-describedby="team-wakeup-pollingInterval" value={draft ?? String(config.pollingInterval)}
-          onChange={(event) => {
-            setDraft(event.currentTarget.value)
-            setSaveStatus(undefined)
-          }} />
-        <span id="team-wakeup-pollingInterval" className="settings-field-hint">空闲的 Router 和成员按此间隔检查未读 Issue，至少 {MIN_TEAM_POLLING_INTERVAL} 秒。</span>
-      </label>
+      <div className="settings-card">
+        <label className="settings-field settings-row settings-row-inline">
+          <span className="settings-row-copy">轮询间隔（秒）</span>
+          <input className="settings-row-control" name="pollingInterval" type="number" min={MIN_TEAM_POLLING_INTERVAL} max={Number.MAX_SAFE_INTEGER} step={1} required disabled={saving}
+            aria-describedby="team-wakeup-pollingInterval" value={draft ?? String(config.pollingInterval)}
+            onChange={(event) => {
+              setDraft(event.currentTarget.value)
+              setSaveStatus(undefined)
+            }} />
+          <span id="team-wakeup-pollingInterval" className="settings-field-hint">空闲的 Router 和成员按此间隔检查未读 Issue，至少 {MIN_TEAM_POLLING_INTERVAL} 秒。</span>
+        </label>
+      </div>
       {!valid && <p className="project-dialog-error" role="alert">请输入不少于 {MIN_TEAM_POLLING_INTERVAL} 秒的安全整数。</p>}
       {saveStatus === "error" && <p className="project-dialog-error" role="alert">无法保存团队唤醒设置，请重试。</p>}
       {saveStatus === "saved" && <p className="settings-field-hint" role="status">已保存并应用。</p>}

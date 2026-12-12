@@ -157,28 +157,30 @@ export function WebSearchSettings({ onBusyChange }: WebSearchSettingsProps) {
         <section className="provider-detail-panel" aria-label="搜索服务商详情">
           {!detailReady ? <p className="settings-state">{busy ? "正在加载详情…" : "请刷新后继续编辑。"}</p> : <>
             <h3>{selectedId ? "编辑搜索服务商" : "新增搜索服务商"}</h3>
-            {selected && <div className="web-search-status"><span>{selected.enabled ? "当前已启用" : "当前未启用"}</span>
-              <button type="button" className="settings-secondary-button" disabled={disabled} onClick={() => {
-                void mutate(async () => { await window.minou.setActiveWebSearchProvider(selected.enabled ? null : selected.id); return selected.id })
-              }}>{selected.enabled ? "停用" : "启用"}</button></div>}
-            <form onSubmit={submit} className="web-search-form">
-              <label className="settings-field"><span>服务商</span>
-                <select aria-label="搜索服务商" value={name} disabled={disabled || selectedId !== null} onChange={(event) => { setName(event.target.value); setValues({}); setError(null) }}>
-                  {definitions.map((entry) => <option value={entry.name} key={entry.name}>{entry.name}</option>)}
-                </select></label>
-              {definition?.parameters.map((field) => <label className="settings-field" key={field.key}>
-                <span>{field.label}{!field.required && "（可选）"}</span>
-                <input aria-label={field.key} type={field.secret ? "password" : field.type === "positiveInteger" ? "number" : "text"}
-                  required={field.required} min={field.type === "positiveInteger" ? 1 : undefined} max={field.max} step={field.type === "positiveInteger" ? 1 : undefined}
-                  autoComplete={field.secret ? "new-password" : "off"} disabled={disabled} value={values[field.key] ?? ""}
-                  placeholder={field.defaultValue === undefined ? undefined : String(field.defaultValue)}
-                  onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} />
-                {field.defaultValue !== undefined && <span className="settings-empty-note">留空使用 {field.defaultValue}{field.max === undefined ? "" : `，最多 ${field.max}`}。</span>}
-              </label>)}
-              {!definition && <p className="settings-empty-note">暂无可用的预置搜索服务商。</p>}
-              <div className="settings-form-footer"><button type="submit" className="settings-primary-button" disabled={disabled || !definition}>{selectedId ? "保存配置" : "创建配置"}</button></div>
-              {!selectedId && <p className="settings-empty-note">新建配置默认停用，创建后可手动启用。最多启用一个服务商。</p>}
-            </form>
+            <div className="settings-card">
+              {selected && <div className="web-search-status"><span>{selected.enabled ? "当前已启用" : "当前未启用"}</span>
+                <button type="button" className="settings-secondary-button" disabled={disabled} onClick={() => {
+                  void mutate(async () => { await window.minou.setActiveWebSearchProvider(selected.enabled ? null : selected.id); return selected.id })
+                }}>{selected.enabled ? "停用" : "启用"}</button></div>}
+              <form onSubmit={submit} className="web-search-form">
+                <label className="settings-field"><span>服务商</span>
+                  <select aria-label="搜索服务商" value={name} disabled={disabled || selectedId !== null} onChange={(event) => { setName(event.target.value); setValues({}); setError(null) }}>
+                    {definitions.map((entry) => <option value={entry.name} key={entry.name}>{entry.name}</option>)}
+                  </select></label>
+                {definition?.parameters.map((field) => <label className="settings-field" key={field.key}>
+                  <span>{field.label}{!field.required && "（可选）"}</span>
+                  <input aria-label={field.key} type={field.secret ? "password" : field.type === "positiveInteger" ? "number" : "text"}
+                    required={field.required} min={field.type === "positiveInteger" ? 1 : undefined} max={field.max} step={field.type === "positiveInteger" ? 1 : undefined}
+                    autoComplete={field.secret ? "new-password" : "off"} disabled={disabled} value={values[field.key] ?? ""}
+                    placeholder={field.defaultValue === undefined ? undefined : String(field.defaultValue)}
+                    onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} />
+                  {field.defaultValue !== undefined && <span className="settings-empty-note">留空使用 {field.defaultValue}{field.max === undefined ? "" : `，最多 ${field.max}`}。</span>}
+                </label>)}
+                {!definition && <p className="settings-empty-note">暂无可用的预置搜索服务商。</p>}
+                <div className="settings-form-footer"><button type="submit" className="settings-primary-button" disabled={disabled || !definition}>{selectedId ? "保存配置" : "创建配置"}</button></div>
+                {!selectedId && <p className="settings-empty-note">新建配置默认停用，创建后可手动启用。最多启用一个服务商。</p>}
+              </form>
+            </div>
             {selected && <div className="web-search-delete">
               {!confirmDelete ? <button type="button" className="settings-text-button settings-danger-button" disabled={disabled} onClick={() => setConfirmDelete(true)}>删除配置</button> : <>
                 <p>确认删除这条 {selected.name} 配置？{selected.enabled && "删除后将没有启用的服务商。"}</p>

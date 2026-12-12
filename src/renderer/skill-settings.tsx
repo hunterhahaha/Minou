@@ -112,7 +112,7 @@ export function SkillSettings({ projects, onReloadProjects, skillsByScope, onSki
         <IconRefresh size={15} aria-hidden="true" />刷新
       </button>
     </div>
-    <label className="settings-field skill-scope"><span>作用域</span>
+    <label className="settings-field skill-scope settings-card settings-row"><span>作用域</span>
       <select aria-label="技能作用域" value={scopeKey} disabled={busy} onChange={(event) => { if (!pending.current) { setOperationError(null); setScopeKey(event.target.value) } }}>
         <option value="global">全局</option>
         {projects.status === "ready" && projects.value.map((project) => <option key={project.projectId} value={`project:${project.projectId}`}>{project.name}</option>)}
@@ -123,8 +123,8 @@ export function SkillSettings({ projects, onReloadProjects, skillsByScope, onSki
     {operationError && <p className="settings-inline-error" role="alert">{operationError}</p>}
     {cache?.error && <div className="skill-message settings-inline-error" role="alert"><span>{cache.error}</span><button type="button" className="settings-secondary-button" aria-label="重试加载技能" disabled={busy} onClick={() => { void load(true) }}>重试</button></div>}
     {(!cache || cache.status === "loading") && <p className="settings-field-hint" role="status">正在加载技能…</p>}
-    {cache?.skills?.length === 0 && <div className="settings-illustrated-empty"><IconSparkles size={30} stroke={1.3} aria-hidden="true" /><strong>此作用域暂无技能。</strong></div>}
-    <ul className="skill-list" aria-label="技能列表">{cache?.skills?.map((entry) => <li className="skill-entry" key={entry.name}>
+    {cache?.skills?.length === 0 && <div className="settings-illustrated-empty settings-card"><IconSparkles size={30} stroke={1.3} aria-hidden="true" /><strong>此作用域暂无技能。</strong></div>}
+    <ul className="skill-list settings-card" aria-label="技能列表">{cache?.skills?.map((entry) => <li className="skill-entry" key={entry.name}>
       <span className="skill-entry-icon" aria-hidden="true"><IconSparkles size={19} stroke={1.5} /></span><div className="skill-entry-content">
         <h4>{entry.name}</h4>
         {entry.description !== undefined && <p className="skill-description">{entry.description}</p>}

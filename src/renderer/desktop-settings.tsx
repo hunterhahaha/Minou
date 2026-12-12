@@ -61,21 +61,23 @@ export function DesktopSettings({ onBusyChange }: { onBusyChange: (busy: boolean
     </div>}
     {!settings && !loadError && <p className="settings-state" role="status">正在读取窗口关闭设置…</p>}
     {settings && <form className="desktop-settings-form" onSubmit={(event) => void save(event)}>
-      <label className="settings-field">
-        <span>关闭窗口时</span>
-        <select value={behavior} disabled={saving} aria-describedby="desktop-close-hint" onChange={(event) => {
-          if (isCloseBehavior(event.currentTarget.value)) setBehavior(event.currentTarget.value)
-          setSaveError(false)
-        }}>
-          <option value="tray">关闭到托盘</option>
-          <option value="quit">退出 Minou</option>
-        </select>
-        <span id="desktop-close-hint" className="settings-field-hint">
-          {behavior === "quit" ? "关闭窗口时结束 Minou 及后台任务。"
-            : settings.backgroundAction === "hide" ? "关闭窗口后仍在后台运行，可从系统托盘恢复。"
-              : "当前环境会最小化窗口，保留任务栏入口。"}
-        </span>
-      </label>
+      <div className="settings-card">
+        <label className="settings-field settings-row settings-row-inline">
+          <span className="settings-row-copy">关闭窗口时</span>
+          <select className="settings-row-control" value={behavior} disabled={saving} aria-describedby="desktop-close-hint" onChange={(event) => {
+            if (isCloseBehavior(event.currentTarget.value)) setBehavior(event.currentTarget.value)
+            setSaveError(false)
+          }}>
+            <option value="tray">关闭到托盘</option>
+            <option value="quit">退出 Minou</option>
+          </select>
+          <span id="desktop-close-hint" className="settings-field-hint">
+            {behavior === "quit" ? "关闭窗口时结束 Minou 及后台任务。"
+              : settings.backgroundAction === "hide" ? "关闭窗口后仍在后台运行，可从系统托盘恢复。"
+                : "当前环境会最小化窗口，保留任务栏入口。"}
+          </span>
+        </label>
+      </div>
       {saveError && <p className="project-dialog-error" role="alert">无法保存窗口关闭设置，请重试。</p>}
       <div className="settings-form-footer">
         <button className="settings-primary-button" type="submit" disabled={saving || behavior === settings.behavior}>{saving ? "保存中…" : "保存"}</button>

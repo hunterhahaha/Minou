@@ -68,23 +68,25 @@ export function ShellSettings({ onBusyChange }: { onBusyChange: (busy: boolean) 
     </div>}
     {!config && !loadError && <p className="settings-state" role="status">正在读取 Shell 设置…</p>}
     {config && <form className="desktop-settings-form" onSubmit={save} noValidate>
-      <label className="settings-field">
-        <span>Shell 可执行文件</span>
-        <input name="shellPath" value={path} disabled={saving} autoComplete="off" spellCheck={false}
-          placeholder="自动选择" aria-invalid={!!pathError} aria-describedby={pathError ? "shell-hint shell-error" : "shell-hint"}
-          onChange={(event) => { setPath(event.currentTarget.value); setPathError(undefined); setStatus(undefined) }} />
-        <span className="settings-field-hint" id="shell-hint">输入绝对路径，不含命令行参数。清空并保存可恢复自动选择。</span>
-        {pathError && <span className="settings-inline-error" role="alert" id="shell-error">{pathError}</span>}
-      </label>
-      <label className="settings-field">
-        <span>普通命令超时（毫秒）</span>
-        <input name="shellTimeoutMs" type="number" min="1" max="600000" step="1" disabled={saving}
-          value={timeout} aria-invalid={!valid} aria-describedby="shell-timeout-hint"
-          onChange={(event) => { setTimeoutText(event.currentTarget.value); setStatus(undefined) }} />
-        <span id="shell-timeout-hint" className={valid ? "settings-field-hint" : "settings-inline-error"}>
-          {valid ? "默认 120000 毫秒，交互式终端不受此限制。" : "请输入 1 到 600000 之间的整数。"}
-        </span>
-      </label>
+      <div className="settings-card">
+        <label className="settings-field settings-row settings-row-stack">
+          <span>Shell 可执行文件</span>
+          <input name="shellPath" value={path} disabled={saving} autoComplete="off" spellCheck={false}
+            placeholder="自动选择" aria-invalid={!!pathError} aria-describedby={pathError ? "shell-hint shell-error" : "shell-hint"}
+            onChange={(event) => { setPath(event.currentTarget.value); setPathError(undefined); setStatus(undefined) }} />
+          <span className="settings-field-hint" id="shell-hint">输入绝对路径，不含命令行参数。清空并保存可恢复自动选择。</span>
+          {pathError && <span className="settings-inline-error" role="alert" id="shell-error">{pathError}</span>}
+        </label>
+        <label className="settings-field settings-row settings-row-inline">
+          <span className="settings-row-copy">普通命令超时（毫秒）</span>
+          <input className="settings-row-control" name="shellTimeoutMs" type="number" min="1" max="600000" step="1" disabled={saving}
+            value={timeout} aria-invalid={!valid} aria-describedby="shell-timeout-hint"
+            onChange={(event) => { setTimeoutText(event.currentTarget.value); setStatus(undefined) }} />
+          <span id="shell-timeout-hint" className={valid ? "settings-field-hint" : "settings-inline-error"}>
+            {valid ? "默认 120000 毫秒，交互式终端不受此限制。" : "请输入 1 到 600000 之间的整数。"}
+          </span>
+        </label>
+      </div>
       {status === "error" && <p className="project-dialog-error" role="alert">无法保存 Shell 设置，请重试。</p>}
       {status === "saved" && <p className="settings-field-hint" role="status">已保存。</p>}
       <div className="settings-form-footer">

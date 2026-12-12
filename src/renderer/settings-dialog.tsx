@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSettings, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
+import { IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSearch, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
 import { useDialogFocus } from "./dialog-focus.tsx"
 
 import type {
@@ -34,7 +34,7 @@ const settingsSections = [
   { id: "models", label: "模型", Icon: IconCpu },
   { id: "mcp", label: "MCP", Icon: IconPlugConnected },
   { id: "skills", label: "技能", Icon: IconSparkles },
-  { id: "search", label: "搜索服务", Icon: IconSettings },
+  { id: "search", label: "搜索服务", Icon: IconSearch },
 ] as const
 
 /** 设置弹窗的关闭出口与工作区 Provider 列表同步出口。 */
@@ -455,7 +455,7 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
       if (creatingRef.current) return
       setSection(id)
       setNavigationOpen(false)
-    }}><Icon size={18} stroke={1.6} aria-hidden="true" /><span>{label}</span></button>
+    }}><span className="settings-nav-icon"><Icon size={14} stroke={1.6} aria-hidden="true" /></span><span>{label}</span></button>
   ))
 
   return <div
@@ -662,7 +662,7 @@ function CreateProviderForm({
         onClick={() => { if (!creatingRef.current) onCancel() }}>返回供应商列表</button>}
     </div>
     <form className="provider-create-form" onSubmit={(event) => { void submit(event) }}>
-      <div className="provider-form-grid">
+      <div className="provider-form-grid settings-card">
         <label className="settings-field settings-field-wide">
           <span>供应商</span>
           <select aria-label="供应商" value={providerType === "custom" ? "custom" : "compatible:" + compatibleName} disabled={creating}
@@ -723,7 +723,7 @@ function CreateProviderForm({
         </label>
       </div>
 
-      {providerType === "custom" && <section className="create-models-section" aria-labelledby="create-models-title">
+      {providerType === "custom" && <section className="create-models-section settings-card" aria-labelledby="create-models-title">
         <div className="settings-section-heading">
           <div>
             <h4 id="create-models-title">模型</h4>
@@ -885,7 +885,7 @@ function ProviderDetail({
       <span className="provider-protocol-badge">{protocolLabels[provider.protocol]}</span>
     </div>
 
-    <div className="provider-detail-form" inert={newModelDialogOpen}>
+    <div className="provider-detail-form settings-card" inert={newModelDialogOpen}>
       <label className="settings-field">
         <span>供应商名称</span>
         <input
@@ -971,7 +971,7 @@ function ProviderDetail({
       </div>}
     </div>
 
-    <section className="provider-models-section" aria-labelledby="provider-models-title" inert={newModelDialogOpen}>
+    <section className="provider-models-section settings-card" aria-labelledby="provider-models-title" inert={newModelDialogOpen}>
       <div className="settings-section-heading">
         <div>
           <h4 id="provider-models-title">关联模型</h4>
