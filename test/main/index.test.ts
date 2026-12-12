@@ -30,6 +30,7 @@ import type { SessionData, SessionUpdate } from "../../src/preload/session-api.t
 import {
   SESSION_IPC_CHANNELS,
   START_TEAM_SESSION_CHANNEL,
+  TEAM_SESSION_CHANNELS,
   TEAM_WAKEUP_CHANNELS,
   STARTUP_DATA_IPC_CHANNELS,
   PROJECT_IPC_CHANNELS,
@@ -264,6 +265,10 @@ async function testRegistersIpcAndWindowLifecycle(): Promise<void> {
     assert.deepEqual([...fixture.ipcMain.handlers.keys()], [
       SESSION_IPC_CHANNELS.startNewSession,
       START_TEAM_SESSION_CHANNEL,
+      TEAM_SESSION_CHANNELS.list,
+      TEAM_SESSION_CHANNELS.recover,
+      TEAM_SESSION_CHANNELS.subscribe,
+      TEAM_SESSION_CHANNELS.unsubscribe,
       ...Object.values(TEAM_WAKEUP_CHANNELS),
       SESSION_IPC_CHANNELS.continueSession,
       SESSION_IPC_CHANNELS.enqueueSessionMessage,

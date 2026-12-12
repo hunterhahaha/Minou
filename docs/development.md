@@ -102,6 +102,8 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types t
 
 调度行为的判断应查看实际 start/end 和结果轨迹，而不是仅凭总耗时猜测是否并发。
 
+Team Issue 的定向测试沿用 Node 断言和临时数据库。`runtime/session/test/team-store.test.ts` 覆盖状态机、查询、历史与未读权限、独立 SQLite 连接竞态及回滚。`runtime/tools/test/team-tools.test.ts` 验证九个工具的角色、结构和文本预算。`runtime/agent/test/team-notification.test.ts` 覆盖每步限额、通知回滚、取消和真实用户发送的恢复入口。`test/main/team-scheduler.test.ts` 用可控定时器验证轮询、唤醒和恢复时限，`test/main/team-mode.test.ts` 通过离线模型运行主进程闭环，并强杀测试子进程验证启动结算。
+
 ## 真实 Electron 验证
 
 已有 `.cjs` 测试覆盖真实 Electron、preload、IPC 与页面；需先具备构建产物。以下示例仅在相关代码任务需要验证时运行：
@@ -117,7 +119,7 @@ $testProcess.ExitCode
 根据改动选择入口，使用同一启动方式替换测试文件：
 
 - `test/renderer/electron-session.test.cjs`：真实对话页面与流式内容。
-- `test/renderer/electron-team-mode.test.cjs`：顶部切换、普通与 Router 首发、混合历史、成员摘要排除、草稿恢复及 Team 设置，使用临时配置和离线模型。
+- `test/renderer/electron-team-mode.test.cjs`：普通与 Router 首发、成员流式历史与索引隔离、草稿、轮询设置、恢复按钮及失败反馈，使用临时配置和离线模型。
 - `test/renderer/electron-approval.test.cjs`：人工审批交互、两个桌面权限入口和自动审核结果。离线审核校验与请求边界见 `runtime/agent/test/tool-approval.test.ts`，真实 Session 与文件和进程权限见 `runtime/agent/test/auto-approval-turn.test.ts`，动态 MCP 的审核见 `runtime/agent/test/mcp-turn.test.ts`。
 - `test/renderer/electron-default-model.test.cjs`：默认模型保存与发送边界。
 - `test/renderer/electron-mcp-settings.test.cjs`：MCP 配置与页面。

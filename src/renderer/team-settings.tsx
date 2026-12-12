@@ -1,23 +1,15 @@
-/** 设置弹窗内的 Team 唤醒配置。 */
+/** 设置弹窗内的 Team 轮询配置。 */
 import { type FormEvent, useEffect, useRef, useState } from "react"
-import { isTeamWakeupConfig, TEAM_WAKEUP_MINIMUMS, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
-
-/** 表单字段按唤醒判断、轮询、冷却和提醒的顺序呈现。 */
-const fields = [
-  { key: "unreadThreshold", label: "未读帖子阈值", hint: "未读数超过此值时，检查是否唤醒空闲成员。" },
-  { key: "pollingInterval", label: "轮询间隔（秒）", hint: "空闲成员定期检查未读帖子的间隔，至少 30 秒。" },
-  { key: "wakeupCooldown", label: "唤醒冷却（秒）", hint: "两次普通唤醒之间的最短间隔，至少 30 秒。" },
-  { key: "unconsumedWakeupAlertThreshold", label: "连续未消费提醒阈值", hint: "达到此次数后，下次唤醒会提示成员读取未读帖子。" },
-] as const
+import { isTeamWakeupConfig, MIN_TEAM_POLLING_INTERVAL, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 
 /**
- * 编辑全局 Team 唤醒参数，以主进程保存结果为准。
+ * 编辑全局 Team 轮询间隔，以主进程保存结果为准。
  * @param props.onBusyChange 保存期间保护弹窗关闭和分区切换。
  * @returns 团队协作设置内容。
  */
 export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   const [config, setConfig] = useState<TeamWakeupConfig>()
-  const [draft, setDraft] = useState<Partial<Record<keyof TeamWakeupConfig, string>>>({})
+  const [draft, setDraft] = useState<string>()
   const [loadError, setLoadError] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [saveStatus, setSaveStatus] = useState<"saving" | "saved" | "error">()
@@ -33,12 +25,9 @@ export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =
     return () => { active = false }
   }, [loadAttempt])
 
-  const parsed = config && Object.fromEntries(fields.map(({ key }) => {
-    const text = draft[key]
-    return [key, text === undefined ? config[key] : text.trim() === "" ? NaN : Number(text)]
-  }))
+  const parsed = { pollingInterval: draft === undefined ? config?.pollingInterval : Number(draft) }
   const valid = isTeamWakeupConfig(parsed)
-  const changed = valid && fields.some(({ key }) => parsed[key] !== config?.[key])
+  const changed = valid && parsed.pollingInterval !== config?.pollingInterval
   const saving = saveStatus === "saving"
 
   /**
@@ -55,7 +44,7 @@ export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =
     try {
       const saved = await window.minou.setTeamWakeupConfig(parsed)
       setConfig(saved)
-      setDraft({})
+      setDraft(undefined)
       setSaveStatus("saved")
     } catch {
       setSaveStatus("error")
@@ -67,7 +56,7 @@ export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =
 
   return <section className="settings-dialog-content settings-form-page" aria-label="团队协作设置" aria-busy={saving || (!config && !loadError)}>
     <div className="settings-page-heading">
-      <div><h3>团队协作</h3><p>设置空闲成员何时检查黑板并恢复工作。配置适用于所有工作会话。</p></div>
+      <div><h3>团队协作</h3><p>轮询间隔适用于所有团队会话。</p></div>
     </div>
     {loadError && <div className="settings-state settings-state-error" role="alert">
       <span>无法读取团队唤醒设置。</span>
@@ -75,18 +64,17 @@ export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =
     </div>}
     {!config && !loadError && <p className="settings-state" role="status">正在读取团队唤醒设置…</p>}
     {config && <form className="desktop-settings-form" onSubmit={(event) => void save(event)}>
-      {fields.map(({ key, label, hint }) => <label className="settings-field" key={key}>
-        <span>{label}</span>
-        <input name={key} type="number" min={TEAM_WAKEUP_MINIMUMS[key]} step={1} required disabled={saving}
-          aria-describedby={`team-wakeup-${key}`} value={draft[key] ?? String(config[key])}
+      <label className="settings-field">
+        <span>轮询间隔（秒）</span>
+        <input name="pollingInterval" type="number" min={MIN_TEAM_POLLING_INTERVAL} max={Number.MAX_SAFE_INTEGER} step={1} required disabled={saving}
+          aria-describedby="team-wakeup-pollingInterval" value={draft ?? String(config.pollingInterval)}
           onChange={(event) => {
-            const value = event.currentTarget.value
-            setDraft((current) => ({ ...current, [key]: value }))
+            setDraft(event.currentTarget.value)
             setSaveStatus(undefined)
           }} />
-        <span id={`team-wakeup-${key}`} className="settings-field-hint">{hint}</span>
-      </label>)}
-      {!valid && <p className="project-dialog-error" role="alert">请填写符合各字段下限的整数。</p>}
+        <span id="team-wakeup-pollingInterval" className="settings-field-hint">空闲的 Router 和成员按此间隔检查未读 Issue，至少 {MIN_TEAM_POLLING_INTERVAL} 秒。</span>
+      </label>
+      {!valid && <p className="project-dialog-error" role="alert">请输入不少于 {MIN_TEAM_POLLING_INTERVAL} 秒的安全整数。</p>}
       {saveStatus === "error" && <p className="project-dialog-error" role="alert">无法保存团队唤醒设置，请重试。</p>}
       {saveStatus === "saved" && <p className="settings-field-hint" role="status">已保存并应用。</p>}
       <div className="settings-form-footer">

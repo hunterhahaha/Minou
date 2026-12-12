@@ -18,7 +18,7 @@ import type { DatabaseSync } from "node:sqlite"
 import { compressContext, summaryThreshold } from "../../context/src/index.ts"
 import { generateSessionTitle } from "./session-title.ts"
 import { reviewToolCall } from "./tool-approval.ts"
-import { createAbortError } from "../../error/src/abort.ts"
+import { createAbortError, isAbortError } from "../../error/src/abort.ts"
 
 import { CANCELLED, normalizeError } from "../../error/src/normalizer.ts"
 import type { AppError } from "../../error/src/types.ts"
@@ -66,7 +66,7 @@ import type {
   SessionSettingsPatch,
 } from "../../session/src/session-state.ts"
 import type { ToolCallContext, ToolExecutionContext, ToolResult } from "../../tools/src/types.ts"
-import { communicationDefinition, teamAllowsTool } from "../../tools/src/team/index.ts"
+import { teamAllowsTool } from "../../tools/src/team/index.ts"
 import { foldHistoryTools, historyMessages } from "../../model/src/shared.ts"
 import { mcpToolChanges, modelHistory } from "./model-history.ts"
 import { runAgentLoop } from "./loop.ts"
@@ -107,15 +107,36 @@ export interface SessionRuntimeOptions {
 
 /** 当前活动实例与 Team 调度器共享的会话级端口。 */
 export interface TeamRuntimeOptions {
+  /** 宿主解析并绑定到本会话的可信身份。 */
   identity: TeamIdentity
-  /** 使用当前 Runtime 的模型和权限创建成员，协作授权不经工具审批。 */
+  /**
+   * 为本轮绑定协作工具端口。
+   * @param readSettings 读取本会话最新的模型和权限设置。
+   * @returns 当前会话的协作工具能力。
+   */
   tools(readSettings: FileSessionState["readSettings"]): NonNullable<ToolCallContext["teamRuntime"]>
+  /**
+   * 在事件日志的写入事务中同步消费并渲染当前会话的未读通知。
+   * @param db 事件日志正在写入的数据库连接；宿主不得另开事务。
+   * @param limit 本 Step 允许消费的最大未读条数。
+   * @returns 本批通知原文；没有可读项时返回 undefined。
+   * @throws Error 消费或渲染出错时传播，由事件日志回滚。
+   */
+  readNotifications(db: DatabaseSync, limit: number): string | undefined
+  /**
+   * 在真实用户消息开轮后、首个 Step 前等待宿主完成成员恢复。
+   * @param signal 本活动期的停止信号。
+   * @returns 可作为独立协作消息提交的部分失败说明，或 undefined。
+   * @throws Error 无法继续整个 Turn 时传播并终止本轮。
+   */
+  beforeUserTurn?(signal: AbortSignal): Promise<string | undefined>
 }
 
-/** SessionRuntime 组装 Loop 请求时使用的附加工具策略。 */
-type SessionLoopOptions = Omit<AgentLoopOptions, "turn" | "model" | "content"> & {
-  finalOnly?(): boolean
-}
+/** SessionRuntime 为每个 Turn 组装的 Loop 资源。 */
+type SessionLoopOptions = Omit<AgentLoopOptions, "turn" | "model" | "content">
+
+/** 正常模型 Step 最多消费的 Team Issue 未读项。 */
+const TEAM_NOTIFICATIONS_PER_STEP = 10
 
 /**
  * 组合当前 Turn 唯一的固定 System Message。
@@ -548,6 +569,14 @@ export class SessionRuntime implements SessionRepairPorts {
   }
 
   /**
+   * 读取活动期是否收到停止请求，也适用于首个 Turn 提交前取消的情形。
+   * @returns 已调用 stop 时为 true，实例关闭后仍可读取。
+   */
+  get stopped(): boolean {
+    return this.abortController.signal.aborted
+  }
+
+  /**
    * 在目标 Project/default 分组下创建当前 Session 目录。
    * @returns 目录创建完成时解析。
    * @throws Error 目录已存在、父目录缺失或实例已关闭。
@@ -734,7 +763,7 @@ export class SessionRuntime implements SessionRepairPorts {
         ? "idle" : this.abortController.signal.aborted ? "stopping" : "running",
       currentTurn: this.closed ? undefined : this.activeTurn,
       throughSeq: Math.max(this.lastCommittedSeq, events.at(-1)?.seq ?? 0),
-      pendingMessages: this.messageQueue.read().map(({ origin: _origin, ...message }) => ({
+      pendingMessages: this.messageQueue.read().map((message) => ({
         ...message, status: message.messageId === this.startingMessageId ? "starting" : "queued",
       })),
       discardedMessages: [],
@@ -767,20 +796,17 @@ export class SessionRuntime implements SessionRepairPorts {
     this.assertOpen()
     const adapter = await this.global.createTurnModelAdapter(structuredClone(model))
     let synchronizationFailure: { error: unknown } | undefined
-    let finalOnly = false
     const team = this.team?.tools(() => this.sessionState.readSettings())
     const definitions = this.global.listToolDefinitions()
       .filter(({ name }) => teamAllowsTool(name, team?.role))
-      .map((definition) => definition.name === "communication" && team ? communicationDefinition(team.role) : definition)
     const requestApproval = (name: string, reason: string, context: ToolExecutionContext<object>) =>
       this.requestToolApproval(name, reason, context, adapter, model)
     return {
       adapter,
-      tools: team ? () => Promise.resolve(finalOnly ? [] : definitions) : definitions,
-      ...(team && { finalOnly: () => finalOnly }),
+      tools: definitions,
       executeTool: async (name, args, context) => {
-        if (!context.signal.aborted && (finalOnly || !teamAllowsTool(name, team?.role))) {
-          const error: AppError = { source: "tool", code: "TEAM_TOOL_FORBIDDEN", message: "当前会话角色或任务状态不能执行此工具" }
+        if (!context.signal.aborted && !teamAllowsTool(name, team?.role)) {
+          const error: AppError = { source: "tool", code: "TEAM_TOOL_FORBIDDEN", message: "当前会话角色不能执行此工具" }
           return { status: "error", error, content: [{ type: "text", text: error.message }] }
         }
         if (synchronizationFailure) {
@@ -790,14 +816,7 @@ export class SessionRuntime implements SessionRepairPorts {
         return this.global.executeTool(name, args, {
           ...context,
           projectId: this.projectGroupId,
-          ...(team && { teamRuntime: {
-            ...team,
-            communicate: async (input: Parameters<typeof team.communicate>[0]) => {
-              const result = await team.communicate(input, context.signal)
-              if (input.event === "report_completion" || input.event === "request_authorization") finalOnly = true
-              return result
-            },
-          } }),
+          ...(team && { teamRuntime: team }),
           mcpRuntime: {
             projectId: this.projectGroupId,
             sessionId: this.sessionId,
@@ -1051,6 +1070,31 @@ export class SessionRuntime implements SessionRepairPorts {
   }
 
   /**
+   * 尝试使用第一批 Team 未读启动活动期，然后消费期间追加的用户消息。
+   * @returns 活动期完成 Promise；未读已被清空时允许无 Turn 正常结束。
+   * @throws Error 当前实例没有 Team 端口、已关闭或已经在处理活动期。
+   */
+  processTeamNotifications(): Pick<SessionRuntimeProcessing, "completion"> {
+    this.assertOpen()
+    const team = this.team
+    if (team === undefined || this.processing) {
+      throw new Error(`Session 无法启动 Team 通知活动期：${this.sessionId}`)
+    }
+    this.processing = true
+    const completion = this.startTeamNotificationTurn(team)
+      .then((initialTurn) => {
+        if (initialTurn === undefined && this.stopped) return
+        return this.consumeMessageQueue(initialTurn, undefined, undefined)
+      })
+      .catch((error: unknown) => {
+        if (!this.stopped || !isAbortError(error)) throw error
+      })
+      .finally(() => this.close())
+    this.onStateChanged?.()
+    return { completion }
+  }
+
+  /**
    * 停止当前 Session Runtime 活动期。
    *
    * 同一实例中的所有 Turn / Loop 观察同一个信号；首次调用会使其永久进入
@@ -1203,7 +1247,7 @@ export class SessionRuntime implements SessionRepairPorts {
           })
           .catch(() => { /** 标题后台任务的失败不进入 Turn 错误流程。 */ })
       }
-      return this.startLoop(turn, model, loopOptions)
+      return this.startLoop(turn, model, loopOptions, "user")
     })
     return { sessionId: this.sessionId, turn, events: this.events, completion }
   }
@@ -1225,8 +1269,53 @@ export class SessionRuntime implements SessionRepairPorts {
       sessionId: this.sessionId,
       turn,
       events: this.events,
-      completion: this.runCommittedTurn(turn, () => this.startLoop(turn, model, loopOptions)),
+      completion: this.runCommittedTurn(turn, () => this.startLoop(turn, model, loopOptions, "user")),
     }
+  }
+
+  /**
+   * 恢复会话并原子提交通知首轮；通知在事务中仍存在时才创建 Turn。
+   * @param team 绑定当前会话身份的 Team 端口。
+   * @returns 已提交的首轮，或没有可消费通知时的 undefined。
+   * @throws Error 恢复、准备或写入失败，或在消费前已停止。
+   */
+  private async startTeamNotificationTurn(team: TeamRuntimeOptions): Promise<StartedSessionTurn | undefined> {
+    const repair = this.repairSession()
+    this.initialization = repair.then(() => {}, () => {})
+    const state = await repair
+    if (state.lastTurn > 0) await this.prepareExistingTurn()
+    const model = await this.readCurrentModel()
+    const turn = state.lastTurn + 1
+    const events = await this.eventLog.appendTeamNotificationTurn(
+      { type: "turn/start", turn, model }, (db) => this.readTeamNotification(team, db, turn),
+    )
+    if (events === undefined) return undefined
+    this.activeTurn = turn
+    this.publishPersistedEvent(events[0], "turn/start")
+    this.publishPersistedEvent(events[1], "user/message")
+    this.onStateChanged?.()
+    return {
+      sessionId: this.sessionId, turn, events: this.events,
+      completion: this.runCommittedTurn(turn, async () => {
+        if (this.stopped) return { stopped: true, steps: 0 }
+        const loopOptions = await this.createLoopOptions(model)
+        return this.startLoop(turn, model, loopOptions, "team_issue")
+      }),
+    }
+  }
+
+  /**
+   * 在事件日志的写入事务内检查取消并构造下一批通知事件。
+   * @param team 绑定当前会话身份的 Team 端口。
+   * @param db 未读消费与通知写入共用的数据库连接。
+   * @param turn 接收本批通知的 Turn。
+   * @returns 带协作来源的消息；没有未读时返回 undefined。
+   * @throws Error 消费失败或活动期已停止，由事件日志回滚。
+   */
+  private readTeamNotification(team: TeamRuntimeOptions, db: DatabaseSync, turn: number): UserMessageEventInput | undefined {
+    if (this.stopped) throw createAbortError()
+    const content = team.readNotifications(db, TEAM_NOTIFICATIONS_PER_STEP)
+    return content === undefined ? undefined : teamContextMessage(turn, content)
   }
 
   /**
@@ -1249,7 +1338,7 @@ export class SessionRuntime implements SessionRepairPorts {
       sessionId: this.sessionId,
       turn,
       events: this.events,
-      completion: this.runCommittedTurn(turn, () => this.startLoop(turn, model, loopOptions)),
+      completion: this.runCommittedTurn(turn, () => this.startLoop(turn, model, loopOptions, "user")),
     }
   }
 
@@ -1297,6 +1386,7 @@ export class SessionRuntime implements SessionRepairPorts {
    * @param turn 要运行的 Turn 编号。
    * @param model 该 Turn 固定的模型引用。
    * @param options 已装配的模型、工具、事件和取消资源。
+   * @param source 首条消息来源；用于调用用户恢复端口或计算通知首批限额。
    * @returns AgentLoop 的运行结果。
    * @throws Error 上下文构建或 Loop 运行失败。
    */
@@ -1304,6 +1394,7 @@ export class SessionRuntime implements SessionRepairPorts {
     turn: number,
     model: ModelRef,
     options: SessionLoopOptions,
+    source: "user" | "team_issue",
   ): Promise<AgentLoopResult> {
     let { system } = await this.buildHistory(turn)
     const threshold = summaryThreshold(options.adapter.contextWindow, options.adapter.maxOutputTokens)
@@ -1311,61 +1402,75 @@ export class SessionRuntime implements SessionRepairPorts {
       ...options, turn, model, content: [],
       prepareHistory: async () => {
         const history = modelHistory(system, validateEventLog(this.sessionId, await this.eventLog.readEvents()))
-        if (!options.finalOnly?.() && this.team?.identity.role !== "router") return history
+        if (this.team?.identity.role !== "router") return history
         return { ...history, mcpBaseline: [], events: history.events.filter(
           ({ type }) => type !== "mcp/tools_added" && type !== "mcp/tools_removed",
         ) }
       },
       /**
-       * 检查最近正常请求完成后的上下文占用，达到阈值时使用本 Turn Adapter 压缩上下文。
-       * 成功提交 summary/end 并修复派生状态后，下一 Step 从已提交摘要重建历史。
-       * @param input 下一 Step 的基础工具。
-       * @returns 未达阈值时直接完成；达到阈值时等待压缩及状态更新完成。
-       * @throws Error 取消、基线无效、压缩或持久化失败时传播，由 Loop 交给 Turn 收尾。
+       * 等待用户恢复，根据需要压缩已有上下文，再消费本 Step 的未读通知。
+       * @param input 下一 Step 编号和基础工具。
+       * @returns 历史更新完成后解析，随后由 Loop 构造正常模型请求。
+       * @throws Error 取消、恢复、压缩或持久化失败时由 Loop 交给 Turn 收尾。
        */
       beforeStep: async (input) => {
         if (options.signal.aborted) throw createAbortError()
-        if (options.finalOnly?.()) return
-        if (await this.sessionState.readLatestContextTokens() < threshold) return
-        const baseline = structuredClone(await this.projectContext.resolveCurrentBaseline())
-        validateCurrentBaseline(baseline)
-        const events = validateEventLog(this.sessionId, await this.eventLog.readEvents())
-        validateLifecycle(this.sessionId, events)
-        validateBlockEnds(this.sessionId, events)
-        validateSummaries(this.sessionId, events)
-        const previous = events.filter((event) => event.type === "summary/end").at(-1)
-        const comparison = await this.sessionState.readContextComparisonState()
-        const currentSources = new Set(baseline.skills.entries.map(skillSourceKey))
-        for (const entry of comparison.skills.entries) {
-          if (currentSources.has(skillSourceKey(entry))) continue
-          baseline.skills.entries.push({ ...entry, enabled: false })
-          /** 不再启用的来源只保留载入身份；它的描述不会进入最新固定文本。 */
-          baseline.skills.descriptions[entry.name] ??= previous?.baseline.skills.descriptions[entry.name] ?? ""
-        }
-        const throughEventSeq = events.at(-1)?.seq
-        const fromEventSeq = previous?.fromEventSeq ?? events.find((event) => event.type === "step/start")?.seq ??
-          events.find((event) => event.type === "user/message" || event.type === "context_update")?.seq
-        if (throughEventSeq === undefined || fromEventSeq === undefined) throw new Error("Summary 缺少可覆盖的输入事件。")
-        const systemMessage = composeSystemMessage(this.systemPrompt, this.projectContext.workspaceInfo, baseline)
-        const history = modelHistory(systemMessage, events)
-        baseline.mcp = this.team?.identity.role === "router" ? [] : foldHistoryTools(history.mcpBaseline, history.events)
-        const summaryId = randomUUID()
-        await this.appendEvent({ type: "summary/start", turn, summaryId, fromEventSeq, throughEventSeq })
-        const result = await compressContext({
-          adapter: options.adapter, model, signal: options.signal,
-          tools: foldHistoryTools([...input.tools, ...baseline.mcp], []),
-          content: [{ role: "system", content: systemMessage }, ...historyMessages(history.events)],
-        })
+        const teamFirstStep = this.team !== undefined && input.step === 1
+        const recovery = input.step === 1 && source === "user"
+          ? await this.team?.beforeUserTurn?.(options.signal) : undefined
         if (options.signal.aborted) throw createAbortError()
-        await this.appendEvent({
-          type: "summary/end", turn, summaryId, fromEventSeq, throughEventSeq, ...result,
-          baseline,
-        })
-        const committed = validateEventLog(this.sessionId, await this.eventLog.readEvents())
-        validateSummaries(this.sessionId, committed)
-        await this.sessionState.repairDerivedState(committed)
-        this.turnBaseline = Promise.resolve(baseline)
-        system = systemMessage
+        if (recovery !== undefined) await this.appendEvent(teamContextMessage(turn, recovery))
+        /** Team 首 Step 只压缩已有历史，保留本轮首条消息及恢复说明。 */
+        if (await this.sessionState.readLatestContextTokens() >= threshold && (!teamFirstStep || turn > 1)) {
+          const baseline = structuredClone(await this.projectContext.resolveCurrentBaseline())
+          validateCurrentBaseline(baseline)
+          const events = validateEventLog(this.sessionId, await this.eventLog.readEvents())
+          validateLifecycle(this.sessionId, events)
+          validateBlockEnds(this.sessionId, events)
+          validateSummaries(this.sessionId, events)
+          const coveredEvents = teamFirstStep
+            ? events.slice(0, events.findIndex((event) => event.type === "turn/start" && event.turn === turn))
+            : events
+          const previous = coveredEvents.filter((event) => event.type === "summary/end").at(-1)
+          const comparison = await this.sessionState.readContextComparisonState()
+          const currentSources = new Set(baseline.skills.entries.map(skillSourceKey))
+          for (const entry of comparison.skills.entries) {
+            if (currentSources.has(skillSourceKey(entry))) continue
+            baseline.skills.entries.push({ ...entry, enabled: false })
+            /** 不再启用的来源只保留载入身份；它的描述不会进入最新固定文本。 */
+            baseline.skills.descriptions[entry.name] ??= previous?.baseline.skills.descriptions[entry.name] ?? ""
+          }
+          const throughEventSeq = coveredEvents.at(-1)?.seq
+          const fromEventSeq = previous?.fromEventSeq ?? coveredEvents.find((event) => event.type === "step/start")?.seq ??
+            coveredEvents.find((event) => event.type === "user/message" || event.type === "context_update")?.seq
+          if (throughEventSeq === undefined || fromEventSeq === undefined) throw new Error("Summary 缺少可覆盖的输入事件。")
+          const systemMessage = composeSystemMessage(this.systemPrompt, this.projectContext.workspaceInfo, baseline)
+          const history = modelHistory(systemMessage, coveredEvents)
+          baseline.mcp = this.team?.identity.role === "router" ? [] : foldHistoryTools(history.mcpBaseline, history.events)
+          const summaryId = randomUUID()
+          await this.appendEvent({ type: "summary/start", turn, summaryId, fromEventSeq, throughEventSeq })
+          const result = await compressContext({
+            adapter: options.adapter, model, signal: options.signal,
+            tools: foldHistoryTools([...input.tools, ...baseline.mcp], []),
+            content: [{ role: "system", content: systemMessage }, ...historyMessages(history.events)],
+          })
+          if (options.signal.aborted) throw createAbortError()
+          await this.appendEvent({
+            type: "summary/end", turn, summaryId, fromEventSeq, throughEventSeq, ...result,
+            baseline,
+          })
+          const committed = validateEventLog(this.sessionId, await this.eventLog.readEvents())
+          validateSummaries(this.sessionId, committed)
+          await this.sessionState.repairDerivedState(committed)
+          this.turnBaseline = Promise.resolve(baseline)
+          system = systemMessage
+        }
+        const team = this.team
+        /** 唤醒的首批已消费本 Step 的通知额度。 */
+        if (team !== undefined && !(teamFirstStep && source === "team_issue")) {
+          const event = await this.eventLog.appendTeamNotification(turn, (db) => this.readTeamNotification(team, db, turn))
+          if (event !== undefined) this.publishPersistedEvent(event, "user/message")
+        }
       },
     })
   }
@@ -1618,6 +1723,19 @@ function turnEvents(
 }
 
 /**
+ * 构造通知或成员恢复说明的独立协作消息，正文保持原样。
+ * @param turn 消息所属 Turn。
+ * @param text 宿主渲染的协作消息正文。
+ * @returns 带协作来源、尚未持久化的用户角色消息。
+ */
+function teamContextMessage(turn: number, text: string): UserMessageEventInput {
+  return {
+    type: "user/message", turn, origin: "team_issue",
+    message: { id: randomUUID(), role: "user", content: [{ type: "text", text }] },
+  }
+}
+
+/**
  * 检查异常是否包含 AppError 的来源、错误码和消息，供 Turn 收尾保留原始错误信息。
  * @param value 未知异常。
  * @returns 是否具有受支持的 source 及字符串 code、message；不校验 details。
@@ -1754,6 +1872,9 @@ function validateSessionEvent(sessionId: string, value: unknown, index: number):
     case "user/message":
       requireTurn(sessionId, event, index)
       requireUserMessage(sessionId, event.message, index)
+      if (event.origin !== undefined && event.origin !== "team_issue") {
+        corrupted(sessionId, `第 ${index + 1} 条事件的用户消息来源无效`)
+      }
       break
     case "step/start":
       requireTurnAndStep(sessionId, event, index)

@@ -470,5 +470,18 @@ kbd { font: var(--font-size-caption)/var(--line-height-caption) var(--font-ui); 
   color: var(--text);
 }
 
-.team-members-list { display: grid; gap: var(--space-2); list-style: none; padding: 0; margin: 0; max-height: 50vh; overflow: auto; }
-.team-members-list button { width: 100%; overflow-wrap: anywhere; text-align: start; }
+.team-members-list { display: grid; list-style: none; padding: 0; margin: 0; max-height: 50vh; overflow: auto; }
+.team-member-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-3); padding: var(--space-3); }
+.team-member-row + .team-member-row { border-top: 1px solid var(--border); }
+.team-member-info { min-width: 0; }
+.team-member-info p, .team-member-actions span { color: var(--muted); font-size: var(--font-size-note); line-height: var(--line-height-note); }
+.team-member-info p { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
+.team-member-open.settings-secondary-button { max-width: 100%; justify-content: flex-start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.team-member-actions { display: grid; justify-items: end; align-content: start; gap: var(--space-1); }
+.team-member-actions [data-status="interrupted"] { color: var(--warning); }
+.team-member-recover[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.team-member-recover[aria-disabled="true"]:hover { background: var(--surface-muted); }
+.team-member-recovery-error { grid-column: 1 / -1; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .team-member-row button { min-height: 44px; }
+}

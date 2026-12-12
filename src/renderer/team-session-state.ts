@@ -2,7 +2,7 @@ import type { MinouPreloadApi, SessionUpdate, TeamMemberSummary } from "../prelo
 import { errorMessage, sessionKey, WorkspaceSessionState } from "./session-state.ts"
 
 /** 内置浏览器中的成员及其所属 Router。 */
-export interface TeamSessionTarget extends TeamMemberSummary {
+export interface TeamSessionTarget extends Pick<TeamMemberSummary, "sessionId" | "name"> {
   /** 所属项目或独立会话分组。 */
   projectId: string
   /** 拥有此成员的 Router。 */

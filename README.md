@@ -38,9 +38,9 @@ Minou runs locally on your machine with your own model and search API keys. Both
 - **Developer Ergonomics:** Inspect and switch local Git branches (`git switch`), track context window usage and prompt cache hit rate, toggle light/dark themes, search conversations/projects (`Ctrl/Cmd+K`), toggle sidebar (`Ctrl/Cmd+B`), start a new chat (`Ctrl/Cmd+Shift+O`), open settings (`Ctrl/Cmd+,`), and configure system tray close behavior.
 
 ### Team Mode (Multi-Agent Collaboration)
-- **Router + Member Sessions:** Launch a desktop conversation in Team Mode as a **Router** agent that spawns, messages, and closes **Member** sessions via the `communication` tool while assigning non-overlapping write scopes.
-- **Shared Workspace Blackboard:** Members collaborate asynchronously through the `blackboard` tool (publish posts with `@` mentions, check unread summaries, and read posts) with configurable wakeup thresholds, polling intervals, and cooldowns in **Settings → Team**.
-- **Inspectable & Guarded Execution:** Inspect any member's live read-only transcript directly inside the split workbench. Members inherit the Router's sandbox and use model-based auto-review for approvals (with `unrestricted` calls rejected).
+- **Router and member sessions:** Start a Team conversation to create members, assign tasks or let members claim them, and track submissions and reviews as Workspace Issues.
+- **Durable Issue notifications:** Directed notifications wake idle recipients. Set the interval for checking unread Issues in **Settings → Team**.
+- **Member history and recovery:** Open live read-only member transcripts or recover an interrupted member from the Router page. Members inherit the Router's sandbox and use model-based review for approvals.
 
 ### Multi-Protocol & Multi-Vendor Model Gateway
 - **Three Protocols:** Native support for **Anthropic Messages**, **OpenAI Chat Completions**, and **OpenAI Responses**.
@@ -56,7 +56,7 @@ Minou runs locally on your machine with your own model and search API keys. Both
 | **Web** | `web_search`, `web_fetch` | Configurable search providers with JMESPath mapping; HTTP/HTTPS fetcher with 5-redirect cap, 5 MiB stream cap, HTML-to-Markdown conversion, and `tool_output/` overflow storage |
 | **MCP** | `tool_search`, `mcp_list_tools`, `mcp_load_tools` | STDIO and Streamable HTTP servers, BM25 search, on-demand tool loading within a 5% context-window token budget with LRU eviction |
 | **Skills & Memory** | `skill_load`, `memory_list`, `memory_read`, `memory_write` | Global and per-Project `SKILL.md` directories (Project overrides Global); cross-conversation Markdown project memory loaded on demand |
-| **Permissions & Team** | `request_permissions`, `communication`, `blackboard` | Durable session permission requests on desktop; Router/Member orchestration and blackboard messaging in Team Mode |
+| **Permissions & Team** | `request_permissions`, `issue_*`, `team_member_*` | Durable session permission requests on desktop, plus role-bound Issue and member tools in Team Mode |
 
 Consecutive read-only tools (`glob`, `grep`, `read`, `skill_load`, `memory_list`, `memory_read`, `mcp_list_tools`, `web_search`, `web_fetch`) are scheduled **concurrently** within the same round, while mutating and dynamic MCP tools execute **exclusively** in order.
 

@@ -93,9 +93,10 @@ function requireWebSearchConfirmation(value: unknown): void {
 
 export const MINOU_PRELOAD_GLOBAL = "minou"
 
-/** 团队成员查询与独立更新通道。 */
+/** 团队成员查询、恢复与独立更新通道。 */
 export const TEAM_SESSION_CHANNELS = {
   list: "minou:team:list-members",
+  recover: "minou:team:recover-member",
   subscribe: "minou:team:subscribe-member",
   unsubscribe: "minou:team:unsubscribe-member",
   update: "minou:team:member-update",
@@ -453,10 +454,19 @@ export interface MinouPreloadApi {
    * 按需查询指定 Router 的成员，包含已关闭成员。
    * @param projectId Router 所属项目或 default。
    * @param routerId 团队 Router 的会话 ID。
-   * @returns 按创建顺序排列的成员名称和会话 ID。
+   * @returns 按创建顺序排列的成员会话 ID、名称、描述和状态。
    * @throws Error 当团队不存在、查询失败或结果无效时拒绝。
    */
   listTeamMembers(projectId: string, routerId: string): Promise<TeamMemberSummary[]>
+  /**
+   * 由所属 Router 页面请求修复中断成员。
+   * @param projectId Router 所属项目或 default。
+   * @param routerId 当前 Router 的会话 ID。
+   * @param sessionId 所属成员的会话 ID。
+   * @returns 主进程确认恢复后解析。
+   * @throws Error 页面或成员身份不符、恢复失败、超时或返回无效确认时拒绝。
+   */
+  recoverTeamMember(projectId: string, routerId: string, sessionId: string): Promise<void>
   /**
    * 为当前窗口登记成员更新订阅，可重复调用。
    * @param projectId Router 所属项目或 default。
@@ -908,10 +918,20 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
     async listTeamMembers(projectId: string, routerId: string) {
       const members = await ipcRenderer.invoke(TEAM_SESSION_CHANNELS.list, projectId, routerId)
       if (!Array.isArray(members) || !members.every((member): member is TeamMemberSummary =>
-        isRecord(member) && Object.keys(member).length === 2 &&
+        isRecord(member) && Object.keys(member).length === 4 &&
         typeof member.sessionId === "string" && member.sessionId.trim() !== "" &&
-        typeof member.name === "string" && member.name.trim() !== "")) throw new TypeError("团队成员列表无效")
+        typeof member.name === "string" && member.name.trim() !== "" &&
+        typeof member.description === "string" && member.description.trim() !== "" && [...member.description].length <= 50 &&
+        (member.status === "idle" || member.status === "running" || member.status === "closed" || member.status === "interrupted"))) {
+        throw new TypeError("团队成员列表无效")
+      }
       return members
+    },
+    /** @see MinouPreloadApi.recoverTeamMember */
+    async recoverTeamMember(projectId: string, routerId: string, sessionId: string) {
+      if (await ipcRenderer.invoke(TEAM_SESSION_CHANNELS.recover, projectId, routerId, sessionId) !== undefined) {
+        throw new TypeError("团队成员恢复确认无效")
+      }
     },
     /** @see MinouPreloadApi.subscribeTeamSession */
     async subscribeTeamSession(projectId: string, routerId: string, sessionId: string) {

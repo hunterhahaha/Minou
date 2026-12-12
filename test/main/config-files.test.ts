@@ -8,7 +8,6 @@ import { DatabaseSync } from "node:sqlite"
 
 import { initializeConfigFiles } from "../../src/main/index.ts"
 import { initializeConfigFilesSnapshot, readConfigFile, writeMcpServers, writeMxcEnvironmentConfig, writeTeamWakeupConfig } from "../../src/main/config-files.ts"
-import { DEFAULT_TEAM_WAKEUP_CONFIG } from "../../runtime/session/src/team-wakeup-config.ts"
 import { DEFAULT_MXC_ENVIRONMENT_CONFIG } from "../../runtime/tools/src/security/mxc-environment-config.ts"
 import type { ConfigFilePaths } from "../../src/main/index.ts"
 import { listProviders, saveProvider } from "../../src/main/provider-store.ts"
@@ -50,6 +49,20 @@ const validConfig = {
   runtime: { userMessageMode: "insert" },
 }
 
+/** 文件读取和设置提交共用的非法 Team 配置用例。 */
+const invalidTeamWakeupConfigs = [
+  null,
+  {},
+  { pollingInterval: "30" },
+  { pollingInterval: 29 },
+  { pollingInterval: 30.5 },
+  { pollingInterval: Number.MAX_SAFE_INTEGER + 1 },
+  { pollingInterval: 60, unreadThreshold: 3 },
+  { pollingInterval: 60, wakeupCooldown: 60 },
+  { pollingInterval: 60, unconsumedWakeupAlertThreshold: 2 },
+  { pollingInterval: 60, extra: 1 },
+]
+
 /** 运行启动配置的正常与错误路径。 */
 async function main(): Promise<void> {
   await withTempProfile(async (profile) => {
@@ -76,7 +89,7 @@ async function main(): Promise<void> {
     assert.deepEqual(listWebSearchProviders(searchDatabasePath), [])
     assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")), {
       version: 2, mcpServers: [], runtime: { userMessageMode: "queue" },
-      teamWakeup: DEFAULT_TEAM_WAKEUP_CONFIG,
+      teamWakeup: { pollingInterval: 60 },
       mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
     })
     assert.equal((await stat(paths.providerDatabasePath)).isFile(), true)
@@ -101,19 +114,26 @@ async function main(): Promise<void> {
 
     assert.deepEqual(await initializeConfigFiles(profile), paths)
     const initialized = await readFile(paths.configPath, "utf8")
-    assert.deepEqual(JSON.parse(initialized), { ...validConfig, teamWakeup: DEFAULT_TEAM_WAKEUP_CONFIG })
+    assert.deepEqual(JSON.parse(initialized), { ...validConfig, teamWakeup: { pollingInterval: 60 } })
     const restarted = await initializeConfigFilesSnapshot(profile)
     assert.deepEqual(restarted.config.mxcEnvironment, DEFAULT_MXC_ENVIRONMENT_CONFIG)
     assert.equal(await readFile(paths.configPath, "utf8"), initialized)
     const nextMcp = [{ name: "another", enabled: false, transport: "stdio" as const, command: "server" }]
-    const nextTeam = { ...DEFAULT_TEAM_WAKEUP_CONFIG, pollingInterval: 30 }
-    await Promise.all([writeMcpServers(paths.configPath, nextMcp), writeTeamWakeupConfig(paths.configPath, nextTeam)])
+    const nextTeam = { pollingInterval: 30 }
+    const [, savedTeam] = await Promise.all([writeMcpServers(paths.configPath, nextMcp), writeTeamWakeupConfig(paths.configPath, nextTeam)])
+    assert.deepEqual(savedTeam, nextTeam)
     assert.deepEqual(await readConfigFile(paths.configPath), {
       ...validConfig, mcpServers: nextMcp, teamWakeup: nextTeam, mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
     })
-    await assert.rejects(writeTeamWakeupConfig(paths.configPath, { ...nextTeam, pollingInterval: 29 }), /Team 唤醒配置/)
-    assert.deepEqual((await readConfigFile(paths.configPath)).teamWakeup, nextTeam)
-    assert.equal(Object.hasOwn(JSON.parse(await readFile(paths.configPath, "utf8")), "mxcEnvironment"), false)
+    const savedConfig = await readFile(paths.configPath, "utf8")
+    for (const teamWakeup of invalidTeamWakeupConfigs) {
+      await assert.rejects(writeTeamWakeupConfig(paths.configPath, teamWakeup), /Team 唤醒配置/)
+      assert.equal(await readFile(paths.configPath, "utf8"), savedConfig)
+    }
+    assert.equal(Object.hasOwn(JSON.parse(savedConfig), "mxcEnvironment"), false)
+    const maxTeam = { pollingInterval: Number.MAX_SAFE_INTEGER }
+    assert.deepEqual(await writeTeamWakeupConfig(paths.configPath, maxTeam), maxTeam)
+    assert.deepEqual((await initializeConfigFilesSnapshot(profile)).config.teamWakeup, maxTeam)
     assert.deepEqual(await writeMxcEnvironmentConfig(paths.configPath, DEFAULT_MXC_ENVIRONMENT_CONFIG), DEFAULT_MXC_ENVIRONMENT_CONFIG)
     assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")).mxcEnvironment, DEFAULT_MXC_ENVIRONMENT_CONFIG)
     assert.equal(await readFile(credentialsPath, "utf8"), "invalid legacy credentials")
@@ -132,9 +152,8 @@ async function main(): Promise<void> {
   await assertInvalidConfig(JSON.stringify({ ...validConfig, providers: [] }), "config.providers 不是 V2 字段")
   await assertInvalidConfig(JSON.stringify({ ...validConfig, defaultModel: "old" }), "config.defaultModel 不是 V2 字段")
   await assertInvalidConfig(JSON.stringify({ ...validConfig, runtime: { userMessageMode: "other" } }), "userMessageMode")
-  for (const teamWakeup of [null, { ...DEFAULT_TEAM_WAKEUP_CONFIG, pollingInterval: 29 },
-    { ...DEFAULT_TEAM_WAKEUP_CONFIG, unreadThreshold: 0.5 }, { ...DEFAULT_TEAM_WAKEUP_CONFIG, extra: 1 }]) {
-    await assertInvalidConfig(JSON.stringify({ ...validConfig, teamWakeup }), "config.teamWakeup")
+  for (const teamWakeup of invalidTeamWakeupConfigs) {
+    await assertInvalidConfig(JSON.stringify({ ...validConfig, teamWakeup }), "config.teamWakeup 只能包含 pollingInterval")
   }
   for (const mxcEnvironment of [
     null,

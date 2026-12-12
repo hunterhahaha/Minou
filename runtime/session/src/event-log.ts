@@ -93,10 +93,34 @@ export interface FileSessionEventLog {
     onCommit: ((db: DatabaseSync) => void) | undefined,
     context: readonly ContextUpdateEventInput[],
   ): Promise<readonly SessionEvent[]>
+
+  /**
+   * 在已有数据库中为当前活动 Turn 原子消费未读项并提交协作通知。
+   * @param turn 接收通知的活动 Turn 编号。
+   * @param read 使用当前连接读取、移除未读项并生成消息；事务由日志负责。
+   * @returns 已提交的 `team_issue` 消息；回调无消息时回滚并返回 undefined。
+   * @throws Error 当 Turn、消息或事务无效时抛出。
+   */
+  appendTeamNotification(
+    turn: number, read: (db: DatabaseSync) => UserMessageEventInput | undefined,
+  ): Promise<UserMessageEvent | undefined>
+
+  /**
+   * 在已有数据库中原子消费未读项并用协作通知开启新 Turn。
+   * @param start 新 Turn 的开始事件。
+   * @param read 使用当前连接读取、移除未读项并生成消息；事务由日志负责。
+   * @returns 已提交的事件对；回调无消息时回滚并返回 undefined。
+   * @throws Error 当 Turn、消息或事务无效时抛出。
+   */
+  appendTeamNotificationTurn(
+    start: TurnStartEventInput, read: (db: DatabaseSync) => UserMessageEventInput | undefined,
+  ): Promise<readonly [TurnStartEvent, UserMessageEvent] | undefined>
 }
 
 /** 同一进程、同一 Session 的共享写入队列。 */
 const WRITE_TAILS = new Map<string, Promise<void>>()
+/** 通知消费与其他连接的 Issue 写事务竞争时，等待短暂的数据库写锁。 */
+const TEAM_NOTIFICATION_LOCK_TIMEOUT_MS = 2000
 const CREATE_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS session_events (
   project_group_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
@@ -158,25 +182,75 @@ export function createFileSessionEventLog(options: FileSessionEventLogOptions): 
   const now = options.now ?? (() => new Date())
   const createEventId = options.createEventId ?? randomUUID
   const table = options.team ? "team_session_events" : "session_events"
+  const emptyNotification = Symbol("empty Team notification")
 
   /**
-   * 在同一事务分配序号并提交事件。
+   * 在本 Session 的写入队列中使用已有数据库执行事务。
+   * @param operation 使用当前事务连接的同步操作。
+   * @param timeout 通知事务可等待其他连接释放数据库锁的毫秒数。
+   * @returns 事务提交后的结果。
+   * @throws Error 日志路径不可访问或事务失败时拒绝。
+   */
+  function writeExistingLog<T>(operation: (db: DatabaseSync) => T, timeout?: number): Promise<T> {
+    return runSerializedWrite(queueKey, async () => {
+      await requireDirectory(sessionDirectory)
+      await requireDatabase(databasePath)
+      return withDatabase(databasePath, (db) => sessionTransaction(db, () => operation(db)), timeout)
+    })
+  }
+
+  /**
+   * 在当前事务分配序号并写入事件。
+   * @param db 当前写入事务的数据库连接。
    * @param inputs 本次需要原子提交的事件。
    * @param history 序号分配前校验完整历史或只校验尾部。
-   * @returns 按提交顺序排列的已持久化事件。
-   * @throws Error 日志不可读、序号无效或事务失败时拒绝。
+   * @returns 按写入顺序排列的完整事件。
+   * @throws Error 日志不可读、序号无效或写入失败时抛出。
    */
-  const append = (inputs: readonly SessionEventInput[], history: "all" | "tail" = "all") => runSerializedWrite(queueKey, async () => {
-    await requireDirectory(sessionDirectory)
-    await requireDatabase(databasePath)
-    return withDatabase(databasePath, (db) => sessionTransaction(db, () => {
-      const values = readSessionEvents(db, options.projectGroupId, options.sessionId, databasePath, false, history, table)
-      const seq = nextSequence(values, databasePath, inputs.length)
-      const events = materializeEvents(inputs, options.sessionId, seq, now, createEventId, databasePath)
-      insertEvents(db, options.projectGroupId, events, databasePath, table)
-      return events
-    }))
-  })
+  function writeEvents(db: DatabaseSync, inputs: readonly SessionEventInput[], history: "all" | "tail"): SessionEvent[] {
+    const values = readSessionEvents(db, options.projectGroupId, options.sessionId, databasePath, false, history, table)
+    const seq = nextSequence(values, databasePath, inputs.length)
+    const events = materializeEvents(inputs, options.sessionId, seq, now, createEventId, databasePath)
+    insertEvents(db, options.projectGroupId, events, databasePath, table)
+    return events
+  }
+
+  /**
+   * 校验历史并在当前事务内写入已经配对校验的开轮事件。
+   * @param db 当前写入事务的数据库连接。
+   * @param inputs 同一 Turn 的开始事件和用户消息。
+   * @param context 在开轮之前写入的上下文增量。
+   * @param queuedMessageId 若提供则在同一事务删除对应的持久队首。
+   * @returns 本次按序写入的完整事件。
+   * @throws Error 当上一轮状态、编号、队首或写入无效时抛出。
+   */
+  function writeTurnBatch(
+    db: DatabaseSync, inputs: readonly [TurnStartEventInput, UserMessageEventInput],
+    context: readonly ContextUpdateEventInput[] = [], queuedMessageId?: string,
+  ): SessionEvent[] {
+    const values = readSessionEvents(db, options.projectGroupId, options.sessionId, databasePath, true, "all", table)
+    let nextSeq = 1
+    if (values.length === 0) {
+      if (inputs[0].turn !== 1) {
+        throw new Error(`无法创建 Session Event Log：首个 Turn 必须为 1（${databasePath}）。`)
+      }
+    } else {
+      validateNextTurn(values, inputs[0].turn, databasePath)
+      nextSeq = nextSequence(values, databasePath, context.length + 2)
+    }
+    const written = materializeEvents(
+      [...context, ...inputs], options.sessionId, nextSeq, now, createEventId, databasePath,
+    )
+    if (queuedMessageId !== undefined) {
+      const removed = db.prepare(`DELETE FROM session_message_queue WHERE message_id = ?
+        AND position = (SELECT MIN(position) FROM session_message_queue WHERE project_id = ? AND session_id = ?)
+        AND NOT EXISTS (SELECT 1 FROM session_queue_pauses WHERE project_id = ? AND session_id = ?)`)
+        .run(queuedMessageId, options.projectGroupId, options.sessionId, options.projectGroupId, options.sessionId)
+      if (removed.changes !== 1) throw new Error("队首消息已变更或队列已暂停")
+    }
+    insertEvents(db, options.projectGroupId, written, databasePath, table)
+    return written
+  }
 
   function appendTurnStartAndUserMessage(
     inputs: readonly [TurnStartEventInput, UserMessageEventInput],
@@ -212,30 +286,31 @@ export function createFileSessionEventLog(options: FileSessionEventLogOptions): 
       return withDatabase(databasePath, (db) => sessionTransaction(db, () => {
         db.exec(options.team ? CREATE_TEAM_EVENTS_TABLE : CREATE_EVENTS_TABLE)
         if (options.desktop) db.exec(MESSAGE_QUEUE_SCHEMA)
-        const values = readSessionEvents(db, options.projectGroupId, options.sessionId, databasePath, true, "all", table)
-        let nextSeq = 1
-        if (values.length === 0) {
-          if (inputs[0].turn !== 1) {
-            throw new Error(`无法创建 Session Event Log：首个 Turn 必须为 1（${databasePath}）。`)
-          }
-        } else {
-          validateNextTurn(values, inputs[0].turn, databasePath)
-          nextSeq = nextSequence(values, databasePath, context.length + 2)
-        }
-        const written = materializeEvents(
-          [...context, ...inputs], options.sessionId, nextSeq, now, createEventId, databasePath,
-        )
-        if (queuedMessageId !== undefined) {
-          const removed = db.prepare(`DELETE FROM session_message_queue WHERE message_id = ?
-            AND position = (SELECT MIN(position) FROM session_message_queue WHERE project_id = ? AND session_id = ?)
-            AND NOT EXISTS (SELECT 1 FROM session_queue_pauses WHERE project_id = ? AND session_id = ?)`)
-            .run(queuedMessageId, options.projectGroupId, options.sessionId, options.projectGroupId, options.sessionId)
-          if (removed.changes !== 1) throw new Error("队首消息已变更或队列已暂停")
-        }
-        insertEvents(db, options.projectGroupId, written, databasePath, table)
+        const written = writeTurnBatch(db, inputs, context, queuedMessageId)
         onCommit?.(db)
         return written
       }))
+    })
+  }
+
+  /**
+   * 在同一个事务内读取通知、标记来源并提交给指定的事件写入操作。
+   * @param read 消费未读项并生成用户消息的同步回调。
+   * @param write 使用当前事务写入通知事件的操作。
+   * @returns 提交结果；无通知时回滚并返回 undefined。
+   * @throws Error 回调或持久化失败时回滚并传播错误。
+   */
+  function writeTeamNotification<T>(
+    read: (db: DatabaseSync) => UserMessageEventInput | undefined,
+    write: (db: DatabaseSync, input: UserMessageEventInput) => T,
+  ): Promise<T | undefined> {
+    return writeExistingLog((db) => {
+      const input = read(db)
+      if (input === undefined) throw emptyNotification
+      return write(db, { ...input, origin: "team_issue" })
+    }, TEAM_NOTIFICATION_LOCK_TIMEOUT_MS).catch((error: unknown) => {
+      if (error !== emptyNotification) throw error
+      return undefined
     })
   }
 
@@ -251,11 +326,29 @@ export function createFileSessionEventLog(options: FileSessionEventLogOptions): 
       if (input.type === "assistant/block_start" || input.type === "assistant/block_delta") {
         throw new Error("Assistant 流片段只能在内存中发布")
       }
-      return (await append([input], "tail"))[0]
+      return (await writeExistingLog((db) => writeEvents(db, [input], "tail")))[0]
     },
-    appendAssistantResponse: (blocks, message) => append([...blocks, message], "tail"),
-    appendMcpToolChanges: (inputs) => inputs.length === 0 ? Promise.resolve([]) : append(inputs),
+    appendAssistantResponse: (blocks, message) => {
+      const inputs = [...blocks, message]
+      return writeExistingLog((db) => writeEvents(db, inputs, "tail"))
+    },
+    appendMcpToolChanges: (inputs) => inputs.length === 0 ? Promise.resolve([]) : writeExistingLog((db) => writeEvents(db, inputs, "all")),
     appendTurnStartAndUserMessage,
+    appendTeamNotification: (turn, read) => writeTeamNotification(read, (db, input) => {
+      if (input.type !== "user/message" || !isPositiveSafeInteger(turn) || input.turn !== turn) {
+        throw new Error(`Session 协作通知与目标 Turn 不匹配：${databasePath}`)
+      }
+      const [latest] = readSessionEvents(db, options.projectGroupId, options.sessionId, databasePath, true, "turn", table)
+      if (!isRecord(latest) || latest.type !== "turn/start" || latest.turn !== turn) {
+        throw new Error(`Session 协作通知需要活动的 Turn ${turn}：${databasePath}`)
+      }
+      return writeEvents(db, [input], "tail")[0] as UserMessageEvent
+    }),
+    appendTeamNotificationTurn: (start, read) => writeTeamNotification(read, (db, input) => {
+      const inputs = [start, input] as const
+      validateTurnBatch(inputs, databasePath)
+      return writeTurnBatch(db, inputs) as [TurnStartEvent, UserMessageEvent]
+    }),
   }
 }
 
@@ -280,13 +373,14 @@ function runSerializedWrite<T>(key: string, operation: () => Promise<T>): Promis
  * 打开数据库并在操作完成后关闭连接。
  * @param path 数据库绝对路径。
  * @param operation 使用连接的同步操作。
+ * @param timeout SQLite 等待其他连接释放锁的毫秒数。
  * @returns 操作结果。
  * @throws Error 当数据库无法打开时抛出。
  */
-function withDatabase<T>(path: string, operation: (db: DatabaseSync) => T): T {
+function withDatabase<T>(path: string, operation: (db: DatabaseSync) => T, timeout?: number): T {
   let db: DatabaseSync
   try {
-    db = new DatabaseSync(path)
+    db = new DatabaseSync(path, { timeout })
   } catch (error) {
     throw new Error(`无法打开 Session Event Log 数据库：${path}`, { cause: error })
   }
@@ -304,20 +398,21 @@ function withDatabase<T>(path: string, operation: (db: DatabaseSync) => T): T {
  * @param sessionId Session ID。
  * @param path 错误定位用的数据库路径。
  * @param allowMissing 是否允许新 Session 没有日志。
- * @param history 完整读取，或只读取末尾事件以分配单条追加的序号。
+ * @param history 读取完整历史、末尾事件或最后一条 Turn 起止事件。
  * @param table 当前角色对应的独立事件表。
  * @returns 按 seq 排序的事件值。
  * @throws Error 当表、日志或事件内容无效时抛出。
  */
 function readSessionEvents(
   db: DatabaseSync, projectGroupId: string, sessionId: string, path: string,
-  allowMissing = false, history: "all" | "tail" = "all",
+  allowMissing = false, history: "all" | "tail" | "turn" = "all",
   table: "session_events" | "team_session_events" = "session_events",
 ): unknown[] {
   let rows: Array<Record<string, unknown>>
   try {
+    const filter = history === "turn" ? " AND type IN ('turn/start', 'turn/end')" : ""
     rows = db.prepare(`SELECT seq, event_id, type, created_at, event_json
-      FROM ${table} WHERE project_group_id = ? AND session_id = ? ORDER BY seq ${history === "tail" ? "DESC LIMIT 1" : "ASC"}`)
+      FROM ${table} WHERE project_group_id = ? AND session_id = ?${filter} ORDER BY seq ${history === "all" ? "ASC" : "DESC LIMIT 1"}`)
       .all(projectGroupId, sessionId) as Array<Record<string, unknown>>
   } catch (error) {
     throw new Error(`无法读取 Session Event Log：${path}`, { cause: error })
@@ -326,7 +421,7 @@ function readSessionEvents(
     throw new Error(`Session Event Log不存在或无法访问：${path}（${projectGroupId}/${sessionId}）`)
   }
   return rows.map((row, index) => {
-    const position = history === "tail" ? "末尾事件" : `第 ${index + 1} 条`
+    const position = history === "tail" ? "末尾事件" : history === "turn" ? "最后一条 Turn 起止事件" : `第 ${index + 1} 条`
     if (typeof row.event_json !== "string") {
       throw new Error(`Session Event Log ${position}内容无效：${path}`)
     }
@@ -341,6 +436,9 @@ function readSessionEvents(
       || value.type !== row.type || value.createdAt !== row.created_at || value.sessionId !== sessionId
     ) {
       throw new Error(`Session Event Log ${position}索引与事件内容不一致：${path}`)
+    }
+    if (value.type === "user/message" && value.origin !== undefined && value.origin !== "team_issue") {
+      throw new Error(`Session Event Log ${position}用户消息来源无效：${path}`)
     }
     return value
   })

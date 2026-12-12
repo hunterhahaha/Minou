@@ -53,23 +53,18 @@
   "version": 2,
   "mcpServers": [],
   "runtime": { "userMessageMode": "queue" },
-  "teamWakeup": {
-    "unreadThreshold": 3,
-    "pollingInterval": 60,
-    "wakeupCooldown": 60,
-    "unconsumedWakeupAlertThreshold": 2
-  },
+  "teamWakeup": { "pollingInterval": 60 },
   "mxcEnvironment": { "mode": "sdk-default", "excludedVariables": [] }
 }
 ```
 
 当前顶层允许 `version`、`mcpServers`、`runtime`、`teamWakeup` 和 `mxcEnvironment`。`runtime` 只允许 `userMessageMode`，校验器接受 `insert` 或 `queue`。桌面对话使用运行中消息队列。模型、API Key、默认模型和对话 Sandbox Mode 有独立的存储。
 
-### Team 唤醒
+### Team 轮询
 
-`teamWakeup` 包含四个安全整数。轮询间隔与冷却以秒计，下限为 30。未读阈值和连续未消费提醒阈值下限为 0。已有字段缺项或值无效时，启动报告 `config.json` 路径。
+`teamWakeup` 仅包含 `pollingInterval`，单位为秒，接受不小于 30 的安全整数。字段缺失、存在额外字段或值无效时，启动报告 `config.json` 路径。
 
-「设置 → 团队协作」读取主进程当前生效的参数。Team、MCP 和 MXC 使用同一文件写入队列，每次读取最新配置后原子保存各自的字段。Team 保存成功后立即应用，空闲成员按新的间隔重新安排轮询。手工编辑文件后，在下次启动时读取并校验。
+「设置 → 团队协作」读取主进程当前生效的间隔。Team、MCP 和 MXC 使用同一文件写入队列，每次读取最新配置后原子保存各自的字段。Team 保存成功后重排空闲 Router 和成员的轮询。手工编辑文件后，在下次启动时读取并校验。
 
 ### MXC 环境设置
 
@@ -270,7 +265,9 @@ project_group_id, session_id, seq, event_id, type, created_at, event_json
 
 桌面普通会话、Team Router 和 CLI 使用各自数据库中的 `session_events`，Team 成员使用 `team_session_events`。所有入口均以 `assistant/block_end` 保存完整内容块，块开始与增量在活动 Step 中通过内存发布，不占用持久化序号。已结束的块可独立用于重启恢复。
 
-桌面 Team 成员的名称保存在 `team_members.name`，`team_member_names` 以 `(workspace_id, name)` 为联合主键映射成员会话 ID。名称去掉首尾空白后按大小写精确匹配，成员关闭后名称仍保留。创建事务先插入名称映射，再写成员、可选首条任务及协作事件。名称冲突由 SQLite 返回，任何写入失败都会回滚整个事务。该表结构随新库初始化。
+桌面 `team_workspaces` 保存 Router 与 Workspace 身份，`team_members` 保存成员名称、描述、身份提示词及创建时继承的模型和权限。两类会话都保存调度状态与可用的中断原因、时间和 Turn。`team_member_names` 以 `(workspace_id, name)` 映射成员会话 ID。名称去掉首尾空白后按大小写精确匹配，`Router` 为定向接收标识，成员关闭后原名称仍保留。成员和匹配的历史未读在同一事务创建。
+
+`team_issues` 以 `(workspace_id, issue_id)` 保存五类 Issue，Workspace 内编号从 0 递增。任务记录当前状态、归属、优先级、打回次数和最近提交。交付和验收保留发生时的作者、接收人和关联编号。`team_issue_unread` 以 `(workspace_id, recipient_id, issue_id)` 唯一定位未读项，写入与 Issue 操作一起提交，消费与带 `team_issue` 来源的 `user/message` 一起提交。表结构随新库初始化。字段与事务以 [TeamStore](../runtime/session/src/team-store.ts) 为准。
 
 含 Composer 文件引用的 `user/message` 在 `message.content` 中保存含绝对路径的模型文本，并在同一事件的 `message.fileReferences` 中保存项目、关联目录、相对路径、绝对路径、文件名和正文中的 UTF-16 偏移。历史页面根据偏移渲染可点击的标签。引用保存于现有事件载荷中，草稿仍是 Renderer 内存状态。
 

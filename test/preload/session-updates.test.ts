@@ -114,19 +114,30 @@ async function main(): Promise<void> {
   const invalidState = createSessionApi({ invoke: async () => ({ ...control, revision: -1 }) })
   await assert.rejects(invalidState.updateSessionSettings("default", "s", { model: control.currentModel }), /无效/)
   const teamHandlers = new Map<string, (event: unknown, payload: unknown) => void>()
-  const teamCalls: string[] = []
+  const teamCalls: unknown[][] = []
+  const member = { sessionId: "member", name: "审阅", description: "审阅实现", status: "interrupted" }
   const teamApi = createSessionApi({
-    invoke: async (channel) => {
-      teamCalls.push(channel)
-      if (channel === TEAM_SESSION_CHANNELS.list) return [{ sessionId: "member", name: "审阅" }]
+    invoke: async (channel, ...args) => {
+      teamCalls.push([channel, ...args])
+      if (channel === TEAM_SESSION_CHANNELS.list) return [member]
     },
     on: (channel, handler) => { teamHandlers.set(channel, handler) },
     removeListener: (channel) => { teamHandlers.delete(channel) },
   })
-  assert.deepEqual(await teamApi.listTeamMembers("default", "router"), [{ sessionId: "member", name: "审阅" }])
+  assert.deepEqual(await teamApi.listTeamMembers("default", "router"), [member])
+  await teamApi.recoverTeamMember("default", "router", "member")
   await teamApi.subscribeTeamSession("default", "router", "member")
   await teamApi.unsubscribeTeamSession("default", "router", "member")
-  assert.deepEqual(teamCalls, [TEAM_SESSION_CHANNELS.list, TEAM_SESSION_CHANNELS.subscribe, TEAM_SESSION_CHANNELS.unsubscribe])
+  assert.deepEqual(teamCalls, [
+    [TEAM_SESSION_CHANNELS.list, "default", "router"],
+    [TEAM_SESSION_CHANNELS.recover, "default", "router", "member"],
+    [TEAM_SESSION_CHANNELS.subscribe, "default", "router", "member"],
+    [TEAM_SESSION_CHANNELS.unsubscribe, "default", "router", "member"],
+  ])
+  const invalidRecovery = createSessionApi({ invoke: async () => ({ ok: true }) })
+  await assert.rejects(invalidRecovery.recoverTeamMember("default", "router", "member"), /恢复确认无效/)
+  const failedRecovery = createSessionApi({ invoke: async () => { throw new Error("成员恢复超时") } })
+  await assert.rejects(failedRecovery.recoverTeamMember("default", "router", "member"), /成员恢复超时/)
   const teamUpdates: SessionUpdate[] = []
   const cancelTeam = teamApi.onTeamSessionUpdate((value) => teamUpdates.push(value))
   teamHandlers.get(TEAM_SESSION_CHANNELS.update)?.({ private: true }, update)
@@ -135,7 +146,8 @@ async function main(): Promise<void> {
   assert.equal(teamHandlers.has(SESSION_IPC_CHANNELS.update), false)
   cancelTeam()
   assert.equal(teamHandlers.size, 0)
-  for (const invalid of [[null], ["member"], [{ sessionId: "member" }], [{ sessionId: "member", name: " " }]]) {
+  for (const invalid of [[null], ["member"], [{ sessionId: "member" }], [{ ...member, name: " " }],
+    [{ ...member, status: "waiting" }], [{ ...member, description: "😺".repeat(51) }], [{ ...member, identityPrompt: "private" }]]) {
     await assert.rejects(createSessionApi({ invoke: async () => invalid }).listTeamMembers("default", "router"), /无效/)
   }
   console.log("session-updates.test.ts: Session 传输与订阅断言通过")

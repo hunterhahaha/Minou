@@ -62,6 +62,7 @@ async function testCreateReadAppend(root: string): Promise<void> {
   await assert.rejects(log.readEvents(), /数据库不存在/)
   const first = await log.appendTurnStartAndUserMessage(turnBatch(1))
   assert.deepEqual(first.map((event) => event.seq), [1, 2])
+  assert.equal(first[1].origin, undefined)
   assert.deepEqual(await log.readEvents(), first)
   const end = await log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" })
   assert.equal(end.seq, 3)
@@ -168,6 +169,102 @@ async function testTurnBatch(root: string): Promise<void> {
   }))
   await assert.rejects(duplicate.appendTurnStartAndUserMessage(turnBatch(1)), /无法追加/)
   await assert.rejects(duplicate.readEvents(), /不存在或无法访问/)
+}
+
+/**
+ * 验证 Router 与 member 的通知消费、回滚、开轮配对和重开后的历史。
+ * @param root 当前测试使用的隔离临时目录。
+ * @returns 两种事件表的通知事务断言完成。
+ * @throws Error 断言或临时存储操作失败时传播。
+ */
+async function testTeamNotificationTransactions(root: string): Promise<void> {
+  for (const team of [false, true]) {
+    const options = await fixture(root, team ? "notification-member" : "notification-router", FIRST_PROJECT_ID, { team, desktop: true })
+    await initializeSessionEventDatabase(options.databasePath, true)
+    const log = createFileSessionEventLog(options)
+    const table = team ? "team_session_events" : "session_events"
+    const db = new DatabaseSync(options.databasePath)
+    try {
+      db.exec("CREATE TABLE IF NOT EXISTS test_unread_notification (id TEXT PRIMARY KEY) STRICT")
+      const insertUnread = db.prepare("INSERT INTO test_unread_notification VALUES (?)")
+      const unreadIds = db.prepare("SELECT id FROM test_unread_notification ORDER BY id")
+      const [start] = turnBatch(1)
+      const [nextStart] = turnBatch(2)
+
+      /**
+       * 用日志传入的连接删除伪队首并生成一条通知消息。
+       * @param connection 日志当前事务的连接。
+       * @param turn 通知进入的 Turn 编号。
+       * @returns 通知输入，队列为空时返回 undefined。
+       * @throws Error 当伪队列读写失败时抛出。
+       */
+      const consume = (connection: DatabaseSync, turn: number): UserMessageEventInput | undefined => {
+        const row = connection.prepare("SELECT id FROM test_unread_notification ORDER BY id LIMIT 1").get()
+        if (typeof row?.id !== "string") return undefined
+        connection.prepare("DELETE FROM test_unread_notification WHERE id = ?").run(row.id)
+        return turnBatch(turn, row.id)[1]
+      }
+
+      assert.equal(await log.appendTeamNotificationTurn(start, (connection) => consume(connection, 1)), undefined)
+      assert.deepEqual(await log.readEvents(true), [])
+      insertUnread.run("first-notification")
+      assert.equal(await log.appendTeamNotificationTurn(start, (connection) => {
+        assert.ok(consume(connection, 1))
+        return undefined
+      }), undefined)
+      assert.deepEqual(unreadIds.all().map((row) => row.id), ["first-notification"])
+      await assert.rejects(log.appendTeamNotificationTurn(start, (connection) => consume(connection, 2)), /批次编号无效/)
+      await assert.rejects(log.appendTeamNotificationTurn(nextStart, (connection) => consume(connection, 2)), /首个 Turn 必须为 1/)
+
+      const insertFailure = `CREATE TRIGGER test_notification_insert_failure BEFORE INSERT ON ${table}
+        WHEN NEW.type = 'user/message' AND json_extract(NEW.event_json, '$.origin') = 'team_issue'
+        BEGIN SELECT RAISE(ABORT, 'simulated notification insert failure'); END`
+      db.exec(insertFailure)
+      await assert.rejects(log.appendTeamNotificationTurn(start, (connection) => consume(connection, 1)), /无法追加 Session Event/)
+      assert.deepEqual(await log.readEvents(true), [])
+      assert.deepEqual(unreadIds.all().map((row) => row.id), ["first-notification"])
+      db.exec("DROP TRIGGER test_notification_insert_failure")
+
+      const opened = await log.appendTeamNotificationTurn(start, (connection) => consume(connection, 1))
+      assert.ok(opened)
+      assert.deepEqual(opened.map(({ seq, type, turn }) => [seq, type, turn]), [[1, "turn/start", 1], [2, "user/message", 1]])
+      assert.equal(opened[1].origin, "team_issue")
+      assert.equal(opened[1].message.id, "first-notification")
+      assert.deepEqual(unreadIds.all(), [])
+
+      insertUnread.run("active-notification")
+      await assert.rejects(log.appendTeamNotificationTurn(nextStart, (connection) => consume(connection, 2)), /尚未完整结束/)
+      await assert.rejects(log.appendTeamNotification(2, (connection) => consume(connection, 2)), /需要活动的 Turn 2/)
+      await assert.rejects(log.appendTeamNotification(1, (connection) => consume(connection, 2)), /目标 Turn 不匹配/)
+      db.exec(insertFailure)
+      await assert.rejects(log.appendTeamNotification(1, (connection) => consume(connection, 1)), /无法追加 Session Event/)
+      assert.deepEqual(await log.readEvents(), opened)
+      assert.deepEqual(unreadIds.all().map((row) => row.id), ["active-notification"])
+      db.exec("DROP TRIGGER test_notification_insert_failure")
+
+      const reopened = createFileSessionEventLog(options)
+      const [active, empty, ended] = await Promise.all([
+        log.appendTeamNotification(1, (connection) => consume(connection, 1)),
+        reopened.appendTeamNotification(1, (connection) => consume(connection, 1)),
+        log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" }),
+      ])
+      assert.ok(active)
+      assert.equal(active.seq, 3)
+      assert.equal(active.origin, "team_issue")
+      assert.equal(active.message.id, "active-notification")
+      assert.equal(empty, undefined)
+      assert.equal(ended.seq, 4)
+      assert.deepEqual(unreadIds.all(), [])
+      assert.equal(await reopened.appendTeamNotificationTurn(nextStart, (connection) => consume(connection, 2)), undefined)
+      assert.deepEqual(await reopened.readEvents(), [...opened, active, ended])
+
+      db.prepare(`UPDATE ${table} SET event_json = json_set(event_json, '$.origin', 'unknown')
+        WHERE project_group_id = ? AND session_id = ? AND seq = 2`).run(options.projectGroupId, options.sessionId)
+      await assert.rejects(reopened.readEvents(), /第 2 条用户消息来源无效/)
+    } finally {
+      db.close()
+    }
+  }
 }
 
 /**
@@ -351,6 +448,7 @@ async function main(): Promise<void> {
     await testConcurrentAppend(root)
     await testIsolation(root)
     await testTurnBatch(root)
+    await testTeamNotificationTransactions(root)
     await testReadFailures(root)
     await testAppendFailures(root)
     await testSequenceFailures(root)

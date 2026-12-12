@@ -136,7 +136,7 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
       databasePath: eventsPath,
       metaDatabasePath: identity?.role === "member" ? eventsPath : options.configPaths.metaDatabasePath,
       systemPrompt: identity?.role === "router" ? ROUTER_PROMPT
-        : identity?.role === "member" ? MEMBER_PROMPT
+        : identity?.role === "member" ? [MEMBER_PROMPT, identity.identityPrompt].filter(Boolean).join("\n\n")
         : options.sessionRuntime.systemPrompt,
       global: options.sessionRuntime.global,
       onStateChanged,
@@ -198,10 +198,10 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
   }
   await options.app.whenReady()
   if (disposingProcesses) return
+  sessionDispatch.restore()
   options.tray?.start()
   options.windows.createMainWindow()
   started = true
-  sessionDispatch.restore()
 }
 
 export { initializeConfigFiles } from "./config-files.ts"

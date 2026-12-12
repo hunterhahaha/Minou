@@ -12,9 +12,14 @@ const { saveModel, saveProvider } = require("../../dist/src/main/provider-store.
 const { SessionRuntimeGlobal } = require("../../dist/src/main/session-runtime-global.js")
 const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js")
 const { SESSION_IPC_CHANNELS, STARTUP_DATA_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS } = require("../../dist/src/preload/session-api.js")
+const { SessionRuntime } = require("../../dist/runtime/agent/src/session-runtime.js")
 const { TeamStore } = require("../../dist/runtime/session/src/team-store.js")
 const { ToolRegistry, RenderRegistry } = require("../../dist/runtime/tools/src/tool-registry.js")
 
+const offlineModel = { providerId: "offline", modelId: "team-test", protocol: "responses", name: "离线模型", reasoningLevel: "medium" }
+const memberName = "离线审阅"
+const memberDescription = "审阅桌面团队回归"
+const memberIdentityPrompt = "Electron Team 离线审阅夹具"
 let window, profile
 let failed = false
 app.on("window-all-closed", () => {})
@@ -119,6 +124,130 @@ async function capture(name) {
   await writeFile(join(process.cwd(), "dist", name + ".png"), (await window.webContents.capturePage()).toPNG())
 }
 
+/** 发出一次离线模型工具调用，让下一步读取实际工具结果。 */
+function* toolReply(name, toolCallId, args) {
+  yield { type: "block_start", index: 0, blockType: "tool_call" }
+  yield { type: "block_end", index: 0, block: { type: "tool_call", name, toolCallId, arguments: args } }
+  yield { type: "stream_end", completion: "tool_calls" }
+}
+
+/** 从 Router 页面走完整恢复链路，验证真实日志错误及同项目的团队隔离。 */
+async function assertMemberRecovery({ projectMember, projectChat, store, databasePath, recoveryRequests }) {
+  const { projectId, routerId, sessionId } = projectMember
+  const recoverArgs = [projectId, routerId, sessionId]
+  const openDialog = async () => {
+    await click('[aria-label="团队成员"]')
+    await until("中断成员恢复按钮", () => evaluate("!!document.querySelector('.team-member-recover')"))
+    assert.deepEqual(await evaluate(`(() => {
+      const row = document.querySelector('.team-member-row')
+      const status = row.querySelector('[data-status]')
+      return [row.querySelector('.team-member-open').textContent, row.querySelector('.team-member-info p').textContent,
+        status.dataset.status, status.textContent, row.querySelector('.team-member-recover').getAttribute('aria-label')]
+    })()`), [memberName, memberDescription, "interrupted", "异常中断", `恢复成员 ${memberName}`])
+  }
+  assert.equal(store.transitionStatus(projectMember, "idle", { status: "interrupted", reason: "桌面恢复夹具" }), true)
+  await openDialog()
+  await capture("team-member-recovery-ready")
+
+  const originalRepair = SessionRuntime.prototype.repairSession
+  let releaseRepair
+  const holdRepair = new Promise((done) => { releaseRepair = done })
+  let repairs = 0
+  SessionRuntime.prototype.repairSession = async function () {
+    if (this.sessionId === sessionId) {
+      repairs++
+      await holdRepair
+    }
+    return originalRepair.call(this)
+  }
+  const requestsBefore = recoveryRequests.length
+  try {
+    await evaluate(`(() => {
+      const button = document.querySelector('.team-member-recover')
+      button.focus()
+      button.click()
+      button.click()
+    })()`)
+    await until("恢复请求已进入实际 Runtime 且按钮忙碌", async () => repairs === 1 &&
+      await evaluate(`(() => {
+        const button = document.querySelector('.team-member-recover')
+        return button.getAttribute('aria-busy') === 'true' && button.getAttribute('aria-disabled') === 'true' &&
+          button.textContent === '恢复中…'
+      })()`))
+    await click(".team-member-recover")
+    await evaluate(`window.minou.listTeamMembers(${JSON.stringify(projectId)}, ${JSON.stringify(routerId)})`)
+    assert.deepEqual(recoveryRequests.slice(requestsBefore), [recoverArgs])
+    assert.equal(store.status(projectMember), "interrupted")
+    releaseRepair()
+    await until("恢复成功后移除按钮并把焦点交给成员入口", () => evaluate(`
+      document.querySelector('.team-member-row [data-status="idle"]')?.textContent === '空闲' &&
+      !document.querySelector('.team-member-recover') && document.activeElement?.classList.contains('team-member-open')`))
+    assert.equal(repairs, 1)
+    assert.equal(store.status(projectMember), "idle")
+    assert.equal(store.interruption(projectMember), undefined)
+  } finally {
+    releaseRepair()
+    SessionRuntime.prototype.repairSession = originalRepair
+  }
+  await click('[aria-label="关闭团队成员"]')
+
+  assert.equal(store.transitionStatus(projectMember, "idle", { status: "interrupted", reason: "日志损坏夹具" }), true)
+  const db = new DatabaseSync(databasePath)
+  const key = [projectId, sessionId, 1]
+  const event = db.prepare("SELECT event_json FROM team_session_events WHERE project_group_id = ? AND session_id = ? AND seq = ?").get(...key)
+  const updateEvent = db.prepare("UPDATE team_session_events SET event_json = ? WHERE project_group_id = ? AND session_id = ? AND seq = ?")
+  try {
+    assert.ok(event, "失败场景使用已有的真实成员历史")
+    assert.equal(Number(updateEvent.run("{", ...key).changes), 1)
+    await openDialog()
+    await click(".team-member-recover")
+    await until("恢复失败显示具体日志原因并允许重试", () => evaluate(`(() => {
+      const error = document.querySelector('.team-member-row [role=alert]')?.textContent ?? ''
+      return /恢复失败.*不是有效 JSON/.test(error) && !error.includes('Error invoking remote method') &&
+        document.querySelector('.team-member-recover')?.getAttribute('aria-disabled') === 'false' &&
+        document.querySelector('.team-member-row [data-status="interrupted"]')?.textContent === '异常中断'
+    })()`))
+    assert.equal(store.status(projectMember), "interrupted")
+    const originalSize = window.getContentSize()
+    window.setContentSize(480, 680)
+    try {
+      await until("窄窗恢复错误与操作完整可见", () => evaluate(`(() => {
+        const dialog = document.querySelector('[aria-labelledby="team-members-title"]')
+        const error = dialog.querySelector('[role=alert]')
+        const action = dialog.querySelector('.team-member-recover')
+        return innerWidth === 480 && error.scrollWidth <= error.clientWidth + 1 &&
+          action.getBoundingClientRect().right < dialog.getBoundingClientRect().right
+      })()`))
+      await capture("team-member-recovery-error")
+    } finally { window.setContentSize(...originalSize) }
+    await click('[aria-label="关闭团队成员"]')
+  } finally {
+    try {
+      if (event) updateEvent.run(event.event_json, ...key)
+    } finally { db.close() }
+  }
+
+  const navigateToSession = async (id, kind) => {
+    const hash = `#/sessions/${encodeURIComponent(projectId)}/${encodeURIComponent(id)}`
+    await evaluate(`location.hash = ${JSON.stringify(hash)}`)
+    await until("切到参与恢复权限检查的会话", async () => await sessionKind(kind) &&
+      await evaluate(`location.hash === ${JSON.stringify(hash)} &&
+        document.querySelector('.chat-page')?.dataset.sessionId === ${JSON.stringify(id)}`))
+  }
+  await navigateToSession(projectChat, "ordinary")
+  await assert.rejects(evaluate(`window.minou.recoverTeamMember(...${JSON.stringify(recoverArgs)})`), /所属 Router 页面/)
+
+  const { sessionId: otherRouter } = await evaluate(`window.minou.startTeamSession(${JSON.stringify(projectId)},
+    ${JSON.stringify({ model: offlineModel, content: [{ type: "text", text: "同项目团队隔离验证" }] })})`)
+  await navigateToSession(otherRouter, "router")
+  const otherIdentity = store.identity(projectId, otherRouter)
+  assert.notEqual(otherIdentity.workspaceId, projectMember.workspaceId)
+  await assert.rejects(evaluate(`window.minou.recoverTeamMember(${JSON.stringify(projectId)},
+    ${JSON.stringify(otherRouter)}, ${JSON.stringify(sessionId)})`), /成员不属于当前团队/)
+  assert.equal(store.status(projectMember), "interrupted")
+  await until("隔离场景 Router 已完成", () => store.status(otherIdentity) === "idle")
+}
+
 async function main() {
   profile = await mkdtemp(join(tmpdir(), "minou-electron-team-"))
   app.setPath("userData", join(profile, "electron"))
@@ -128,6 +257,7 @@ async function main() {
     supportsReasoning: true, reasoningLevels: ["medium"], contextWindow: 128000, maxOutputTokens: 4096 })
   const failures = []
   const delivered = []
+  const recoveryRequests = []
   const gatedMembers = new Map()
   let releaseRouterReply
   let indexQueries = 0
@@ -140,26 +270,37 @@ async function main() {
     async *stream(request) {
       const history = request.context.history
       const latestUser = history?.events.filter((event) => event.type === "user/message").at(-1)
-      if (history?.system.includes("You are the Team Router") &&
-          latestUser?.content[0]?.text.includes("创建成员") &&
-          !history.events.some((event) => event.seq > latestUser.seq && event.type === "tool/result")) {
-        yield { type: "block_start", index: 0, blockType: "tool_call" }
-        yield { type: "block_end", index: 0, block: { type: "tool_call", name: "communication",
-          toolCallId: "member-create", arguments: { event: "create_session", name: "离线审阅", session_info: "离线成员任务" } } }
-        yield { type: "stream_end", completion: "tool_calls" }
-        return
+      const userText = latestUser?.content[0]?.text ?? ""
+      const issueText = latestUser?.content.find(({ text }) => text.startsWith("工作区 Issue 通知"))?.text
+      const create = userText === "独立工作，创建成员" || userText === "项目工作，创建成员"
+      const assignment = /^成员续跑 (\S+) (.+)$/.exec(userText)
+      if (create || assignment) {
+        assert.ok(request.tools.some(({ name }) => name === "team_member_create"), "离线 Router 可用成员管理工具")
+        assert.ok(request.tools.some(({ name }) => name === "issue_publish"), "离线 Router 可用 Issue 发布工具")
+        const results = history.events.filter(({ seq, type }) => seq > latestUser.seq && type === "tool/result")
+        if (create) {
+          const createId = "member-create-" + latestUser.seq
+          const created = results.find(({ toolCallId }) => toolCallId === createId)
+          if (!created) {
+            yield* toolReply("team_member_create", createId, { name: memberName, description: memberDescription, identityPrompt: memberIdentityPrompt })
+            return
+          }
+          assert.equal(created.isError, false, JSON.stringify(created.content))
+        }
+        const notifyId = "member-notify-" + latestUser.seq
+        const published = results.find(({ toolCallId }) => toolCallId === notifyId)
+        if (!published) {
+          yield* toolReply("issue_publish", notifyId, { type: "notification", title: "离线任务",
+            content: assignment?.[2] ?? "离线成员任务", mentions: [assignment?.[1] ?? memberName] })
+          return
+        }
+        assert.equal(published.isError, false, JSON.stringify(published.content))
       }
-      const assignment = /^成员续跑 (\S+) (.+)$/.exec(latestUser?.content[0]?.text ?? "")
-      if (history?.system.includes("You are the Team Router") && assignment &&
-          !history.events.some((event) => event.seq > latestUser.seq && event.type === "tool/result")) {
-        yield { type: "block_start", index: 0, blockType: "tool_call" }
-        yield { type: "block_end", index: 0, block: { type: "tool_call", name: "communication",
-          toolCallId: "member-assign-" + latestUser.seq, arguments: { event: "send_message", name: assignment[1], message: assignment[2] } } }
-        yield { type: "stream_end", completion: "tool_calls" }
-        return
-      }
-      if (history?.system.includes("You are a Team Session")) {
-        const task = latestUser.content[0].text
+      if (issueText !== undefined) {
+        assert.ok(history.system.includes(memberIdentityPrompt), "成员模型收到持久化身份提示词")
+        const preview = /^预览：[ \t]*(.+)$/m.exec(issueText)
+        assert.ok(preview, "离线成员场景来自 Issue 正文预览")
+        const task = preview[1].trim()
         if (task !== "离线成员任务") await new Promise((done) => gatedMembers.set(task, done))
         const fragments = task === "可见成员压力" ? 600 : 200
         yield { type: "block_start", index: 0, blockType: "text" }
@@ -175,7 +316,7 @@ async function main() {
         return
       }
       yield { type: "block_start", index: 0, blockType: "text" }
-      if (latestUser?.content[0]?.text === "独立工作，创建成员") {
+      if (userText === "独立工作，创建成员") {
         yield { type: "block_delta", index: 0, delta: { type: "text", text: "离线回复" } }
         await new Promise((done) => { releaseRouterReply = done })
       }
@@ -201,6 +342,7 @@ async function main() {
           if (override === "error") throw new Error("成员列表夹具错误")
           return []
         }
+        if (channel === TEAM_SESSION_CHANNELS.recover) recoveryRequests.push(args)
         if ([STARTUP_DATA_IPC_CHANNELS.listProjects, STARTUP_DATA_IPC_CHANNELS.listDefaultSessions].includes(channel)) indexQueries++
         if (channel === SESSION_IPC_CHANNELS.getSessionData && delayedHistory?.id === args[1]) {
           const hold = delayedHistory
@@ -278,10 +420,18 @@ async function main() {
   await until("Router 完整回复已提交", () => durableEvents("session_events", router).some(
     ({ type, block }) => type === "assistant/block_end" && block.type === "text" && block.text === "离线回复"))
   const store = new TeamStore(databasePath)
-  await until("成员执行完成", () => store.members().some((member) => member.routerId === router && store.status(member) === "idle"))
+  const findMember = (routerId) => store.identities().find((identity) => identity.routerId === routerId && identity.role === "member")
+  const waitForInitialMemberTurn = async (routerId) => {
+    await until("成员首次定向通知 Turn 执行完成", () => {
+      const identity = findMember(routerId)
+      return identity && store.status(identity) === "idle" &&
+        durableEvents("team_session_events", identity.sessionId).some(({ type }) => type === "turn/end")
+    })
+  }
+  await waitForInitialMemberTurn(router)
   assert.deepEqual(new Set((await evaluate("window.minou.listDefaultSessions()")).map((session) => session.sessionId)), new Set([chat, router]))
 
-  const member = store.members().find((item) => item.routerId === router)
+  const member = findMember(router)
   const memberUpdates = () => delivered.filter((update) => update.sessionId === member.sessionId)
   const deltaCount = (updates) => updates.flatMap((update) => update.streamEvents ?? [])
     .filter((event) => event.type === "assistant/block_delta").length
@@ -291,31 +441,34 @@ async function main() {
   const memberHas = (label) => evaluate("document.querySelector(" + JSON.stringify(memberPage) + ")?.textContent.includes(" + JSON.stringify(label) + ")")
   const listMembers = async () => {
     await evaluate("(() => { const entry = document.querySelector('[aria-label=团队成员]'); entry.focus(); entry.click() })()")
-    await until("成员选择按钮", () => evaluate("!!document.querySelector('.team-members-list button')"))
-    assert.equal(await evaluate("document.querySelector('.team-members-list button').textContent"), member.name)
-    assert.equal(await evaluate("document.querySelector('.team-members-list button').title"), member.name)
+    await until("成员选择按钮", () => evaluate("!!document.querySelector('.team-member-open')"))
+    assert.equal(await evaluate("document.querySelector('.team-member-open').textContent"), member.name)
+    assert.equal(await evaluate("document.querySelector('.team-member-open').title"), member.name)
   }
   const openMember = async () => {
     await listMembers()
-    await click(".team-members-list button")
+    await click(".team-member-open")
     await until("只读成员对话已挂载", hasMemberPage)
     assert.equal(await evaluate("document.querySelector(" + JSON.stringify(tab) + ")?.textContent"), member.name)
     assert.equal(await evaluate("!!document.querySelector(" + JSON.stringify(memberPage + " .composer") + ")"), false)
   }
-  const runMember = async (task) => {
-    await evaluate("window.minou.continueSession('default'," + JSON.stringify(router) + ", { content: [{ type: 'text', text: " +
-      JSON.stringify("成员续跑 " + member.name + " " + task) + " }] })")
+  const runMember = async (task, target = member) => {
+    const args = [target.projectId, target.routerId, { content: [{ type: "text", text: `成员续跑 ${target.name} ${task}` }] }]
+    await evaluate(`window.minou.continueSession(...${JSON.stringify(args)})`)
     await until("Router 已完成且成员等候流式闸门", async () => gatedMembers.has(task) &&
       await evaluate("document.querySelector('.chat-browser-chat .session-phase')?.classList.contains('phase-idle')"))
   }
-  const finishMember = async (task) => {
+  const finishMember = async (task, target = member) => {
     gatedMembers.get(task)()
-    await until("成员已完成", () => store.status(member) === "idle")
+    await until("成员已完成", () => store.status(target) === "idle")
   }
   assert.equal(memberUpdates().length, 0, "200 个片段的首次后台执行无窗口推送")
   const initialData = await evaluate("window.minou.getSessionData('default'," + JSON.stringify(member.sessionId) + ")")
   assert.deepEqual(initialData.streamEvents, [])
-  assert.ok(durableEvents("team_session_events", member.sessionId).some(
+  const initialEvents = durableEvents("team_session_events", member.sessionId)
+  assert.ok(initialEvents.some(({ type, origin, message }) => type === "user/message" && origin === "team_issue" &&
+    message.content[0]?.text.startsWith("工作区 Issue 通知") && /^预览：[ \t]*离线成员任务$/m.test(message.content[0].text)))
+  assert.ok(initialEvents.some(
     ({ type, block }) => type === "assistant/block_end" && block.type === "text" && block.text === "**离线成员任务**" + "流".repeat(200)))
   await listMembers()
   assert.equal(memberUpdates().length, 0)
@@ -491,7 +644,8 @@ async function main() {
   assert.equal(await editorText(), "")
   await type("项目工作，创建成员")
   const projectRouter = await send(projectId, "router")
-  await until("项目成员执行完成", () => store.members().some((member) => member.routerId === projectRouter && store.status(member) === "idle"))
+  await waitForInitialMemberTurn(projectRouter)
+  const projectMember = findMember(projectRouter)
   await assert.rejects(evaluate("window.minou.subscribeTeamSession(" + JSON.stringify(projectId) + "," +
     JSON.stringify(projectRouter) + "," + JSON.stringify(member.sessionId) + ")"), /不属于/)
   const projects = await evaluate("window.minou.listProjects()")
@@ -515,7 +669,8 @@ async function main() {
   await click(".sidebar-settings")
   await clickText(".settings-nav-option", "团队协作")
   const polling = "document.querySelector('input[name=pollingInterval]')"
-  await until("四项配置已加载", () => evaluate(`${polling}?.value === '60' && document.querySelectorAll('[aria-label="团队协作设置"] input').length === 4`))
+  await until("只加载轮询间隔设置", () => evaluate(`${polling}?.value === '60' && document.querySelectorAll('[aria-label="团队协作设置"] input').length === 1`))
+  assert.deepEqual(await evaluate("window.minou.getTeamWakeupConfig()"), { pollingInterval: 60 })
   const setPolling = (value) => evaluate(`(() => {
     const input = ${polling}
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)})
@@ -524,18 +679,23 @@ async function main() {
   const submit = '[aria-label="团队协作设置"] button[type=submit]'
   await setPolling("29")
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(submit)}).disabled`), true)
+  await assert.rejects(evaluate("window.minou.setTeamWakeupConfig({ pollingInterval: 29 })"), /配置无效/)
+  await assert.rejects(evaluate("window.minou.setTeamWakeupConfig({ pollingInterval: 30, unreadThreshold: 3 })"), /配置无效/)
   await setPolling("45")
   const originalConfig = await readFile(paths.configPath, "utf8")
   await writeFile(paths.configPath, "{")
   await click(submit)
   await until("保存失败提示", () => evaluate(`document.querySelector('[aria-label="团队协作设置"] [role=alert]')?.textContent.includes('无法保存')`))
   assert.equal(await evaluate(polling + ".value"), "45")
-  assert.equal((await evaluate("window.minou.getTeamWakeupConfig()")).pollingInterval, 60)
+  assert.deepEqual(await evaluate("window.minou.getTeamWakeupConfig()"), { pollingInterval: 60 })
   await writeFile(paths.configPath, originalConfig)
   await click(submit)
   await until("保存成功反馈", () => evaluate(`document.querySelector('[aria-label="团队协作设置"] [role=status]')?.textContent.includes('已保存')`))
-  assert.equal(JSON.parse(await readFile(paths.configPath, "utf8")).teamWakeup.pollingInterval, 45)
+  assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")).teamWakeup, { pollingInterval: 45 })
+  assert.deepEqual(await evaluate("window.minou.getTeamWakeupConfig()"), { pollingInterval: 45 })
   await click('[aria-label="关闭设置"]')
+  await runMember("保存设置后立即定向唤醒", projectMember)
+  await finishMember("保存设置后立即定向唤醒", projectMember)
   await click('[aria-label="切换深色外观"]')
   await click(".sidebar-toggle")
   window.setContentSize(420, 680)
@@ -549,20 +709,23 @@ async function main() {
   await click('[aria-label="团队成员"]')
   await until("成员查询失败提供重试", () => evaluate("[...document.querySelectorAll('[aria-labelledby=team-members-title] button')].some((node) => node.textContent === '重试')"))
   await clickText('[aria-labelledby=team-members-title] button', "重试")
-  await until("窄窗成员列表", () => evaluate("!!document.querySelector('.team-members-list button')"))
-  await click(".team-members-list button")
+  await until("窄窗成员列表", () => evaluate("!!document.querySelector('.team-member-open')"))
+  await click(".team-member-open")
   await until("窄窗成员记录可见", () => evaluate("!!document.querySelector('.chat-browser-pane .chat-page .final-answer')"))
   await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
   await writeFile(join(process.cwd(), "dist", "team-member-dark-narrow.png"), (await window.webContents.capturePage()).toPNG())
   await click(".chat-browser-chat-tab")
   await until("窄窗切回聊天卸载成员页", () => evaluate("!document.querySelector('.chat-browser-pane .chat-page')"))
   await click('[aria-label="团队成员"]')
-  await until("窄窗再次显示成员列表", () => evaluate("!!document.querySelector('.team-members-list button')"))
-  await click(".team-members-list button")
+  await until("窄窗再次显示成员列表", () => evaluate("!!document.querySelector('.team-member-open')"))
+  await click(".team-member-open")
   await until("窄窗从聊天重开原成员标签", () => evaluate("!!document.querySelector('.chat-browser-pane .chat-page .final-answer')"))
   assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab-item button[title]:not(.chat-browser-chat-tab)').length"), 1)
+  window.setContentSize(1200, 820)
+  await until("成员恢复截图使用宽窗", () => evaluate("innerWidth >= 900"))
+  await assertMemberRecovery({ projectMember, projectChat, store, databasePath, recoveryRequests })
   assert.deepEqual(failures, [])
-  console.log("electron-team-mode: 模式、真实首发、混合历史、成员摘要排除、重载、草稿、设置失败重试和聊天页头通过")
+  console.log("electron-team-mode: 模式、真实首发、成员流与历史、订阅与索引隔离、草稿、轮询设置和成员恢复通过")
 }
 
 const watchdog = setTimeout(() => { console.error("Team Mode Electron 夹具超过 60 秒"); app.exit(1) }, 60_000)

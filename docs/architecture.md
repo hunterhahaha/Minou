@@ -75,19 +75,21 @@ Composer 的 `@` 查询调用 [文件查看器 IPC](../src/main/file-explorer-ip
 
 聊天页头的「团队模式」通过 preload 的 `startTeamSession` 提交首条消息。主进程在首轮事件事务中保存 Router 与 Workspace 身份，返回会话、Turn 和 Workspace ID。历史查询的 `kind` 与首个实时事件携带的 `sessionKind` 都来自主进程识别的会话角色，Renderer 据此选中对应模式。普通聊天与 Router 共用 `SessionPage`、原会话路由、侧栏及搜索。列表索引从普通事件表生成，成员事件单独保存在 Team 事件表。
 
-Router 页头的「团队成员」通过可信会话 IPC 查询同一 Workspace 内的成员名称和会话 ID。列表和只读对话标签显示名称。工作台先登记接收，再按会话 ID 订阅成员并读取历史，将查询期间到达的事件按序号合并。主进程按项目、成员及窗口维护内存订阅，只向订阅窗口投递成员的事件、控制状态和错误。取消订阅、主文档重载、渲染进程退出或窗口销毁会移除对应订阅。
+Router 页头的「团队成员」通过可信会话 IPC 查询所属 Workspace 内的名称、描述和调度状态。选中成员可打开只读历史。工作台先订阅再读历史，按序号合并查询期间到达的事件。主进程按项目、成员及窗口维护订阅，取消订阅、主文档重载、渲染进程退出或窗口销毁时解除。
 
-Router 使用 `communication` 的 `create_session(name, session_info?)` 创建成员，以 `send_message(name, message)` 派单，以 `close_session(name)` 关闭成员。成员完成报告或请求授权时，Router 收到的消息包含发送者名称。黑板的 `mentions` 接收同一 Workspace 内其他未关闭成员的名称。宿主通过名称索引解析成员，随后用会话 ID 操作队列、黑板和 Runtime。
+Router 使用 `team_member_create` 建立成员身份，用 `issue_publish` 发布任务或通知。成员通过 `issue_update_task` 开始或认领任务，通过 `issue_record` 交付。任务发布者使用 `issue_record` 验收当前提交，Router 可以使用 `issue_manage_task` 按状态规则改派或关闭任务。两个角色可用 `issue_list` 浏览公开摘要，用 `issue_read` 读取有权限的详情。存储事务按持久 Workspace 和会话身份判断归属及权限，交付和验收正文的访问者来自记录写入时的作者和接收人。详细状态及投递规则见 [Team Issue 协作开发设计](team-issue-design.md)。
 
-Router 的独立系统提示词要求首次派单列出当前 Workspace 内其他未关闭成员的准确名称，并将代码修改交给成员。Router 通过现有 `shell` 工具核对改动、运行测试与构建。检查和验收是提示词规定的用途，实际执行权限由现有会话沙箱和审批流程控制。
+Router 的系统提示词要求划分写入范围，派发后依靠通知跟进。成员的持久 `identityPrompt` 追加至成员基础提示词。需要决策时使用定向通知，成员开始任务前须取得处理资格。Router 使用现有 `shell` 检查结果，执行权限继续由会话沙箱及审批判断。
 
 成员标签与普通聊天共用对话记录组件，缓存和更新通道独立。切走或收起浏览器时卸载成员记录组件，后台增量只进入成员缓存，也不触发侧栏摘要查询。关闭标签后保留已读取的工作台内存缓存，重开时重新订阅并查询历史以补齐缺口。
 
-主进程消费普通会话和 Router 已提交的 `user/message` 或 `turn/end` 时，核对该分组的工作区会话索引。成员的这两类事件只走成员更新通道，随后按原流程结算成员状态和检查队列。
+主进程消费普通会话和 Router 已提交的 `user/message` 或 `turn/end` 时，核对该分组的工作区会话索引。成员的这两类事件通过独立成员更新通道发送。Team 会话活动结束时，主进程结算调度状态并在回到空闲时检查未读。
 
-[TeamMode](../src/main/team-mode.ts) 使用启动时读取的 `config.json.teamWakeup` 运行唤醒判断与计时。设置 IPC 确认文件保存后更新生效参数并重排空闲成员的计时。Router 派单、成员反馈和黑板唤醒仍由协作调度器入队。
+[TeamMode](../src/main/team-mode.ts) 在 Issue 事务提交后尝试立即唤醒定向接收人，非定向未读由转为空闲或定时检查处理。会话 IPC 和持久状态校验共同防止重复启动。空闲唤醒在一个事务创建 Turn、写入首批通知及消费未读。忙中会话在正常 Step 前按每步至多 10 条注入，首批计入首步限额。通知通过 `origin: "team_issue"` 持久化到 `user/message`，模型历史带有宿主协作消息标识。轮询间隔保存后应用于空闲 Router 和成员。
 
-成员继承创建时 Router 的沙箱。权限检查触发审批时，成员使用本轮模型自动审核，派单与唤醒在审核材料中标为 `team_context`。只有有效且明确批准的低风险结果允许继续执行。Router 和普通会话按自身权限设置处理审批。
+启动先将持久忙中的 Router 和成员标记为异常中断，再恢复调度。所属 Router 页面可以恢复单个成员，真实发送会在首个 Step 前并行尝试恢复同 Workspace 的中断成员。两个入口共享每会话修复，单次等待上限为 5 秒，失败和超时保留中断，晚到结果无法重启会话。中断的 Router 在用户从该页面发送消息时修复自身。
+
+成员继承创建时 Router 的沙箱，触发审批后由本轮模型审核，仅明确批准的低风险结果允许继续。成员消息和 Router 收到的协作通知在审核材料中标为 `team_context`。Router 和普通会话按各自权限设置处理审批。
 
 ## Step、协议与 Usage
 

@@ -88,11 +88,13 @@ export interface TurnStartEvent extends EventBase {
   model: ModelRef
 }
 
-/** 用户实际发送的消息。 */
+/** 进入模型历史的用户消息或协作通知。 */
 export interface UserMessageEvent extends EventBase {
   type: "user/message"
   /** 运行层分配的 Turn 编号。 */
   turn: number
+  /** 宿主持久化的协作通知来源，用户输入省略此字段。 */
+  origin?: "team_issue"
   message: UserMessageContent & {
     id: string
     role: "user"

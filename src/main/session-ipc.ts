@@ -72,8 +72,10 @@ export type CreateSessionRuntime = (
 export interface SessionDispatch {
   /** 开始或继续某个可消费队列，已经有活动实例时交给该实例。 */
   kick(projectId: ProjectId, sessionId: string): void
-  /** 终止已被 Router 永久关闭的成员 Runtime。 */
-  cancelMember(projectId: ProjectId, sessionId: string): void
+  /** 尝试为 Team 会话的持久未读开启一个 Turn。 */
+  wake(identity: TeamIdentity): void
+  /** 使用临时 Runtime 修复指定会话，不启动 Turn。 */
+  repairTeamSession(identity: TeamIdentity, signal: AbortSignal): Promise<void>
   /** 恢复应用关闭前未暂停的队列。 */
   restore(): void
   /** 停止接收新任务、取消活动 Turn，并等待日志收尾。 */
@@ -126,6 +128,7 @@ export function registerSessionIpcHandlers(
   team?: TeamMode,
 ): SessionDispatch {
   const activeSessions = new Map<string, SessionRuntime>()
+  const teamStopReasons = new WeakMap<SessionRuntime, string | undefined>()
   const sessionIpcStates = new Map<string, SessionIpcState>()
   const pendingStreams = new Map<string, PendingSessionStream>()
   const processing = new Set<Promise<void>>()
@@ -300,6 +303,7 @@ export function registerSessionIpcHandlers(
       void serial(key, () => publishState(projectId, runtime)).catch((error) => report(projectId, runtime, "runtime", error))
     }, teamIdentity)
     if (runtime.sessionId !== sessionId) { runtime.close(); throw new Error("SessionRuntime 工厂返回了错误实例") }
+    if (teamIdentity) teamStopReasons.set(runtime, undefined)
     activeSessions.set(key, runtime)
     return runtime
   }
@@ -307,11 +311,18 @@ export function registerSessionIpcHandlers(
    * @param projectId 分组。
    * @param runtime 活动实例。
    * @param run 首轮提交和活动期完成任务。
-   * @param sessionKind 当前持久化角色，用于窗口分流、首个事件标记与工作区索引筛选。
+   * @param identity Team 的持久化身份，用于窗口分流和结束状态结算。
    */
-  function observe(projectId: ProjectId, runtime: SessionRuntime, run: SessionRuntimeProcessing, sessionKind: SessionKind): void {
+  function observe(
+    projectId: ProjectId, runtime: SessionRuntime,
+    run: Pick<SessionRuntimeProcessing, "completion"> & Partial<Pick<SessionRuntimeProcessing, "started">>,
+    identity?: TeamIdentity,
+  ): void {
     const { sessionId } = runtime
     const key = keyOf(projectId, sessionId)
+    const sessionKind = identity?.role ?? "ordinary"
+    let turn: number | undefined
+    let interruption: string | undefined
     /**
      * @returns 当前待发批次的发送结果；关键更新已结批时为 undefined。
      */
@@ -329,14 +340,24 @@ export function registerSessionIpcHandlers(
           })
           continue
         }
+        if (event.type === "turn/start") turn = event.turn
+        if (event.type === "turn/end" && event.reason !== "completed") {
+          interruption ??= event.reason === "stopped" ? "Team 会话已停止" : "Team 会话运行失败"
+        }
         await send({ kind: "event", projectId, sessionId, event, ...(event.seq === 1 && { sessionKind }) }, sessionKind)
         if (sessionKind !== "member" && (event.type === "user/message" || event.type === "turn/end")) {
           await index(projectId, runtime)
         }
       }
-    })().catch((error) => report(projectId, runtime, "runtime", error))
-    void run.started.catch(() => {})
-    const completion = run.completion.catch((error: unknown) => report(projectId, runtime, "runtime", error))
+    })().catch((error: unknown) => {
+      interruption ??= normalizeError(error, "runtime", "TEAM_EVENT_FAILED").message
+      return report(projectId, runtime, "runtime", error)
+    })
+    void run.started?.catch(() => {})
+    const completion = run.completion.catch((error: unknown) => {
+      interruption = normalizeError(error, "runtime", "TEAM_TURN_FAILED").message
+      return report(projectId, runtime, "runtime", error)
+    })
       .then(async () => {
         await consuming
         const finalBatch = flushStream()
@@ -346,7 +367,13 @@ export function registerSessionIpcHandlers(
           if (active && active !== runtime) return
           activeSessions.delete(key)
           try { await publishState(projectId, runtime) }
-          finally { team?.settled(projectId, runtime.sessionId) }
+          catch (error) {
+            interruption ??= normalizeError(error, "runtime", "TEAM_SETTLE_FAILED").message
+            throw error
+          } finally {
+            const reason = teamStopReasons.get(runtime) ?? interruption ?? (runtime.stopped ? "Team 会话已停止" : undefined)
+            if (identity) team?.settled(identity, reason === undefined ? undefined : { reason, turn })
+          }
         })
         kick(projectId, runtime.sessionId)
       }).catch((error) => report(projectId, runtime, "runtime", error))
@@ -368,10 +395,39 @@ export function registerSessionIpcHandlers(
     void serial(key, async () => {
       if (exiting || activeSessions.has(key) || new SessionMessageQueue(eventsPath, projectId, sessionId).read(true).length === 0) return
       const identity = team?.store.identity(projectId, sessionId)
-      if (identity?.role === "member" && team?.store.status(identity) === "closed") return
-      const runtime = createActive(projectId, sessionId)
-      try { observe(projectId, runtime, runtime.processMessageQueue(), identity?.role ?? "ordinary") }
-      catch (error) { activeSessions.delete(key); runtime.close(); throw error }
+      if (identity?.role === "member" || (identity && !team?.acquire(identity))) return
+      let runtime: SessionRuntime | undefined
+      try {
+        runtime = createActive(projectId, sessionId, identity)
+        observe(projectId, runtime, runtime.processMessageQueue(), identity)
+      } catch (error) {
+        activeSessions.delete(key)
+        runtime?.close()
+        if (identity) team?.settled(identity, { reason: normalizeError(error, "runtime", "TEAM_START_FAILED").message })
+        throw error
+      }
+    }).catch((error) => onCompletionFailure({ sessionId, turn: 0, error }))
+  }
+
+  /**
+   * 将空闲通知唤醒送入同一会话串行入口，取得持久运行资格后再创建 Runtime。
+   * @param identity 持久化的 Router 或成员会话身份。
+   */
+  function wake(identity: TeamIdentity): void {
+    const { projectId, sessionId } = identity
+    const key = keyOf(projectId, sessionId)
+    void serial(key, async () => {
+      if (exiting || activeSessions.has(key) || !team?.acquire(identity, true)) return
+      let runtime: SessionRuntime | undefined
+      try {
+        runtime = createActive(projectId, sessionId, identity)
+        observe(projectId, runtime, runtime.processTeamNotifications(), identity)
+      } catch (error) {
+        activeSessions.delete(key)
+        runtime?.close()
+        team.settled(identity, { reason: normalizeError(error, "runtime", "TEAM_WAKE_FAILED").message })
+        throw error
+      }
     }).catch((error) => onCompletionFailure({ sessionId, turn: 0, error }))
   }
   /**
@@ -386,13 +442,47 @@ export function registerSessionIpcHandlers(
     const runtime = createRuntime(projectId, sessionId)
     if (runtime.sessionId !== sessionId) { runtime.close(); throw new Error("SessionRuntime 工厂返回了错误实例") }
     try {
-      const before = (await runtime.readEvents()).length
-      await runtime.repairSession()
-      const snapshot = await runtime.readSnapshot()
-      for (const event of snapshot.events.slice(before)) await send({ kind: "event", projectId, sessionId, event })
-      await index(projectId, runtime)
+      const identity = team?.store.identity(projectId, sessionId)
+      if (!identity || !team?.isInterrupted(identity)) {
+        const before = (await runtime.readEvents()).length
+        await runtime.repairSession()
+        const snapshot = await runtime.readSnapshot()
+        for (const event of snapshot.events.slice(before)) await send({ kind: "event", projectId, sessionId, event })
+        await index(projectId, runtime)
+      }
       return await action(runtime)
     } finally { runtime.close() }
+  }
+
+  /**
+   * 修复中断 Team 会话的持久事件并同步补写结果。
+   * @param identity 等待恢复的持久会话身份。
+   * @param signal 本次恢复的宿主时限和退出信号。
+   * @throws Error 当会话仍活跃、检查失败、取消或日志修复失败时拒绝。
+   */
+  async function repairTeamSession(identity: TeamIdentity, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const { projectId, sessionId } = identity
+    if (exiting || activeSessions.has(keyOf(projectId, sessionId))) throw new Error("Team 会话当前无法恢复")
+    const runtime = createRuntime(projectId, sessionId, undefined, identity)
+    if (runtime.sessionId !== sessionId) { runtime.close(); throw new Error("SessionRuntime 工厂返回了错误实例") }
+    const cancel = () => runtime.close()
+    signal.addEventListener("abort", cancel, { once: true })
+    try {
+      const before = (await runtime.readEvents()).length
+      signal.throwIfAborted()
+      await runtime.repairSession()
+      signal.throwIfAborted()
+      const snapshot = await runtime.readSnapshot()
+      signal.throwIfAborted()
+      for (const event of snapshot.events.slice(before)) {
+        await send({ kind: "event", projectId, sessionId, event }, identity.role)
+      }
+      if (identity.role === "router") await index(projectId, runtime)
+    } finally {
+      signal.removeEventListener("abort", cancel)
+      runtime.close()
+    }
   }
 
   /**
@@ -411,6 +501,7 @@ export function registerSessionIpcHandlers(
       const input = { ...await messageContent(projectId, rawMessage), model, ...(sandboxMode === undefined ? {} : { sandboxMode }) }
       const identity = mode?.router(projectId, sessionId, sandboxMode ?? DEFAULT_SESSION_SANDBOX_MODE)
       const runtime = createActive(projectId, sessionId, identity)
+      let committed = false
       try {
         const started = await runtime.startNewSession(input, paths === undefined ? undefined : async (title, stopSignal) => {
           try {
@@ -425,10 +516,16 @@ export function registerSessionIpcHandlers(
             onCompletionFailure({ sessionId, turn: 1, error })
           }
         }, identity && ((db) => insertTeamWorkspace(db, identity)))
-        observe(projectId, runtime, runtime.processMessageQueue(started), identity?.role ?? "ordinary")
+        committed = true
+        observe(projectId, runtime, runtime.processMessageQueue(started), identity)
         await index(projectId, runtime)
         return { sessionId, turn: started.turn, ...(identity && { workspaceId: identity.workspaceId }) }
-      } catch (error) { activeSessions.delete(key); runtime.close(); throw error }
+      } catch (error) {
+        activeSessions.delete(key)
+        runtime.close()
+        if (identity && committed) mode?.settled(identity, { reason: normalizeError(error, "runtime", "TEAM_START_FAILED").message, turn: 1 })
+        throw error
+      }
     })
   }
   ipcMain.handle(SESSION_IPC_CHANNELS.startNewSession, (_event, projectId, input) => start(projectId, input))
@@ -447,7 +544,15 @@ export function registerSessionIpcHandlers(
     }
     ipcMain.handle(TEAM_SESSION_CHANNELS.list, (_event, rawProjectId, routerId) => {
       const router = requireRouter(requireProjectId(rawProjectId), routerId)
-      return team.store.listMembers(router.workspaceId)
+      return team.store.listMembers(router)
+    })
+    ipcMain.handle(TEAM_SESSION_CHANNELS.recover, async (event, rawProjectId, routerId, rawSessionId) => {
+      const projectId = requireProjectId(rawProjectId)
+      const router = requireRouter(projectId, routerId)
+      requireRouterPage(event, router)
+      const member = team.store.identity(projectId, requireSessionId(rawSessionId))
+      if (member?.role !== "member" || member.workspaceId !== router.workspaceId) throw new Error("成员不属于当前团队")
+      await team.recover(member)
     })
     for (const channel of [TEAM_SESSION_CHANNELS.subscribe, TEAM_SESSION_CHANNELS.unsubscribe]) {
       ipcMain.handle(channel, (event, rawProjectId, routerId, rawSessionId) => {
@@ -474,31 +579,48 @@ export function registerSessionIpcHandlers(
     ipcMain.handle(TEAM_WAKEUP_CHANNELS.read, () => team.readConfig())
     ipcMain.handle(TEAM_WAKEUP_CHANNELS.update, (_event, input) => team.updateConfig(input))
   }
-  ipcMain.handle(SESSION_IPC_CHANNELS.continueSession, async (_event, rawProjectId, rawSessionId, rawInput) => {
+  ipcMain.handle(SESSION_IPC_CHANNELS.continueSession, async (event, rawProjectId, rawSessionId, rawInput) => {
     const projectId = requireProjectId(rawProjectId), sessionId = requireSessionId(rawSessionId)
     const rawMessage = requireContinueSessionInput(rawInput)
     const key = keyOf(projectId, sessionId)
     return serial(key, async () => {
-      const kind = team?.store.identity(projectId, sessionId)?.role ?? "ordinary"
-      if (kind === "member") throw new Error("Team Session 任务由所属 Router 派发")
+      const identity = team?.store.identity(projectId, sessionId)
+      if (identity?.role === "member") throw new Error("Team Session 任务由所属 Router 派发")
+      if (identity?.role === "router") requireRouterPage(event, identity)
       if (activeSessions.has(key)) throw new Error(`Session 正在运行，请使用 enqueueSessionMessage：${sessionId}`)
       const input = await messageContent(projectId, rawMessage)
-      const runtime = createActive(projectId, sessionId)
+      if (identity && team) {
+        if (team.isInterrupted(identity)) await team.recover(identity, false)
+        if (!team.acquire(identity)) throw new Error("Team 会话当前无法发送消息")
+      }
+      let runtime: SessionRuntime | undefined
+      let observed = false
       try {
+        runtime = createActive(projectId, sessionId, identity)
         await runtime.readEvents()
         runtime.enqueueSessionMessage(input, true)
         const run = runtime.processMessageQueue()
-        observe(projectId, runtime, run, kind)
+        observe(projectId, runtime, run, identity)
+        observed = true
         const started = await run.started
         return { sessionId, turn: started.turn }
-      } catch (error) { activeSessions.delete(key); runtime.close(); throw error }
+      } catch (error) {
+        if (!observed) {
+          activeSessions.delete(key)
+          runtime?.close()
+          if (identity) team?.settled(identity, { reason: normalizeError(error, "runtime", "TEAM_START_FAILED").message })
+        }
+        throw error
+      }
     })
   })
-  ipcMain.handle(SESSION_IPC_CHANNELS.enqueueSessionMessage, async (_event, rawProjectId, rawSessionId, rawInput) => {
+  ipcMain.handle(SESSION_IPC_CHANNELS.enqueueSessionMessage, async (event, rawProjectId, rawSessionId, rawInput) => {
     const projectId = requireProjectId(rawProjectId), sessionId = requireSessionId(rawSessionId)
     const input = requireContinueSessionInput(rawInput, "enqueueSessionMessage 输入无效")
     return serial(keyOf(projectId, sessionId), async () => {
-      if (team?.store.identity(projectId, sessionId)?.role === "member") throw new Error("Team Session 任务由所属 Router 派发")
+      const identity = team?.store.identity(projectId, sessionId)
+      if (identity?.role === "member") throw new Error("Team Session 任务由所属 Router 派发")
+      if (identity?.role === "router") requireRouterPage(event, identity)
       const runtime = activeSessions.get(keyOf(projectId, sessionId))
       if (!runtime) throw new Error(`Session 当前未运行，不能追加消息：${sessionId}`)
       const response = runtime.enqueueSessionMessage(await messageContent(projectId, input))
@@ -512,7 +634,14 @@ export function registerSessionIpcHandlers(
     return serial(keyOf(projectId, sessionId), async () => {
       const runtime = activeSessions.get(keyOf(projectId, sessionId))
       if (runtime) {
-        runtime.stop()
+        const teamRun = teamStopReasons.has(runtime)
+        if (teamRun) teamStopReasons.set(runtime, "用户停止了 Team 会话")
+        try { runtime.stop() }
+        catch (error) {
+          if (!teamRun) throw error
+          runtime.stop(false)
+          await report(projectId, runtime, "runtime", error)
+        }
         try { await publishState(projectId, runtime) }
         catch (error) { await report(projectId, runtime, "runtime", error) }
       } else if (eventsPath) {
@@ -591,9 +720,8 @@ export function registerSessionIpcHandlers(
   })
   return {
     kick,
-    cancelMember(projectId, sessionId) {
-      activeSessions.get(keyOf(projectId, sessionId))?.stop(false)
-    },
+    wake,
+    repairTeamSession,
     restore() {
       if (eventsPath !== undefined) {
         team?.restore()
@@ -602,11 +730,28 @@ export function registerSessionIpcHandlers(
     },
     async shutdown() {
       exiting = true
-      for (const runtime of activeSessions.values()) runtime.stop(false)
+      for (const runtime of activeSessions.values()) {
+        if (teamStopReasons.has(runtime) && !teamStopReasons.get(runtime)) {
+          teamStopReasons.set(runtime, "应用退出时取消了 Team 会话")
+        }
+        runtime.stop(false)
+      }
       await Promise.allSettled([...sessionIpcStates.values()].map(({ tail }) => tail))
       await Promise.allSettled(processing)
     },
   }
+}
+
+/**
+ * 确认可信主文档当前打开与发送或恢复请求对应的 Router 路由。
+ * @param event 已通过桌面 IPC 来源检查的调用事件。
+ * @param router 已从持久层验证的 Router 身份。
+ * @throws Error 页面已经离开 Router 的会话路由时拒绝请求。
+ */
+function requireRouterPage(event: unknown, router: TeamIdentity): void {
+  const url = (event as IpcMainInvokeEvent | undefined)?.senderFrame?.url
+  const route = `#/sessions/${encodeURIComponent(router.projectId)}/${encodeURIComponent(router.sessionId)}`
+  if (typeof url !== "string" || new URL(url).hash !== route) throw new Error("请在所属 Router 页面操作")
 }
 
 /**

@@ -38,9 +38,9 @@ Minou 在本机运行，直接接入你自己的模型和搜索服务 API Key。
 - **日常开发效率：**支持项目 Git 本地分支查看与切换（`git switch`）、上下文窗口占用率与缓存命中率实时展示、浅色/深色主题切换、快捷搜索（`Ctrl/Cmd+K`）、侧栏折叠（`Ctrl/Cmd+B`）、新建对话（`Ctrl/Cmd+Shift+O`）、打开设置（`Ctrl/Cmd+,`），以及原生系统托盘与单实例窗口控制。
 
 ### 团队模式（多智能体协作）
-- **Router + Member 协作模型：**可在桌面端以团队模式发起对话，**Router** 通过 `communication` 工具创建、派单、沟通和关闭 **Member** 会话，并为并行代码任务划分互不重叠的写入范围。
-- **工作区黑板与唤醒调度：**成员之间通过 `blackboard` 工具异步发布带 `@` 提及的帖子、查询未读摘要并按需阅读；可在 **设置 → 团队协作** 中实时调整未读阈值、轮询间隔、冷却时间与未消费提醒阈值。
-- **可视且受控的成员执行：**可在工作台右侧直接打开任意成员的只读对话标签实时查看进展。成员继承 Router 的沙箱边界，触发审批时由模型自动审核，且拒绝 `unrestricted` 提权请求。
+- **Router 与成员协作。** 从桌面发起团队对话，创建成员、定向派发任务或让成员自主认领，并在工作区 Issue 中跟进交付和验收。
+- **持久化 Issue 通知。** 定向通知可立即唤醒空闲接收人。空闲检查未读的间隔可在 **设置 → 团队协作** 调整。
+- **成员历史与恢复。** 在 Router 页打开只读成员对话，或恢复异常中断的成员。成员继承 Router 的沙箱边界，触发审批时由模型审核。
 
 ### 多协议与多厂商模型网关
 - **三种标准协议：**原生支持 **Anthropic Messages**、**OpenAI Chat Completions** 和 **OpenAI Responses**。
@@ -56,7 +56,7 @@ Minou 在本机运行，直接接入你自己的模型和搜索服务 API Key。
 | **联网检索与抓取** | `web_search`、`web_fetch` | 可配置搜索服务商与 JMESPath 映射；HTTP/HTTPS 抓取支持最多 5 次重定向、5 MiB 流式上限、HTML 转 Markdown 及超长正文自动落盘 |
 | **MCP 生态** | `tool_search`、`mcp_list_tools`、`mcp_load_tools` | 支持 STDIO 与 Streamable HTTP 服务，BM25 检索并按需载入工具，按模型窗口 5% 预算自动 LRU 淘汰 |
 | **技能与记忆** | `skill_load`、`memory_list`、`memory_read`、`memory_write` | Global / Project 两级 `SKILL.md`（Project 覆盖 Global）；同项目跨对话共享 Markdown 记忆并按需读写 |
-| **权限与团队** | `request_permissions`、`communication`、`blackboard` | 桌面端模型主动申请会话级长期授权；团队模式下的调度通信与黑板协作 |
+| **权限与团队** | `request_permissions`、`issue_*`、`team_member_*` | 桌面会话级授权申请，团队模式下按角色开放 Issue 和成员工具 |
 
 工具调度器会对连续的共享只读调用（`glob`、`grep`、`read`、`skill_load`、`memory_list`、`memory_read`、`mcp_list_tools`、`web_search`、`web_fetch`）实行**同轮并发**，而写操作、进程工具与动态 MCP 工具默认**独占串行**，兼顾速度与安全。
 

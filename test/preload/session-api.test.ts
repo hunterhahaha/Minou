@@ -247,7 +247,7 @@ async function testExposesOnlyMinouApi(): Promise<void> {
       "updateWebSearchProvider", "deleteWebSearchProvider", "setActiveWebSearchProvider",
       "startTeamSession", "getTeamWakeupConfig", "setTeamWakeupConfig",
       "getMxcEnvironmentConfig", "setMxcEnvironmentConfig",
-      "listTeamMembers", "subscribeTeamSession", "unsubscribeTeamSession", "onTeamSessionUpdate"].sort(),
+      "listTeamMembers", "recoverTeamMember", "subscribeTeamSession", "unsubscribeTeamSession", "onTeamSessionUpdate"].sort(),
   )
 }
 

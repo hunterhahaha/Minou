@@ -51,6 +51,11 @@ import { WindowControls } from "./window-controls.tsx"
 import productLogo from "../../resources/minou.png"
 import "./workspace.css"
 
+/** 成员列表使用持久调度状态对应的界面文案。 */
+const TEAM_MEMBER_STATUS = {
+  idle: "空闲", running: "忙中", closed: "关闭", interrupted: "异常中断",
+}
+
 /**
  * 按需查询 Router 的成员。弹窗关闭时释放查询视图和焦点边界。
  * @param props Router 身份和选择、关闭回调。
@@ -63,6 +68,9 @@ function TeamMembersDialog({ projectId, routerId, onOpen, onClose }: {
   useDialogFocus(dialog)
   const [attempt, setAttempt] = useState(0)
   const [members, setMembers] = useState<LoadState<TeamMemberSummary[]>>({ status: "loading" })
+  const recoveries = useRef(new Set<string>())
+  const [recovering, setRecovering] = useState<ReadonlySet<string>>(new Set())
+  const [recoveryErrors, setRecoveryErrors] = useState<ReadonlyMap<string, string>>(new Map())
   useEffect(() => {
     let active = true
     void window.minou.listTeamMembers(projectId, routerId).then(
@@ -71,6 +79,45 @@ function TeamMembersDialog({ projectId, routerId, onOpen, onClose }: {
     )
     return () => { active = false }
   }, [projectId, routerId, attempt])
+
+  /**
+   * 请求恢复后读取宿主最新状态。请求失败时保留成员并允许重试。
+   * @param sessionId 本行成员的持久会话 ID。
+   * @param button 触发恢复的按钮，成功移除前用于交接焦点。
+   */
+  async function recover(sessionId: string, button: HTMLButtonElement): Promise<void> {
+    if (recoveries.current.has(sessionId)) return
+    recoveries.current.add(sessionId)
+    setRecovering(new Set(recoveries.current))
+    setRecoveryErrors((previous) => {
+      const next = new Map(previous)
+      next.delete(sessionId)
+      return next
+    })
+    try {
+      try {
+        await window.minou.recoverTeamMember(projectId, routerId, sessionId)
+      } catch (error) {
+        const reason = errorMessage(error).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "")
+        setRecoveryErrors((previous) => new Map(previous).set(sessionId, `恢复失败。${reason}`))
+        return
+      }
+      if (document.activeElement === button) button.closest("li")?.querySelector<HTMLButtonElement>(".team-member-open")?.focus()
+      const updated = (await window.minou.listTeamMembers(projectId, routerId)).find((member) => member.sessionId === sessionId)
+      if (updated) {
+        setMembers((previous) => previous.status === "ready"
+          ? { status: "ready", value: previous.value.map((member) => member.sessionId === sessionId ? updated : member) }
+          : previous)
+      } else {
+        setAttempt((value) => value + 1)
+      }
+    } catch {
+      setMembers({ status: "error" })
+    } finally {
+      recoveries.current.delete(sessionId)
+      setRecovering(new Set(recoveries.current))
+    }
+  }
 
   return <div className="project-dialog-backdrop" role="presentation" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose()
@@ -86,9 +133,26 @@ function TeamMembersDialog({ projectId, routerId, onOpen, onClose }: {
         setAttempt((value) => value + 1)
       }} />
       {members.status === "ready" && (members.value.length === 0 ? <p role="status">当前团队暂无成员。</p> :
-        <ul className="team-members-list">{members.value.map((member) => <li key={member.sessionId}>
-          <button type="button" className="settings-secondary-button" title={member.name} onClick={() => onOpen(member)}>{member.name}</button>
-        </li>)}</ul>)}
+        <ul className="team-members-list">{members.value.map((member) => {
+          const busy = recovering.has(member.sessionId)
+          const error = recoveryErrors.get(member.sessionId)
+          return <li className="team-member-row" key={member.sessionId}>
+            <div className="team-member-info">
+              <button type="button" className="settings-secondary-button team-member-open" title={member.name}
+                onClick={() => onOpen(member)}>{member.name}</button>
+              <p>{member.description}</p>
+            </div>
+            <div className="team-member-actions">
+              <span role="status" data-status={member.status}>{TEAM_MEMBER_STATUS[member.status]}</span>
+              {member.status === "interrupted" && <button type="button" className="settings-secondary-button team-member-recover"
+                aria-disabled={busy} aria-busy={busy} aria-label={`恢复成员 ${member.name}`}
+                onClick={(event) => { void recover(member.sessionId, event.currentTarget) }}>
+                {busy ? "恢复中…" : "恢复成员"}
+              </button>}
+            </div>
+            {error && <p className="project-dialog-error team-member-recovery-error" role="alert">{error}</p>}
+          </li>
+        })}</ul>)}
     </section>
   </div>
 }
@@ -1285,7 +1349,7 @@ function Workspace() {
     {searchOpen && <WorkspaceSearch projects={projects.status === "ready" ? projects.value : []} sessions={defaultSessions.status === "ready" ? defaultSessions.value : []} status={projects.status === "error" || defaultSessions.status === "error" ? "部分摘要加载失败，可在侧栏重试；下方显示已加载结果。" : projects.status === "loading" || defaultSessions.status === "loading" ? "正在加载更多摘要…" : undefined} onClose={() => setSearchOpen(false)} onProject={navigateToNewChat} onSession={navigateToSession} />}
     {teamMembersOpen && <TeamMembersDialog key={browserOwner} projectId={groupId} routerId={browserOwner}
       onClose={() => setTeamMembersRouter(null)} onOpen={(member) => {
-        const target = { projectId: groupId, routerId: browserOwner, ...member }
+        const target = { projectId: groupId, routerId: browserOwner, sessionId: member.sessionId, name: member.name }
         browserTags.open(browserOwner, { kind: "team-session", id: JSON.stringify(["team-session", groupId, member.sessionId]), target })
         teamSessions.open(target)
         setTeamMembersRouter(null)

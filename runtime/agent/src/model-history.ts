@@ -3,23 +3,34 @@ import type { McpToolChangeInput, SessionEvent } from "../../session/src/events.
 import type { MCPLoadResult } from "../../mcp/src/manager.ts"
 
 /**
- * 以最近成功的 Summary 为起点裁剪并投影历史。
+ * 以最近成功的 Summary 为起点裁剪历史，恢复其覆盖范围之外的当前轮消息。
  * @param system 当前 Step 使用的固定系统提示。
  * @param events 宿主按持久化顺序读取的已提交事件。
- * @returns 保留序号、基线和模型相关字段的转换器输入。
+ * @returns 按模型回放顺序排列的事件及固定基线，保留各消息的持久化序号。
  */
 export function modelHistory(system: string, events: readonly SessionEvent[]): ModelHistory {
   const summary = events.filter((event) => event.type === "summary/end").at(-1)
+  const tail = summary === undefined ? events : events.filter((event) => event.seq > summary.seq || (
+    event.type === "user/message" && event.turn === summary.turn && event.seq > summary.throughEventSeq
+  ))
   const history: ModelHistoryEvent[] = []
+  if (summary !== undefined) {
+    /** 摘要替换已覆盖历史；有消息先于摘要提交时，以覆盖截止序号作为投影位置。 */
+    const seq = tail[0] !== undefined && tail[0].seq < summary.seq ? summary.throughEventSeq : summary.seq
+    history.push({ seq, type: summary.type, summary: summary.summary })
+  }
   const callsByEventId = new Map<string, Extract<AssistantContentBlock, { type: "tool_call" }>>()
   const searchIdsByStep = new Map<string, string>()
-  for (const event of events) {
+  for (const event of tail) {
     const { seq } = event
-    if (summary !== undefined && seq < summary.seq) continue
     switch (event.type) {
-      case "summary/end": history.push({ seq, type: event.type, summary: event.summary }); break
       case "context_update": history.push({ seq, type: event.type, content: event.content }); break
-      case "user/message": history.push({ seq, type: event.type, content: event.message.content }); break
+      case "user/message": history.push({
+        seq, type: event.type,
+        content: event.origin === "team_issue"
+          ? [{ type: "text", text: "【宿主协作消息】" }, ...event.message.content]
+          : event.message.content,
+      }); break
       case "assistant/block_end": {
         const { block } = event
         if (block.type !== "tool_call") break

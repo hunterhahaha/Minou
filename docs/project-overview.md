@@ -14,6 +14,7 @@ Minou 是本地运行的 Coding Agent 应用，提供 Electron 桌面工作区�
 | --- | --- | --- |
 | 项目与对话 | default 分组、Project 目录关联、对话索引、历史读取和跨路由缓存 | [project-ipc.ts](../src/main/project-ipc.ts)、[session-state.ts](../src/renderer/session-state.ts) |
 | 桌面对话 | 流式回复、Markdown、工具结果、FIFO 消息队列、停止与审批 | [session-page.tsx](../src/renderer/session-page.tsx)、[SessionRuntime](../runtime/agent/src/session-runtime.ts) |
+| 桌面团队协作 | Workspace 内的 Issue 派发、认领、交付和验收，持久未读、定向唤醒、成员历史和中断恢复 | [TeamMode](../src/main/team-mode.ts)、[TeamStore](../runtime/session/src/team-store.ts) |
 | 模型配置 | Provider、模型、API Key、默认模型、推理等级和请求字段路径 | [provider-ipc.ts](../src/main/provider-ipc.ts)、[provider-store.ts](../src/main/provider-store.ts) |
 | 搜索服务配置 | 预置 Tavily、DeepSeek Search、Exa、Bocha 动态参数表单、同名配置、增改删、默认停用及唯一启用管理 | [搜索设置](../src/renderer/web-search-settings.tsx)、[web-search-ipc.ts](../src/main/web-search-ipc.ts) |
 | 模型协议 | Anthropic Messages、Chat Completions、Responses 的请求与事件转换 | [adapter.ts](../runtime/model/src/gateway/adapter.ts) |

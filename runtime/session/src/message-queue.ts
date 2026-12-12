@@ -7,8 +7,6 @@ import type { UserMessageContent } from "./events.ts"
 export interface QueuedMessage extends UserMessageContent {
   /** 与 user/message 使用相同的身份。 */
   messageId: string
-  /** Team 内部消息的来源，用于审计；普通用户输入省略。 */
-  origin?: "assignment" | "completion" | "authorization" | "blackboard"
 }
 
 /** 持久队列在同一 Project 下按 Session 独立排序。 */
@@ -18,8 +16,7 @@ CREATE TABLE IF NOT EXISTS session_message_queue (
   project_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
   message_id TEXT NOT NULL UNIQUE,
-  payload TEXT NOT NULL,
-  origin TEXT
+  payload TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS session_queue_fifo
   ON session_message_queue(project_id, session_id, position);
@@ -55,7 +52,7 @@ export function sessionTransaction<T>(db: DatabaseSync, operation: () => T): T {
     db.exec("COMMIT")
     return result
   } catch (error) {
-    db.exec("ROLLBACK")
+    if (db.isTransaction) db.exec("ROLLBACK")
     throw error
   }
 }
@@ -66,16 +63,15 @@ export function sessionTransaction<T>(db: DatabaseSync, operation: () => T): T {
  * @param projectId 所属 Project。
  * @param sessionId 接收方会话。
  * @param input 用户内容。
- * @param origin Team 消息来源，普通用户消息省略。
  * @returns 新消息身份。
  * @throws Error 写入失败时抛出。
  */
 export function insertQueuedMessage(
-  db: DatabaseSync, projectId: string, sessionId: string, input: UserMessageContent, origin?: QueuedMessage["origin"],
+  db: DatabaseSync, projectId: string, sessionId: string, input: UserMessageContent,
 ): string {
   const messageId = randomUUID()
-  db.prepare(`INSERT INTO session_message_queue (project_id, session_id, message_id, payload, origin)
-    VALUES (?, ?, ?, ?, ?)`).run(projectId, sessionId, messageId, JSON.stringify(input), origin ?? null)
+  db.prepare(`INSERT INTO session_message_queue (project_id, session_id, message_id, payload)
+    VALUES (?, ?, ?, ?)`).run(projectId, sessionId, messageId, JSON.stringify(input))
   return messageId
 }
 
@@ -120,17 +116,16 @@ export class SessionMessageQueue {
    */
   read(headOnly = false): QueuedMessage[] {
     return withSessionDatabase(this.path, (db) => {
-      const rows = db.prepare(`SELECT message_id, payload, origin FROM session_message_queue q
+      const rows = db.prepare(`SELECT message_id, payload FROM session_message_queue q
         WHERE project_id = ? AND session_id = ?
         ${headOnly ? `AND NOT EXISTS (SELECT 1 FROM session_queue_pauses p
           WHERE p.project_id = q.project_id AND p.session_id = q.session_id)` : ""}
         ORDER BY position ${headOnly ? "LIMIT 1" : ""}`).all(this.projectId, this.sessionId) as {
-          message_id: string; payload: string; origin: QueuedMessage["origin"] | null
+          message_id: string; payload: string
         }[]
       return rows.map((row) => ({
         ...JSON.parse(row.payload) as UserMessageContent,
         messageId: row.message_id,
-        ...(row.origin && { origin: row.origin }),
       }))
     })
   }

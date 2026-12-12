@@ -206,12 +206,18 @@ function runtimeHarness(options: { blockFirstLoop?: boolean; failInitialization?
       eventLog: {
         readEvents: () => repairPorts.readEvents(),
         appendEvent: (input: SessionEventInput) => repairPorts.appendEvent(input),
+        appendAssistantResponse: async (blocks: readonly SessionEventInput[], input: SessionEventInput) => {
+          const written = []
+          for (const event of [...blocks, input]) written.push(await repairPorts.appendEvent(event))
+          return written
+        },
         appendTurnStartAndUserMessage: fake.appendTurnStartAndUserMessage,
       },
       sessionState: {
         readLoadedMCPTools: async () => [],
         writeLoadedMCPTools: async () => {},
         readAgentInputTokens: async () => 0,
+        readLatestContextTokens: async () => 0,
         synchronizeUsage: async () => {},
         initializeSession: () => repairPorts.initializeSession(),
         repairDerivedState: () => repairPorts.repairDerivedState(),

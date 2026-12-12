@@ -1,38 +1,27 @@
-/** Team 成员共享的黑板唤醒参数，时间以秒计。 */
+/** Team 的全局轮询设置。 */
 export interface TeamWakeupConfig {
-  /** 发布与回到 idle 时，未读数需严格超过此值。 */
-  unreadThreshold: number
-  /** 空闲轮询间隔。 */
+  /** 空闲 Router 和成员检查未读的间隔，以秒计。 */
   pollingInterval: number
-  /** 普通唤醒与达到提醒阈值后的 Mention 最短间隔。 */
-  wakeupCooldown: number
-  /** 达到该次数后，唤醒会提示调用 unread。 */
-  unconsumedWakeupAlertThreshold: number
 }
 
-/** 首次配置使用的唤醒参数。 */
+/** 缺省的 Team 轮询设置。 */
 export const DEFAULT_TEAM_WAKEUP_CONFIG: Readonly<TeamWakeupConfig> = Object.freeze({
-  unreadThreshold: 3, pollingInterval: 60, wakeupCooldown: 60, unconsumedWakeupAlertThreshold: 2,
+  pollingInterval: 60,
 })
 
-/** 各唤醒参数的最小整数值，供文件、IPC 和表单使用。 */
-export const TEAM_WAKEUP_MINIMUMS: Readonly<TeamWakeupConfig> = Object.freeze({
-  unreadThreshold: 0, pollingInterval: 30, wakeupCooldown: 30, unconsumedWakeupAlertThreshold: 0,
-})
+/** Team 空闲轮询的最小秒数，供文件、IPC 和表单校验使用。 */
+export const MIN_TEAM_POLLING_INTERVAL = 30
 
 /**
- * 检查完整的唤醒配置及各字段的整数边界。
+ * 校验公开的 Team 轮询设置，拒绝额外字段。
  * @param value 来自配置文件、IPC 或表单的值。
- * @returns 是否包含且仅包含四个合法字段。
+ * @returns 是否仅包含合法的轮询间隔，单位为秒。
  */
 export function isTeamWakeupConfig(value: unknown): value is TeamWakeupConfig {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false
   const keys = Object.keys(value)
-  const fields = Object.keys(TEAM_WAKEUP_MINIMUMS) as Array<keyof TeamWakeupConfig>
-  const config = value as Record<string, unknown>
-  return keys.length === fields.length && fields.every((key) => {
-    const field = config[key]
-    return Object.hasOwn(config, key) && typeof field === "number" &&
-      Number.isSafeInteger(field) && field >= TEAM_WAKEUP_MINIMUMS[key]
-  })
+  if (keys.length !== 1 || keys[0] !== "pollingInterval") return false
+  const { pollingInterval } = value as Record<string, unknown>
+  return typeof pollingInterval === "number" && Number.isSafeInteger(pollingInterval) &&
+    pollingInterval >= MIN_TEAM_POLLING_INTERVAL
 }

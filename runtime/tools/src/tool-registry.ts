@@ -28,8 +28,15 @@ export const BUILTIN_TOOL_NAMES = [
   "tool_search",
   "web_search",
   "web_fetch",
-  "communication",
-  "blackboard",
+  "issue_list",
+  "issue_read",
+  "issue_publish",
+  "issue_update_task",
+  "issue_record",
+  "issue_manage_task",
+  "team_member_create",
+  "team_member_list",
+  "team_member_close",
 ] as const
 
 /** Minou 自带工具的稳定名称。 */
