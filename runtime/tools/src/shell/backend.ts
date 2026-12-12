@@ -46,13 +46,14 @@ export class PwshShellBackend {
    * @param callId - 发布完整大输出日志时使用的工具调用 ID。
    * @param callerSignal 本次命令的取消信号，取消后返回取消异常而不交付部分输出。
    * @param access 存在时通过 MXC 启动，否则使用本机进程。
+   * @param timeoutMs 进程启动后的执行时限，默认 120 秒。
    * @returns 本次命令输出和实际退出码；非零退出码仍是正常命令结果。
-   * @throws Error - 启动、输出初始化或保存、取消、清理失败，或没有退出码；登记的工具负责转换为 AppError。
+   * @throws Error - 启动、执行超时、输出初始化或保存、取消、清理失败，或没有退出码；登记的工具负责转换为 AppError。
    */
-  async execute(command: string, cwd: string, directory: string, callId: string, callerSignal: AbortSignal, access?: MxcProcessAccess): Promise<ShellResult> {
+  async execute(command: string, cwd: string, directory: string, callId: string, callerSignal: AbortSignal, access?: MxcProcessAccess, timeoutMs = 120_000): Promise<ShellResult> {
     const controller = new AbortController()
     const signal = AbortSignal.any([callerSignal, controller.signal])
-    const execution = this.run(command, cwd, directory, callId, signal, access)
+    const execution = this.run(command, cwd, directory, callId, signal, timeoutMs, access)
     this.processes.set(execution, { cancel: () => controller.abort(), done: execution.then(() => {}, () => {}) })
     try { return await execution }
     finally { this.processes.delete(execution) }
@@ -65,11 +66,12 @@ export class PwshShellBackend {
    * @param directory 会话工具输出目录。
    * @param callId 本次工具调用身份。
    * @param signal 用户停止与宿主退出的合并信号。
+   * @param timeoutMs 到期后请求终止进程的毫秒数。
    * @param access 存在时使用 MXC，否则用本机进程。
    * @returns 命令输出和退出码。
-   * @throws Error 进程、输出或取消失败。
+   * @throws Error 超时返回 SHELL_TIMEOUT 异常，进程、输出或取消失败时抛出对应异常。
    */
-  private async run(command: string, cwd: string, directory: string, callId: string, signal: AbortSignal, access?: MxcProcessAccess): Promise<ShellResult> {
+  private async run(command: string, cwd: string, directory: string, callId: string, signal: AbortSignal, timeoutMs: number, access?: MxcProcessAccess): Promise<ShellResult> {
     if (signal.aborted) throw processException("CANCELLED", "工具调用已取消")
     let executable: string
     try { executable = resolvePwsh(this.executable) }
@@ -101,7 +103,13 @@ export class PwshShellBackend {
     const abort = () => { failure = processException("CANCELLED", "工具调用已取消"); kill() }
     signal.addEventListener("abort", abort, { once: true })
     if (signal.aborted) abort()
+    let timedOut = false
     const waiting = mxc?.wait()
+    const timer = setTimeout(() => {
+      if (termination) return
+      timedOut = true
+      kill()
+    }, timeoutMs)
     try {
       const exitCode = waiting ? (await Promise.all([
         waiting,
@@ -113,9 +121,15 @@ export class PwshShellBackend {
       await termination
       if (signal.aborted) throw processException("CANCELLED", "工具调用已取消")
       if (failure !== undefined) throw failure
+      if (timedOut) {
+        const partial = output.finish(callId)
+        const path = partial.fullOutputPath ? "\n完整输出：" + partial.fullOutputPath : ""
+        throw processException("SHELL_TIMEOUT", "Shell 命令执行超时（" + timeoutMs + " ms）" + path + "\n" + partial.output)
+      }
       if (exitCode === null) throw processException("SHELL_EXIT_FAILED", "Shell 进程没有返回退出码")
       return { ...output.finish(callId), exitCode }
     } finally {
+      clearTimeout(timer)
       signal.removeEventListener("abort", abort)
       try {
         if (mxc) {

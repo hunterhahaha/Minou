@@ -53,12 +53,25 @@ async function main(): Promise<void> {
       processRuntime: { projectId: "default", sessionId: "session", outputDirectory: directory, requestApproval: async () => { approvals++; return approval } } }
     const invalid = await execute("shell", { command: "exit 0", cwd: directory }, context)
     assert.equal(invalid.status, "error")
+    for (const timeout_ms of [0, -1, 1.5, 600_001, "500", null]) {
+      const result = await execute("shell", { command: "exit 0", timeout_ms }, context)
+      assert.equal(result.status, "error")
+      if (result.status === "error") assert.equal(result.error.code, "INVALID_TOOL_ARGUMENTS")
+    }
     assert.equal(approvals, 0)
     const denied = await execute("shell", { command: "[Console]::Write('must not run')" }, context)
     assert.equal(denied.status, "error")
     if (denied.status === "error") assert.equal(denied.error.code, "APPROVAL_DENIED")
     assert.equal(JSON.stringify(denied.content).includes("must not run"), false)
     approval = "approved"
+    const timeout = await execute("shell", { command: "[Console]::Write('partial'); Start-Sleep -Seconds 30", timeout_ms: 2000 }, context)
+    assert.equal(timeout.status, "error")
+    if (timeout.status === "error") {
+      assert.equal(timeout.error.code, "SHELL_TIMEOUT")
+      assert.match(timeout.error.message, /2000 ms.*partial/s)
+    }
+    const maximum = await execute("shell", { command: "exit 0", timeout_ms: 600_000 }, context)
+    assert.equal(maximum.status, "success")
     const success = await execute("shell", { command: "exit 9" }, context)
     assert.equal(success.status, "success")
     assert.match(JSON.stringify(success.content), /Exit code: 9/)
