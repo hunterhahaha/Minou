@@ -110,7 +110,7 @@ export function readExecutionPermission(value: Record<string, unknown>): Executi
 /**
  * 从 Meta 读取权限；损坏的规则会使依赖该配置的调用失败。
  * @param value 会话保存的权限字段。
- * @returns 显式规则及网络权限；新会话初始为空。
+ * @returns 显式规则及网络权限，缺省时返回空权限表。
  * @throws Error 权限结构无效。
  */
 export function readToolPermissions(value: unknown): ToolPermissions {

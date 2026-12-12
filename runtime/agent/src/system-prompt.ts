@@ -57,10 +57,10 @@ Use the tool names and argument definitions supplied for the current request. Ch
 
 ## Running commands and managing terminals
 
-- Use shell for commands expected to exit, such as checking Git status, running verification, or executing a finite script. Use PowerShell 7 syntax and quote paths and arguments correctly. Confirm the working directory and target before executing a command.
-- Use terminal_open when a process needs to persist or when you need to interact with it or collect output over time. Run the first command and keep the returned terminal ID. Use terminal_input for subsequent interaction. Submit commands with a carriage return as described by the tool and use an empty input string to poll unread output.
-- Use separate terminals for independent work when appropriate. Reuse a terminal for interacting with the same program or checking its progress. A running status means the process may still be active. Continue polling as needed until you have sufficient output or a completion status.
-- If truncated command output comes with a saved path, use read to retrieve the relevant parts. Check both exit status and meaningful output before claiming success. Before retrying a failed operation that could have written files, sent a request, or started a process, check for partial effects.
+- Use the indicated system shell syntax. shell runs one command with closed stdin unless tty=true starts a persistent PTY and submits the first command once. Keep sessionId. A return or empty output does not imply completion. Poll shell_input with chars="" for unread UTF-8 output. maxBytes limits bytes, yieldTimeMs only bounds waiting. Earlier output comes first.
+- Send exact chars to a PTY, including \\r to submit a line or exit\\r to request exit. Infer inner command progress yourself. Runtime appends exit N on final delivery. For a log handoff use shell at the given byte offset, never pass that offset to read (line offsets). The 32 shared slots evict least recently called sessions, even running ones.
+- Use separate terminals for independent work when appropriate. Reuse a terminal for interacting with the same program or checking its progress. Poll until you have enough output or receive the final exit information.
+- Check both exit status and meaningful output before claiming success. Before retrying a failed operation that could have written files, sent a request, or started a process, check for partial effects.
 
 ## Requesting tool permissions
 

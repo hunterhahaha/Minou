@@ -28,10 +28,23 @@ async function main(): Promise<void> {
     assert.equal(base.request.sandboxMode, "sandbox-full-access")
     assert.equal(base.request.maxSteps, 100)
     assert.equal(base.request.timeoutSeconds, 1800)
+    assert.equal(base.request.shellTimeoutMs, 120000)
 
     const id = "03ad078c-9f24-478c-a2af-7071429bf5ba"
     const continuation = ["continue", "--session-id", id, "--prompt", "  Follow-up\n"]
-    assert.deepEqual(readContinueInput(continuation), { sessionId: id, prompt: "  Follow-up\n" })
+    assert.deepEqual(readContinueInput(continuation), { sessionId: id, prompt: "  Follow-up\n", shellTimeoutMs: 120000 })
+    for (const ms of [1, 600000]) {
+      const option = ["--shell-timeout-ms", String(ms)]
+      const run = await readCliInput(["run", "--prompt", "x", "--timeout", "3", ...option], root)
+      assert.equal(run.request.shellTimeoutMs, ms)
+      assert.equal(run.request.timeoutSeconds, 3)
+      assert.equal(readContinueInput([...continuation, ...option]).shellTimeoutMs, ms)
+    }
+    for (const value of ["0", "600001", "1.5", "NaN"]) {
+      const option = ["--shell-timeout-ms", value]
+      await assert.rejects(readCliInput(["run", "--prompt", "x", ...option], root), /--shell-timeout-ms/)
+      assert.throws(() => readContinueInput([...continuation, ...option]), /--shell-timeout-ms/)
+    }
     for (const option of ["workspace", "modelid", "mcp-config", "system-tools", "isolate", "timeout", "outputjson"]) {
       assert.throws(() => readContinueInput([...continuation, "--" + option, "x"]), /未知参数/)
     }

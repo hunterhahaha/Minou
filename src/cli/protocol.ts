@@ -34,7 +34,7 @@ export interface RunRequest {
   useConfiguredMcp: boolean
   /** 启用时只开放 systemTools 中列出的内置工具。 */
   restrictSystemTools: boolean
-  /** 允许使用的精确内置工具名称；空数组表示白名单为空。 */
+  /** 允许使用的内置工具名称，进程按 shell、terminal 类别列出。 */
   systemTools: string[]
   /** true 表示完整禁用该模块。 */
   isolated: { skill: boolean; memory: boolean; mcp: boolean }
@@ -42,12 +42,14 @@ export interface RunRequest {
   sandboxMode: SandboxMode
   /** 命中任一工具组即可批准；不改变工具暴露。 */
   approveGroups: ToolGroup[]
-  /** 精确匹配模型侧工具注册名，不使用通配符。 */
+  /** 进程匹配 shell、terminal 类别，其他工具匹配精确注册名。 */
   approveTools: string[]
   /** 最多创建的 AgentLoop Step 数。 */
   maxSteps: number
   /** 包含初始化的总执行时间，不包含有限的收尾宽限。 */
   timeoutSeconds: number
+  /** 本次普通 Shell 的独立超时，不写入会话设置。 */
+  shellTimeoutMs: number
 }
 
 /** 单次 CLI 启动输入。 */
@@ -97,23 +99,24 @@ export interface RunResult {
 const VALUE_OPTIONS = new Set([
   "prompt", "output", "outputjson", "modelid", "supportreason", "reasoning-level", "workspace",
   "max-steps", "timeout", "mcp-config", "isolate", "sandbox-mode", "auto-approve-groups", "auto-approve-tools",
-  "restrict-system-tools", "system-tools", "use-configured-mcp",
+  "restrict-system-tools", "system-tools", "use-configured-mcp", "shell-timeout-ms",
 ])
 
 /**
- * 解析只携带已有会话身份与新消息的续跑命令。
+ * 解析已有会话身份、新消息及本次普通命令超时。
  * @param argv 包含 continue 子命令的参数。
- * @returns 初次 run 分配的会话 ID 及用户原文。
+ * @returns 会话 ID、用户原文和本次普通命令超时。
  * @throws CliInputError 参数无效、重复或试图覆盖会话设置。
  */
-export function readContinueInput(argv: readonly string[]): { sessionId: string; prompt: string } {
+export function readContinueInput(argv: readonly string[]): { sessionId: string; prompt: string; shellTimeoutMs: number } {
   if (argv[0] !== "continue") throw new CliInputError("需要 continue 子命令。")
-  const options = parseOptions(argv, new Set(["session-id", "prompt"]))
+  const options = parseOptions(argv, new Set(["session-id", "prompt", "shell-timeout-ms"]))
   const sessionId = text(options["session-id"], "--session-id").toLowerCase()
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sessionId)) {
     throw new CliInputError("--session-id 必须是 run 返回的会话 UUID。")
   }
-  return { sessionId, prompt: text(options.prompt, "--prompt") }
+  return { sessionId, prompt: text(options.prompt, "--prompt"),
+    shellTimeoutMs: integer(Number(options["shell-timeout-ms"] ?? 120000), "--shell-timeout-ms", 600000) }
 }
 
 /**
@@ -185,6 +188,7 @@ export async function readCliInput(argv: readonly string[], cwd: string): Promis
       approveGroups: groups as ToolGroup[], approveTools: csv(options["auto-approve-tools"]),
       maxSteps: integer(Number(options["max-steps"] ?? 100), "--max-steps", Number.MAX_SAFE_INTEGER),
       timeoutSeconds: integer(Number(options.timeout ?? 1800), "--timeout", Math.floor(2_147_483_647 / 1000)),
+      shellTimeoutMs: integer(Number(options["shell-timeout-ms"] ?? 120000), "--shell-timeout-ms", 600000),
     },
     output, outputJson,
   }
@@ -334,7 +338,7 @@ export async function writeOutputFile(path: string, content: string): Promise<vo
 /** 命令帮助不触发任何配置初始化。 */
 export const CLI_HELP = `Minou Headless Agent Execution Protocol V1
 minou run --prompt <text> [options]
-minou continue --session-id <id> --prompt <text>
+minou continue --session-id <id> --prompt <text> [--shell-timeout-ms <ms>]
 
 Options:
   --modelid <id>                默认使用 Minou 有效默认模型
@@ -343,14 +347,15 @@ Options:
   --workspace <directory>       默认使用启动目录
   --max-steps <count>            默认 100
   --timeout <seconds>            默认 1800
+  --shell-timeout-ms <ms>        本次普通 Shell 超时，1–600000，默认 120000
   --mcp-config <path>            仅替换本次 mcpServers
   --use-configured-mcp <bool>    是否使用全局 MCP 配置，默认 true
   --isolate <skill,memory,mcp>   禁用指定模块
   --restrict-system-tools <bool> 是否启用内置工具白名单，默认 false
-  --system-tools <list>          白名单中的精确工具名，逗号分隔，默认空
+  --system-tools <list>          工具名，进程按 shell、terminal 类别，逗号分隔
   --sandbox-mode <mode>          full-access|sandbox-full-access|sandbox-read-only|auto
   --auto-approve-groups <list>   file,shell,terminal,mcp,skill,memory；auto 模式由模型审核
-  --auto-approve-tools <list>    精确工具名；auto 模式由模型审核
+  --auto-approve-tools <list>    工具名，进程按 shell、terminal 类别；auto 模式由模型审核
   --output <path>                可选回答文件，写入 UTF-8 纯文本
   --outputjson <path>            可选最终运行结果，写入 JSON 文件
   --help                        显示帮助

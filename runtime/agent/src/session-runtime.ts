@@ -706,7 +706,7 @@ export class SessionRuntime implements SessionRepairPorts {
     }
     const fixed = await this.sessionState.readSystemBaseline()
     return modelHistory(composeSystemMessage(
-      this.systemPrompt,
+      [this.systemPrompt, this.global.shellRouter?.describe()].filter(Boolean).join("\n"),
       this.projectContext.workspaceInfo,
       {
         ...baseline,
@@ -841,9 +841,11 @@ export class SessionRuntime implements SessionRepairPorts {
             grant: (items) => this.sessionState.grantToolPermissions(items),
             approve: (toolName, scope, details, execution) => this.requestToolApproval(
               toolName,
+              toolName === "shell" && "tty" in execution.validatedArguments && execution.validatedArguments.tty ?
+                (scope === "unrestricted" ? "允许新终端完全访问，权限持续到终端退出" : "为新终端增加权限，持续到终端退出") :
               scope === "unrestricted" ? "允许本次操作完全访问" :
                 scope === "persistent" ? "为此对话保存这项权限" :
-                  toolName === "terminal_open" ? "为新终端增加这项权限，终端存续期间可继续使用" : "为本次工具执行增加这项权限",
+                  "为本次工具执行增加这项权限",
               execution, adapter, model, { scope, details },
             ),
           },
@@ -1098,7 +1100,7 @@ export class SessionRuntime implements SessionRepairPorts {
    * 停止当前 Session Runtime 活动期。
    *
    * 同一实例中的所有 Turn / Loop 观察同一个信号；首次调用会使其永久进入
-   * aborted 状态，并向此对话全部活动 PTY 发送一次 Ctrl+C；终端状态仍等待后端完成标记。
+   * aborted 状态，已启动的 Shell 和 PTY 独立存活。
    * 重复停止或实例已关闭时不产生额外效果。
    * @param pauseQueue 显式停止时持久暂停；应用退出只取消本轮执行。
    */
@@ -1111,8 +1113,6 @@ export class SessionRuntime implements SessionRepairPorts {
     if (pauseQueue) this.messageQueue.pause()
     else this.exiting = true
     this.abortController.abort()
-    const failures = this.global.interruptTerminals(this.projectGroupId, this.sessionId)
-    for (const error of failures) console.error("PTY Ctrl+C 发送失败：", error)
     this.onStateChanged?.()
   }
 
@@ -1444,7 +1444,7 @@ export class SessionRuntime implements SessionRepairPorts {
           const fromEventSeq = previous?.fromEventSeq ?? coveredEvents.find((event) => event.type === "step/start")?.seq ??
             coveredEvents.find((event) => event.type === "user/message" || event.type === "context_update")?.seq
           if (throughEventSeq === undefined || fromEventSeq === undefined) throw new Error("Summary 缺少可覆盖的输入事件。")
-          const systemMessage = composeSystemMessage(this.systemPrompt, this.projectContext.workspaceInfo, baseline)
+          const systemMessage = composeSystemMessage([this.systemPrompt, this.global.shellRouter?.describe()].filter(Boolean).join("\n"), this.projectContext.workspaceInfo, baseline)
           const history = modelHistory(systemMessage, coveredEvents)
           baseline.mcp = this.team?.identity.role === "router" ? [] : foldHistoryTools(history.mcpBaseline, history.events)
           const summaryId = randomUUID()

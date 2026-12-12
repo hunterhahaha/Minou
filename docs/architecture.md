@@ -42,7 +42,7 @@ Renderer 负责页面、路由与展示缓存，不直接打开数据库、读�
 
 ## 桌面启动
 
-[electron-main.ts](../src/main/electron-main.ts) 依次初始化配置快照、网络 Dispatcher、ToolRegistry / RenderRegistry，探测并试启动预期的 MXC 后端，再注册文件和记忆工具并创建 `SessionRuntimeGlobal`。该对象持有共享 SkillManager、MCPManager、ShellRouter、TerminalRouter 和统一工具执行入口；构造时登记相应工具。桌面进程内所有会话共用 32 个 PTY 名额。`terminal_open` 新建并执行首条命令，`terminal_input` 复用终端或空读输出。满额时按最近使用时间淘汰最久未使用的 PTY，包括仍在运行的终端。
+[electron-main.ts](../src/main/electron-main.ts) 依次初始化配置快照、网络 Dispatcher、ToolRegistry / RenderRegistry，探测并试启动预期的 MXC 后端，再注册文件和记忆工具并创建 `SessionRuntimeGlobal`。该对象持有共享 SkillManager、MCPManager、[ShellRouter](../runtime/tools/src/shell/router.ts) 和统一工具执行入口。普通进程与 PTY 共用 32 个名额，已关闭但还有未读内容的记录也占用名额。管理器串行分配四位编号并按最后调用顺序淘汰，后台输出不刷新顺序。
 
 入口在读取配置前获取单实例锁，重复启动时由主实例显示并聚焦窗口。入口登记窗口 IPC，再调用 [startElectronApp](../src/main/index.ts) 注册对话、项目、供应商、MCP、Skill 等 IPC 并按配置连接 MCP。单个 MCP 服务初始化失败会记录错误，其余启动流程继续。Electron ready 后创建原生托盘与首个窗口。
 
@@ -134,15 +134,21 @@ AgentLoop 在带用量的 `assistant/message` 中携带该请求 Adapter 的 `co
 
 抓取业务输入仍为 `WebFetchInput { url: string }`。转换后的最终文本按 UTF-8 字节计算，至多 32,768 字节时返回 `{ text }`，超过时保留不拆分字符的开头，并将完整处理文本独占写入当前 `tool_output/web_fetch_<UUID>.md`。`WebFetchResult` 此时附带 `truncated: true`、`totalBytes` 和 `fullOutputPath`。目录复用 `context.processRuntime.outputDirectory`，不调用进程审批、不改变读取权限；目录无效或写入失败返回 `WEB_FETCH_OUTPUT_WRITE_FAILED`，不交付部分正文或虚假的成功路径。后端 render 在正文末尾追加省略号、截断说明、全文绝对路径及使用 read 的提示（提示另计），再变为现有单文本块 ToolResult，错误复用 AppError。Loop 继续记录 tool/result 并回填模型。Renderer 不新增状态或 IPC：按 turn、step、toolCallId 关联工具卡片，展开后以纯文本代码块显示 Markdown 原文；失败显示现有错误说明。Assistant 后续正文仍走 Markdown 展示。30 秒覆盖网络与读取，读取完成后的同步转换不另建执行线程。
 
-桌面内置文件和进程工具使用[会话权限表](../runtime/tools/src/security/permissions.ts)。新会话的工作区目录为只读，未覆盖的路径和进程网络默认拒绝。`READ` 允许读取，`WRITE` 同时允许读取和写入。子路径规则覆盖祖先。切换工作区只读或读写时更新关联目录对应的权限，其余长期授权保留。当前会话的工具输出可由文件工具读取。
+桌面内置文件和进程工具使用[会话权限表](../runtime/tools/src/security/permissions.ts)。新会话的工作区目录为只读，未覆盖的路径和进程网络默认拒绝。`READ` 允许读取，`WRITE` 同时允许读取和写入。子路径规则覆盖祖先。切换工作区只读或读写时更新关联目录对应的权限，其余长期授权保留。初始化时仅给当前会话的 tool_output 目录增加 WRITE 规则。
 
 模型在操作因权限不足失败时，或在执行命令前预判现有权限不足时，通过 `request_permissions` 申请长期授权。同一路径需要读写时，只需填写 `path.write`。读取路径、写入路径和网络分别产生审批项。SessionRuntime 复用现有审批事件和浮层，逐项等待决定，批准项立即写入 Session Meta。已拒绝的项由工具结果汇总。同一工具调用可对应多项先后完成的审批。
 
-Windows 原生 Shell（包括 CLI 和桌面完全访问模式）由 [Shell 后端](../runtime/tools/src/shell/backend.ts) 启动独立的 [Go runner](../runtime/tools/runner/main_windows.go)。每次调用先将 runner 自身加入启用 KILL_ON_JOB_CLOSE 的匿名 Job，再启动 PowerShell。runner 独占 Job 句柄，标准输入管道用于感知宿主退出，PowerShell 使用空输入并继承输出流。命令结束、超时、取消或宿主关闭时，runner 退出，系统随最后一个句柄关闭清理 Job 内仍在运行的进程。持续运行的任务应使用 PTY。
+系统解释器由 [resolveShell](../runtime/tools/src/process/pwsh.ts) 选择。手动指定失效时新建调用报错。自动模式在 Windows 依次选择 pwsh、powershell、cmd，Unix 依次检查 SHELL、登录 Shell 和 /bin/sh。工具描述和系统消息包含解释器信息。
 
-Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 node-pty 随附的 ConPTY DLL（`useConptyDll: true`），关闭时跳过控制台进程枚举助手。node-pty 1.1.0 的 DLL 分支依赖关闭后的新输出来释放输出线程，后端在退出事件中显式调用内部连接的 `dispose()`。升级 node-pty 时需复核该接口，并确认真实 PTY 测试能自行退出。node-pty 以 `pty` 模式启动同一个 runner，每个终端持有独立的 Job。PowerShell 直接使用终端输入输出，runner 只拦截自己收到的 Ctrl+C。单次命令完成、3 秒输出收集结束和 Ctrl+C 都保留终端。关闭、淘汰、宿主清理或 PowerShell 自然退出时，runner 退出并由系统清理该 Job 中的剩余进程。MXC 路径继续由 SDK 管理，非 Windows 原生路径直接启动 PowerShell。
+两个工具各自独占一轮。shell 启动普通命令或用 tty=true 创建交互终端并提交首条命令。shell_input 校验项目和会话后按原样发送 chars，空串只读。每次只在累计未读达到 maxBytes、退出收尾完成或 yieldTimeMs 到期时读取一次。停止 Agent 只取消等待。普通进程执行超时、超限终止和宿主销毁独立处理。
 
-[MXC 装配](../runtime/tools/src/security/mxc.ts)选择 Windows 11 24H2 及以上的 `processcontainer` 或 Linux 的 `bubblewrap`。应用启动时检查 SDK 支持并创建探测进程，失败进入受阻模式。Windows 若显式拒绝进程工作目录的上级路径，当前调用返回错误，避免 PowerShell 在系统盘根目录启动。普通 Shell、PTY 创建使用 MXC，`temporary` 在启动前逐项批准并合并本次权限，`unrestricted` 展示完整命令并等待人工确认。完全访问 Shell 使用原生执行路径，Windows 完全访问 PTY 使用 node-pty，Linux MXC 完全访问 PTY 授予当前用户主目录读写并开放网络。无法进入指定工作目录时，调用报错。受阻模式下，进程工具要求显式 `unrestricted`，经批准走原生后端；文件工具继续执行会话权限检查和显式完全访问审批，拒绝临时模式。已有 PTY 保持创建时的权限，`terminal_input` 按所属会话找到并续写，空输入仍用于读取输出。
+[输出存储](../runtime/tools/src/process/output-store.ts) 独立解码各来源，按 UTF-8 完整字符推进字节偏移。超过 1 MiB 将全部历史写入临时文件，超过 64 MiB 截断并终止。退出后小输出可多次续读，溢出且仍有剩余时交付 call_创建调用ID.log 的绝对路径和下一字节偏移。进程表不跨重启恢复。
+
+Windows 原生 [Shell 后端](../runtime/tools/src/shell/backend.ts) 使用 [Go runner](../runtime/tools/runner/main_windows.go) 将自身及解释器置于独立的 KILL_ON_JOB_CLOSE Job。普通进程使用空输入，runner 通过输入管道感知宿主退出，关闭时清理 Job 内进程。
+
+Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 node-pty 随附的 ConPTY DLL（`useConptyDll: true`），关闭时跳过控制台进程枚举助手。node-pty 1.1.0 的 DLL 分支依赖关闭后的新输出来释放输出线程，后端在退出事件中显式调用内部连接的 `dispose()`。升级 node-pty 时需复核该接口，并确认真实 PTY 测试能自行退出。node-pty 以 `pty` 模式启动同一个 runner，每个终端持有独立的 Job。解释器直接使用终端输入输出。后端不注入命令完成协议，按真实进程退出事件收尾。MXC 路径由 SDK 管理。Windows MXC 1.1.0 内部也使用 node-pty，输出流结束后显式释放其 ConPTY 工作线程。升级 SDK 或 node-pty 后需要重新验证宿主自行退出。
+
+[MXC 装配](../runtime/tools/src/security/mxc.ts)选择 Windows 11 24H2 及以上的 `processcontainer` 或 Linux 的 `bubblewrap`。应用启动时检查 SDK 支持并创建探测进程，失败进入受阻模式。Windows 若显式拒绝进程工作目录的上级路径，当前调用返回错误，避免解释器 在系统盘根目录启动。普通 Shell、PTY 创建使用 MXC，`temporary` 在启动前逐项批准并合并本次权限，`unrestricted` 展示完整命令并等待人工确认。完全访问 Shell 使用原生执行路径，Windows 完全访问 PTY 使用 node-pty，Linux MXC 完全访问 PTY 授予当前用户主目录读写并开放网络。无法进入指定工作目录时，调用报错。受阻模式下，进程工具要求显式 `unrestricted`，经批准走原生后端；文件工具继续执行会话权限检查和显式完全访问审批，拒绝临时模式。已有 PTY 保持创建时的权限，`shell_input` 按所属会话找到并续写，空输入仍用于读取输出。
 
 当前权限表管理内置文件工具和 MXC 进程。CLI、服务配置、MCP 及独立网络工具各自使用原有宿主边界。
 

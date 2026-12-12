@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     { name: "read", arguments: { path: pending } },
     { name: "write", arguments: { path: join(workspace, "write.txt"), content: "direct write" } },
     { name: "shell", arguments: { command: "Write-Output offline" } },
-    { name: "terminal_open", arguments: { command: "Write-Output offline" } },
+    { name: "shell", arguments: { tty: true, command: "Write-Output offline" } },
   ]
   const tools = new ToolRegistry(), renders = new RenderRegistry()
   registerFileTools(tools, renders, { rgPath: bundledRipgrepPath(process.cwd()),
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
     }
     const current = await resumed.continueSession({ content: [{ type: "text", text: "本轮用户授权" }] })
     await current.completion
-    assert.deepEqual(reviews.map(({ candidate }) => candidate.toolName), ["read", "read", "shell", "terminal_open"])
+    assert.deepEqual(reviews.map(({ candidate }) => candidate.toolName), ["read", "read", "shell", "shell"])
     assert.equal((reviews[0].candidate.arguments as { path: string }).path, outside)
     assert.equal(reviews[0].candidate.reason, `文件路径需要授权：${await canonicalPath(outside)}`)
     const firstContext = JSON.stringify(reviews[0].turnContext)

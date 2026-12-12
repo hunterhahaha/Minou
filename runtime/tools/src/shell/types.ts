@@ -1,13 +1,28 @@
-import type { ProcessOutputResult } from "../process/types.ts"
-/** 一次性 PowerShell 命令；cwd 由 Runtime 提供。 */
-export interface ShellInput {
-  /** 原始 PowerShell 命令。 */
-  command: string
-  /** 命令超时毫秒数，限 1 至 600000 的整数，默认 120000。 */
-  timeout_ms?: number
+import type { ExecutionPermission } from "../security/permissions.ts"
+
+/** 两个入口共享的单次读取窗口。 */
+export interface ShellWindow {
+  /** 单次最多消费的 UTF-8 字节。 */ maxBytes: number
+  /** 本次最长等待毫秒数。 */ yieldTimeMs: number
 }
-/** 正常结束的命令结果；非零退出码仍属于成功结果。 */
-export interface ShellResult extends ProcessOutputResult {
-  /** 实际 PowerShell 进程退出码。 */
-  exitCode: number
+/** 校验并补全默认值后的创建请求。 */
+export interface ShellInput extends ShellWindow {
+  /** 原始命令。 */ command: string
+  /** 是否创建交互终端。 */ tty: boolean
+  /** 从顶层权限字段解析的启动策略。 */ execution: ExecutionPermission
+}
+/** 已有进程的交互请求。 */
+export interface ShellInteraction extends ShellWindow {
+  /** 四位进程编号。 */ sessionId: number
+  /** 原样写入的文本，空串只读。 */ chars: string
+}
+/** 模型可见内容，只有创建调用携带编号。 */
+export interface ShellResult {
+  /** 创建时分配的编号。 */ sessionId?: number
+  /** 本次输出和必要的 Runtime 提示。 */ output: string
+}
+/** 新进程读取的可信设置。 */
+export interface ShellSettings {
+  /** 手动选择的解释器。 */ shellPath?: string
+  /** 仅普通进程适用。 */ shellTimeoutMs: number
 }

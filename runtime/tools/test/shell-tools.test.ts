@@ -1,117 +1,78 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createExecuteToolCall, ToolRegistry, RenderRegistry, ShellRouter, registerShellTools } from "../src/index.ts"
-import type { ToolCallContext } from "../src/types.ts"
+import { createExecuteToolCall, registerShellTools, RenderRegistry, ShellRouter, ToolRegistry, type ToolCallContext, type ShellStart } from "../src/index.ts"
 
-/**
- * 验证中间进程先退出后，Windows Job 仍会清理孙进程且不影响并发命令。
- * @param router 共用的原生 Shell 后端。
- * @param directory 仅供本次测试写入 PID 的工作目录。
- * @returns 所有命令和存活检查完成后兑现。
- * @throws Error 子进程启动、超时分类、进程清理或隔离断言失败。
- */
-async function verifyWindowsJob(router: ShellRouter, directory: string): Promise<void> {
-  const invalid = join(directory, "invalid.exe")
-  await writeFile(invalid, "invalid")
-  await assert.rejects(new ShellRouter(invalid).execute("exit 0", directory, directory, "invalid", new AbortController().signal),
-    { code: "SHELL_START_FAILED" })
-  const middle = [
-    "$p = Start-Process -WindowStyle Hidden -PassThru (Join-Path $PSHOME 'pwsh.exe') -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 45'",
-    "[IO.File]::WriteAllText((Join-Path $pwd 'grandchild.pid'), [string]$p.Id)",
-  ].join("; ")
-  const command = [
-    "& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -EncodedCommand " + Buffer.from(middle, "utf16le").toString("base64"),
-    "$grandchild = Get-Process -Id ([int](Get-Content grandchild.pid)) -ErrorAction Stop",
-    "if (!$grandchild.HasExited) { [Console]::Write('middle exited') }",
-    "Start-Sleep -Seconds 45",
-  ].join("; ")
-  const signal = new AbortController().signal
-  const timed = assert.rejects(router.execute(command, directory, directory, "tree", signal, undefined, 10_000),
-    { code: "SHELL_TIMEOUT", message: /middle exited/ })
-  const other = router.execute("Start-Sleep -Seconds 12; [Console]::Write('alive')", directory, directory, "other", signal)
-  await Promise.all([timed, other.then((result) => assert.equal(result.output, "alive"))])
-  const pid = Number(await readFile(join(directory, "grandchild.pid"), "utf8"))
-  assert.ok(Number.isInteger(pid) && pid > 0)
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
-}
-
-/**
- * 运行本文件的离线断言或本机临时进程验证，并在结束时释放测试资源。
- * @returns 本文件全部验证和资源清理完成时兑现的 Promise。
- * @throws Error - 断言、临时存储或本机后端验证失败；顶层测试出口记录异常并设置失败退出码。
- */
-async function main(): Promise<void> {
+/** 通过真实执行入口核对协议、审批、副作用和渲染。 */
+async function main() {
   const directory = await mkdtemp(join(tmpdir(), "minou-shell-"))
-  const router = new ShellRouter()
+  const tools = new ToolRegistry(), renders = new RenderRegistry()
+  const starts: ShellStart[] = [], writes: string[] = []
+  const router = new ShellRouter(undefined, undefined, async options => {
+    starts.push(options)
+    if (options.command === "quick") {
+      options.onData("ok", "stdout")
+      options.onExit(7)
+    } else if (options.command === "empty") options.onExit(0)
+    return { write: chars => writes.push(chars), kill: async () => options.onExit(null) }
+  })
+  let approve = false, approvals = 0
+  const runtime = { projectId: "default", sessionId: "session", outputDirectory: directory,
+    requestApproval: async () => { approvals++; return approve ? "approved" as const : "denied" as const } }
+  const context: ToolCallContext = { turn: 1, step: 1, blockId: "block", toolCallId: "call", signal: new AbortController().signal, processRuntime: runtime }
+  registerShellTools(tools, renders, router, () => ({ sandboxMode: "sandbox-read-only", cwd: directory }))
+  const execute = createExecuteToolCall(tools, renders)
+  const code = (result: Awaited<ReturnType<typeof execute>>) => result.status === "error" ? result.error.code : undefined
   try {
-    const signal = new AbortController().signal
-    const host = await router.execute("[Console]::Write($PSVersionTable.PSVersion.Major); [Console]::Write('|'); [Console]::Write($PSHOME)", directory, directory, "host", signal)
-    const [major, home] = host.output.split("|")
-    assert.equal(major, "7")
-    assert.equal(await realpath(home), await realpath("resources/powershell"))
-    const mixed = await router.execute("[Console]::Out.Write('你好'); [Console]::Error.Write('error'); exit 7", directory, directory, "mixed", signal)
-    assert.equal(mixed.exitCode, 7)
-    assert.ok(mixed.output.includes("你好") && mixed.output.includes("error"))
-    assert.equal(mixed.totalBytes, Buffer.byteLength(mixed.output))
-    const cwd = await router.execute("[Console]::Write((Get-Location).Path)", directory, directory, "cwd", signal)
-    assert.equal((await realpath(cwd.output)).toLowerCase(), (await realpath(directory)).toLowerCase())
-    const empty = await router.execute("exit 0", directory, directory, "empty", signal)
-    assert.equal(empty.output, "")
-    const large = await router.execute("[Console]::Write(('x' * 100000))", directory, directory, "large", signal)
-    assert.equal(large.totalBytes, 100000)
-    assert.equal((await readFile(large.fullOutputPath!)).length, 100000)
-    const missing = join(directory, "missing-pwsh")
-    await assert.rejects(() => new ShellRouter(missing).execute("x", directory, directory, "bad", signal), (error: unknown) =>
-      error instanceof Error && "code" in error && error.code === "SHELL_START_FAILED" && error.message.includes(missing))
-    if (process.platform === "win32") await verifyWindowsJob(router, directory)
-    const controller = new AbortController()
-    const stopped = router.execute("[Console]::Write('partial'); Start-Sleep -Seconds 30", directory, directory, "stop", controller.signal)
-    setTimeout(() => controller.abort(), 300)
-    await assert.rejects(() => stopped, (error: unknown) => error instanceof Error && "code" in error && error.code === "CANCELLED")
-    const shutdown = router.execute("Start-Sleep -Seconds 30", directory, directory, "shutdown", signal)
-    const shutdownResult = assert.rejects(() => shutdown, (error: unknown) => error instanceof Error && "code" in error && error.code === "CANCELLED")
-    await router.dispose()
-    await shutdownResult
-    assert.equal(signal.aborted, false, "应用清理必须主动取消命令，不依赖用户 Stop 信号")
-
-    const tools = new ToolRegistry(), renders = new RenderRegistry()
-    let approval = "denied" as "approved" | "denied" | "cancelled"
-    let approvals = 0
-    registerShellTools(tools, renders, router, () => ({ sandboxMode: "sandbox-read-only", cwd: directory }))
-    assert.ok(tools.listDefinitions()[0].description?.includes(`Current platform: ${process.platform}. Use PowerShell 7 syntax.`))
-    const execute = createExecuteToolCall(tools, renders)
-    const context: ToolCallContext = { turn: 1, step: 1, blockId: "block", toolCallId: "call", signal,
-      processRuntime: { projectId: "default", sessionId: "session", outputDirectory: directory, requestApproval: async () => { approvals++; return approval } } }
-    const invalid = await execute("shell", { command: "exit 0", cwd: directory }, context)
-    assert.equal(invalid.status, "error")
-    for (const timeout_ms of [0, -1, 1.5, 600_001, "500", null]) {
-      const result = await execute("shell", { command: "exit 0", timeout_ms }, context)
-      assert.equal(result.status, "error")
-      if (result.status === "error") assert.equal(result.error.code, "INVALID_TOOL_ARGUMENTS")
+    assert.deepEqual(tools.listDefinitions().map(t => t.name), ["shell", "shell_input"])
+    for (const [name, base] of [["shell", { command: "test" }], ["shell_input", { chars: "", sessionId: 1234 }]] as const) {
+      const validate = tools.get(name)!.validateArguments
+      const defaults = validate(base)
+      assert.ok(defaults.success)
+      assert.equal(defaults.data.maxBytes, 16384)
+      assert.equal(defaults.data.yieldTimeMs, 1000)
+      if (name === "shell") assert.equal(defaults.data.tty, false)
+      for (const [key, min, max] of [["maxBytes", 1024, 32768], ["yieldTimeMs", 100, 30000]] as const) {
+        for (const n of [min, max]) assert.ok(validate({ ...base, [key]: n }).success)
+        for (const n of [min-1, max+1, min+0.5, null, String(min)]) assert.equal(code(await execute(name, { ...base, [key]: n }, context)), "INVALID_TOOL_ARGUMENTS")
+      }
     }
+    for (const args of [{}, { command: " " }, { command: "x", tty: 1 }, { command: "x", timeout_ms: 5 }, { command: "x", cwd: directory }]) {
+      assert.equal(code(await execute("shell", args, context)), "INVALID_TOOL_ARGUMENTS")
+    }
+    for (const args of [{ sessionId: 999, chars: "" }, { sessionId: 10000, chars: "" }, { sessionId: 1234.5, chars: "" }, { sessionId: 1000 }, { sessionId: 9999, chars: null }]) {
+      assert.equal(code(await execute("shell_input", args, context)), "INVALID_TOOL_ARGUMENTS")
+    }
+    assert.equal(code(await execute("shell", { command: "x", tty: true }, { ...context, teamRuntime: { role: "router" } as ToolCallContext["teamRuntime"] })), "SHELL_FORBIDDEN")
     assert.equal(approvals, 0)
-    const denied = await execute("shell", { command: "[Console]::Write('must not run')" }, context)
-    assert.equal(denied.status, "error")
-    if (denied.status === "error") assert.equal(denied.error.code, "APPROVAL_DENIED")
-    assert.equal(JSON.stringify(denied.content).includes("must not run"), false)
-    approval = "approved"
-    const timeout = await execute("shell", { command: "[Console]::Write('partial'); Start-Sleep -Seconds 30", timeout_ms: 2000 }, context)
-    assert.equal(timeout.status, "error")
-    if (timeout.status === "error") {
-      assert.equal(timeout.error.code, "SHELL_TIMEOUT")
-      assert.match(timeout.error.message, /2000 ms.*partial/s)
+    for (const tty of [true, false]) assert.equal(code(await execute("shell", { command: "x", tty }, context)), "APPROVAL_DENIED")
+    assert.equal(starts.length, 0)
+    approve = true
+    for (const command of ["quick", "empty", "ordinary", "pty"]) {
+      const result = await execute("shell", { command, tty: command === "pty", yieldTimeMs: 100 }, context)
+      assert.equal(result.status, "success")
+      const text = (result.content[0] as { text: string }).text
+      const sessionId = Number(/^sessionId: (\d{4})\n/.exec(text)![1])
+      const poll = (chars: string, extra = {}) => execute("shell_input", { sessionId, chars, yieldTimeMs: 100, ...extra }, context)
+      if (command === "quick" || command === "empty") {
+        assert.equal(text.split("\n").slice(1).join("\n"), command === "quick" ? "ok\nexit 7" : "当前没有可读内容\nexit 0")
+        assert.equal(code(await poll("")), "SHELL_SESSION_NOT_FOUND")
+      } else {
+        assert.ok(text.endsWith("当前没有可读内容"))
+        assert.equal(code(await poll("bad", { mode: "unrestricted" })), "INVALID_TOOL_ARGUMENTS")
+        starts.at(-1)!.onData("history", "stdout")
+        assert.equal(code(await execute("shell_input", { sessionId, chars: "" }, { ...context,
+          processRuntime: { ...runtime, allowedShell: tty => tty !== (command === "pty") } })), "SHELL_FORBIDDEN")
+        if (command === "ordinary") assert.equal(code(await poll("bad")), "SHELL_NOT_WRITABLE")
+        else assert.deepEqual((await poll("raw")).content, [{ type: "text", text: "history" }])
+        starts.at(-1)!.onExit(3)
+        assert.equal(code(await poll("bad")), "SHELL_NOT_WRITABLE")
+        assert.deepEqual((await poll("")).content, [{ type: "text", text: (command === "ordinary" ? "history" : "当前没有可读内容") + "\nexit 3" }])
+      }
     }
-    const maximum = await execute("shell", { command: "exit 0", timeout_ms: 600_000 }, context)
-    assert.equal(maximum.status, "success")
-    const success = await execute("shell", { command: "exit 9" }, context)
-    assert.equal(success.status, "success")
-    assert.match(JSON.stringify(success.content), /Exit code: 9/)
-    approval = "cancelled"
-    const cancelled = await execute("shell", { command: "exit 0" }, context)
-    if (cancelled.status === "error") assert.equal(cancelled.error.code, "CANCELLED"); else assert.fail("expected cancelled")
+    assert.deepEqual(writes, ["raw"])
   } finally { await router.dispose(); await rm(directory, { recursive: true, force: true }) }
   console.log("shell tools tests passed")
 }
-void main().catch((error) => { console.error(error); process.exitCode = 1 })
+void main().catch(error => { console.error(error); process.exitCode = 1 })

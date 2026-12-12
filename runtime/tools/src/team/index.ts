@@ -141,7 +141,7 @@ export function teamAllowsTool(name: string, role?: TeamToolRole): boolean {
     const roles: readonly TeamToolRole[] = TEAM_TOOLS[name as TeamToolName].roles
     return role !== undefined && roles.includes(role)
   }
-  if (role === "router") return name !== "tool_search" && !name.startsWith("terminal_") && !name.startsWith("mcp_")
+  if (role === "router") return name !== "tool_search" && !name.startsWith("mcp_")
   return role !== "member" || !name.startsWith("memory_")
 }
 

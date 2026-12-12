@@ -5,7 +5,7 @@
  */
 
 import assert from "node:assert/strict"
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
@@ -97,7 +97,10 @@ async function testInitializationAndRename(root: string): Promise<void> {
     assert.deepEqual(JSON.parse(row.current_model_json as string), MODEL)
     assert.deepEqual(JSON.parse(row.usage_json as string), meta.usage)
     assert.deepEqual(JSON.parse(row.skills_json as string), meta.skills)
-    assert.deepEqual(JSON.parse(row.additional_meta_json as string), { loadedMcpTools: meta.loadedMcpTools, loadedMcpToolsSeq: 0 })
+    assert.deepEqual(JSON.parse(row.additional_meta_json as string), {
+      loadedMcpTools: meta.loadedMcpTools, loadedMcpToolsSeq: 0,
+      toolPermissions: { paths: [{ path: realpathSync.native(join(item.sessionDirectory, "tool_output")), access: "WRITE" }], network: false },
+    })
     assert.equal(JSON.parse(row.sandbox_mode_json as string), meta.sandboxMode)
   } finally {
     db.close()
@@ -124,6 +127,10 @@ async function testIsolation(root: string): Promise<void> {
   const second = await session(root, SECOND_PROJECT_ID, "same-id")
   const defaultSession = await session(root, "default", "same-id")
   await Promise.all([first.state.initializeSession(), second.state.initializeSession(), defaultSession.state.initializeSession()])
+  for (const project of [PROJECT_ID, SECOND_PROJECT_ID, "default"]) {
+    const meta = readSessionMeta(first.metaDatabasePath, project, "same-id") as SessionMeta
+    assert.deepEqual(meta.toolPermissions?.paths, [{ path: realpathSync.native(join(root, ".minou", "sessions", project, "same-id", "tool_output")), access: "WRITE" }])
+  }
   updateSessionMetaName(first.metaDatabasePath, PROJECT_ID, "same-id", "Project 1")
   updateSessionMetaName(first.metaDatabasePath, "default", "same-id", "默认分组")
   assert.equal((readSessionMeta(first.metaDatabasePath, SECOND_PROJECT_ID, "same-id") as SessionMeta).name, "新对话")

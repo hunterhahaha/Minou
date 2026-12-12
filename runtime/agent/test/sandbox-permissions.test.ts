@@ -48,8 +48,8 @@ async function main(): Promise<void> {
   const loadAccess = (projectId: string, sessionId: string) => loadFileAccessState(paths, projectId, sessionId)
   registerFileTools(tools, renders, { rgPath: bundledRipgrepPath(process.cwd()), loadAccess, sandbox: null })
   const global = new SessionRuntimeGlobal(paths, tools, renders, null)
-  const terminalInput = tools.listDefinitions().find(({ name }) => name === "terminal_input")
-  assert.deepEqual(Object.keys((terminalInput?.inputSchema as { properties: object }).properties), ["terminalId", "input"])
+  const terminalInput = tools.listDefinitions().find(({ name }) => name === "shell_input")
+  assert.deepEqual(Object.keys((terminalInput?.inputSchema as { properties: object }).properties), ["sessionId", "chars", "maxBytes", "yieldTimeMs"])
   let activeCalls = calls
   global.createTurnModelAdapter = async () => {
     let step = 0
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
         approve: async (_tool, scope, details) => {
           assert.equal(scope, "temporary")
           const { type, operation } = details as { type: string; operation: { command: string } }
-          assert.deepEqual(operation, { command: "exit 0" })
+          assert.deepEqual(operation, { command: "exit 0", tty: false })
           return type === "write" ? "approved" : "denied"
         },
       },
@@ -104,16 +104,16 @@ async function main(): Promise<void> {
     const ordinary = await authorizeSandboxedProcess("shell", "exit 0", { mode: "default" }, context, load, "bubblewrap")
     assert.equal(pathPermission(ordinary.access!.policy.paths, workspace), "READ")
 
-    const fullLaunch = await authorizeSandboxedProcess("terminal_open", "exit 0", { mode: "default" },
-      context, () => ({ ...load(), sandboxMode: "full-access" }), "bubblewrap")
+    const fullLaunch = await authorizeSandboxedProcess("shell", "exit 0", { mode: "default" },
+      context, () => ({ ...load(), sandboxMode: "full-access" }), "bubblewrap", true)
     assert.deepEqual(fullLaunch.access, {
       backend: "bubblewrap", policy: { paths: [{ path: await canonicalPath(homedir()), access: "WRITE" }], network: true },
     })
-    const native = await authorizeSandboxedProcess("terminal_open", "exit 0", { mode: "default" },
-      context, () => ({ ...load(), sandboxMode: "full-access" }), "processcontainer")
+    const native = await authorizeSandboxedProcess("shell", "exit 0", { mode: "default" },
+      context, () => ({ ...load(), sandboxMode: "full-access" }), "processcontainer", true)
     assert.equal(native.access, undefined)
-    await assert.rejects(() => authorizeSandboxedProcess("terminal_open", "exit 0", { mode: "default" },
-      context, () => ({ ...load(), sandboxMode: "full-access" }), null), { code: "SANDBOX_BLOCKED" })
+    await assert.rejects(() => authorizeSandboxedProcess("shell", "exit 0", { mode: "default" },
+      context, () => ({ ...load(), sandboxMode: "full-access" }), null, true), { code: "SANDBOX_BLOCKED" })
 
     await writeFile(readable, "approved content")
     await writeFile(blocked, "denied content")
@@ -134,7 +134,7 @@ async function main(): Promise<void> {
     const approvals = events.filter((event) => event.type === "approval/request")
     assert.deepEqual(approvals.map((event) => event.permissionScope),
       ["persistent", "persistent", "persistent", "persistent", "unrestricted"])
-    assert.deepEqual(approvals[4].arguments, { command: "exit 5" })
+    assert.deepEqual(approvals[4].arguments, { command: "exit 5", tty: false })
     const results = events.filter((event) => event.type === "tool/result")
       .sort((a, b) => Number(a.toolCallId.slice(5)) - Number(b.toolCallId.slice(5)))
     assert.deepEqual(results.map((event) => event.result.status === "success" ? "success" : event.result.error.code),

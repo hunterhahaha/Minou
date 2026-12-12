@@ -325,6 +325,9 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   const turnEnded = events.some((event) => event.type === "turn/end" && event.turn === control?.currentTurn)
   const pendingApproval = control?.phase === "running" && !turnEnded
     ? [...approvalRequests.values()].find((event) => event.turn === control.currentTurn && !approvalResults.has(event.approvalId)) : undefined
+  const approvalArgs = pendingApproval?.arguments as { tty?: unknown; operation?: { tty?: unknown } } | undefined
+  const terminalApproval = pendingApproval?.toolName === "shell" &&
+    (pendingApproval.permissionScope === "temporary" ? approvalArgs?.operation?.tty : approvalArgs?.tty) === true
   const modelOptions = providers.flatMap((provider) => provider.models.map((model) => ({
     providerId: provider.providerId, protocol: provider.protocol, modelId: model.modelId, name: model.name,
     contextWindow: model.contextWindow,
@@ -422,7 +425,7 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
           {pendingApproval.reason && <p>{pendingApproval.reason}</p>}
           <pre className="process-content"><code className="language-text">{printable(pendingApproval.arguments)}</code></pre>
         </div>
-        <div className="approval-actions"><span role="status">{view.busy || submittedApprovalId === pendingApproval.approvalId ? "正在确认…" : pendingApproval.permissionScope === "persistent" ? "对此对话持续有效" : pendingApproval.toolName === "terminal_open" && pendingApproval.permissionScope ? "在该终端存续期间有效" : "仅本次调用"}</span><button type="button" className="settings-secondary-button" disabled={view.busy || submittedApprovalId === pendingApproval.approvalId} onClick={() => void decide(pendingApproval, "denied")}>拒绝</button><button type="button" className="settings-primary-button" disabled={view.busy || submittedApprovalId === pendingApproval.approvalId} onClick={() => void decide(pendingApproval, "approved")}><IconCheck size={14} />批准</button></div>
+        <div className="approval-actions"><span role="status">{view.busy || submittedApprovalId === pendingApproval.approvalId ? "正在确认…" : pendingApproval.permissionScope === "persistent" ? "对此对话持续有效" : terminalApproval ? "在该终端存续期间有效" : "仅本次调用"}</span><button type="button" className="settings-secondary-button" disabled={view.busy || submittedApprovalId === pendingApproval.approvalId} onClick={() => void decide(pendingApproval, "denied")}>拒绝</button><button type="button" className="settings-primary-button" disabled={view.busy || submittedApprovalId === pendingApproval.approvalId} onClick={() => void decide(pendingApproval, "approved")}><IconCheck size={14} />批准</button></div>
         {view.operationError && <p className="chat-error" role="alert">{view.operationError}</p>}
       </section>}
       <div className="composer">

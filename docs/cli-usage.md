@@ -15,7 +15,7 @@ npm run build:cli
 
 已有依赖时直接执行 `npm run build:cli` 即可。此命令运行 TypeScript 编译器，产物入口为 `dist/src/cli/main.js`，不启动 Electron 或 Vite。使用完整源码编译产物和项目依赖运行，不能只复制 `main.js` 一个文件。
 
-运行环境需要支持项目使用的 `node:sqlite`；本文命令以 Node.js 24 为例。Shell 和 Terminal 工具使用 Minou 的 `resources/powershell` 中的 PowerShell 7。Windows 的入口是 `pwsh.exe`，macOS 和 Linux 的入口是 `pwsh`。
+运行环境需要支持项目使用的 `node:sqlite`，本文命令以 Node.js 24 为例。CLI 每次启动读取用户设置的 `runtime.shellPath`，指定路径失效时新命令报错。未指定时，Windows 依次查找 PowerShell 7、Windows PowerShell 和 cmd，Unix 从环境、登录 Shell 和 `/bin/sh` 中选择可执行的 bash、zsh 或 sh。
 
 CLI 复用当前用户的 Minou 配置。启动时使用 `USERPROFILE`，未设置时使用 Node 的用户主目录，在其下初始化或检查 `.minou`。运行任务前，先通过 Minou 的模型配置功能保存 Provider、模型、协议参数和 API Key。首次创建的 Provider 数据库为空，CLI 不会自动添加模型或凭据，也没有配置模型的子命令。
 
@@ -53,14 +53,15 @@ node ".\dist\src\cli\main.js" run `
 | `--workspace <path>` | 默认是 CLI 启动目录。指定时必须是已存在的目录。 |
 | `--max-steps <count>` | 正整数，默认 `100`。 |
 | `--timeout <seconds>` | 正整数，默认 `1800` 秒，包含本次运行初始化。 |
+| `--shell-timeout-ms <ms>` | 本次普通 Shell 命令的独立超时，整数 1–600000 毫秒，默认 120000。run 和 continue 均可指定，不读取或更改桌面超时设置，不影响 PTY 或总超时。 |
 | `--isolate <modules>` | 默认启用 Skill、Memory 和 MCP。传入逗号分隔的 `skill`、`memory`、`mcp` 禁用指定模块。 |
 | `--mcp-config <path>` | 指定本次运行使用的 MCP 配置 JSON 文件，其内容包含 `mcpServers` 数组。 |
 | `--use-configured-mcp <true\|false>` | 默认 `true`。未指定 `--mcp-config` 时，决定是否使用用户配置中的 MCP 服务。 |
 | `--restrict-system-tools <true\|false>` | 默认 `false`。设为 `true` 时启用内置工具白名单。 |
-| `--system-tools <names>` | 逗号分隔的精确工具名，默认空列表。开启白名单且列表为空时，所有内置工具均不开放。 |
+| `--system-tools <names>` | 逗号分隔的工具名，进程按 `shell`、`terminal` 类别选择。开启白名单且列表为空时，所有内置工具均不开放。 |
 | `--sandbox-mode <mode>` | 默认 `sandbox-full-access`。可选 `full-access`、`sandbox-full-access`、`sandbox-read-only`、`auto`。 |
 | `--auto-approve-groups <groups>` | 默认空列表。逗号分隔的工具组，可选 `file`、`shell`、`terminal`、`mcp`、`skill`、`memory`。 |
-| `--auto-approve-tools <names>` | 默认空列表，接收逗号分隔的精确工具名。 |
+| `--auto-approve-tools <names>` | 默认空列表，接收逗号分隔的工具名，进程按 `shell`、`terminal` 类别批准。 |
 | `--output <path>` | 可选，按 UTF-8 写入最终回答正文，保留原有换行。扩展名任意，父目录必须已存在。 |
 | `--outputjson <path>` | 可选，将最终运行结果写入 JSON 文件。父目录必须已存在，路径须与 `--output` 不同。 |
 | `--help` | 使用 `minou run --help` 或 `minou --help` 查看帮助。 |
@@ -75,7 +76,7 @@ node ".\dist\src\cli\main.js" run `
 
 初始上下文由现有基础 System Prompt、本次工作区信息、工作区根目录的 `AGENTS.md`、已启用的 Global Skill 描述和任务正文构成。没有 `AGENTS.md` 时继续运行。
 
-`--workspace` 决定本次工具工作目录和文件允许范围，不会绑定同路径的桌面 Project。Shell、Terminal 的初始目录为 workspace；文件工具允许范围包含 workspace 和本次 `tool_output` 目录。
+`--workspace` 决定本次工具工作目录和文件允许范围，不会绑定同路径的桌面 Project。普通 Shell 与 PTY 的初始目录为 workspace。文件工具可以读写本会话的 `tool_output`，包括工作区只读时。该授权不扩展到父目录或其他会话。CLI 原生进程由启动审批控制，文件工具的目录限制不会为已批准的原生进程提供操作系统级隔离。
 
 三个隔离开关相互独立：
 
@@ -95,7 +96,11 @@ node ".\dist\src\cli\main.js" run --prompt "查看当前项目并总结结果" -
 
 ### 限制内置工具
 
-启用白名单后，模型只能看到并执行名单中的内置工具。名称区分大小写，必须是本次可用的精确注册名。未知名称或被模块隔离排除的工具会使请求失败。名单覆盖 `skill_load`、Memory 工具和 MCP 的内置发现与载入工具。远端 MCP 工具仍通过允许使用的 MCP 载入工具在后续 Step 中开放。关闭白名单时，CLI 按各模块的配置开放内置工具。
+启用白名单后，进程工具以外的名称必须是本次可用的精确注册名，区分大小写。未知名称或被模块隔离排除的工具会使请求失败。名单覆盖 `skill_load`、Memory 工具和 MCP 的内置发现与载入工具。远端 MCP 工具仍通过允许使用的 MCP 载入工具在后续 Step 中开放。关闭白名单时，CLI 按各模块的配置开放内置工具。
+
+进程白名单与两种自动批准名单使用相同的类别。只开放 `shell` 时允许普通命令，只开放 `terminal` 时允许交互式 PTY。任一类别都会向模型提供 `shell` 和 `shell_input` 两个入口。创建时根据 `tty` 判断类别，续读或写入时核对归属并沿用目标类别。`shell_input` 不能单独列入白名单。
+
+普通命令可在首次读取后继续运行。模型通过 `shell_input` 的空 `chars` 轮询输出，向 PTY 提交下一条命令时需包含回车 `\r`。读取等待窗口不影响命令超时。超过 1 MiB 的日志保存在本会话的 `tool_output` 内。进程关闭后若结果给出路径和字节偏移，请用 Shell 按字节续读，文件工具 `read` 的偏移按行计算。CLI 退出时结束仍存活的进程，下一轮无法复用编号。
 
 例如只开放内置文件查看工具。
 
@@ -111,7 +116,7 @@ CLI 沿用现有权限规则。需要审批时，`auto` 模式交由本轮模型
 | --- | --- |
 | `full-access` | 文件、Shell、PTY 和实际 MCP 调用按现有规则直接允许，不因自动批准名单为空而被额外拦截。 |
 | `sandbox-full-access` | 允许根内的文件工具操作直接允许；根外访问、Shell/PTY 和实际 MCP 调用需要审批。 |
-| `sandbox-read-only` | 允许根内的 `glob`、`grep`、`read` 直接允许；其他需要审批的访问使用自动批准名单。 |
+| `sandbox-read-only` | 允许根内的 `glob`、`grep`、`read` 及本会话 `tool_output` 内的写入直接允许，其他需要审批的访问使用自动批准名单。 |
 | `auto` | 文件工具沿用 `sandbox-full-access` 的范围检查。根外文件访问、进程工具和实际 MCP 调用触发审批时，由本轮模型独立审核。审核使用提交的本轮上下文，有效批准后方可继续。 |
 
 工具自身的参数校验、路径检查和模块权限仍然执行。Skill、Memory、MCP 发现等内部状态或上下文操作沿用各自规则，不能仅凭工具组推断是否触发审批。
@@ -123,13 +128,13 @@ CLI 沿用现有权限规则。需要审批时，`auto` 模式交由本轮模型
 | 工具组 | 匹配内容 |
 | --- | --- |
 | `file` | `glob`、`grep`、`read`、`write`、`edit` |
-| `shell` | `shell` |
-| `terminal` | `terminal_open`、`terminal_input` |
+| `shell` | 普通命令，`tty` 缺省或为 `false` |
+| `terminal` | 交互式终端，`tty` 为 `true` |
 | `mcp` | `mcp_list_tools`、`mcp_load_tools`、`tool_search`，以及注册元数据为 `kind=mcp` 的远端工具 |
 | `skill` | `skill_load` |
 | `memory` | `memory_list`、`memory_read`、`memory_write` |
 
-具体工具名精确匹配注册名，不支持通配符。远端 MCP 工具的分组依据注册元数据，不靠名字前缀识别。
+除进程类别外，具体工具名精确匹配注册名，不支持通配符。远端 MCP 工具的分组依据注册元数据，不靠名字前缀识别。
 
 例如在默认模式下自动批准 Shell 和 MCP 的审批：
 
@@ -262,7 +267,7 @@ $runExitCode
 minou continue --session-id <id> --prompt "基于上一轮的结果，继续处理下一项。"
 ```
 
-`continue` 只接受 `--session-id` 和 `--prompt`。工作区、模型选择、内置工具、MCP 服务与允许的工具、审批和限额来自首次 run 保存的会话设置。MCP 工具可在首次确定的范围内按需载入；续跑时重连原服务并恢复已载入的工具。相同会话已在执行时，第二个进程会收到占用错误。
+`continue` 要求 `--session-id` 和 `--prompt`，可另传 `--shell-timeout-ms`，省略时恢复 120000 毫秒。工作区、模型选择、内置工具及进程类别、MCP 服务与允许的工具、审批、总超时与 Step 上限来自首次 run 保存的会话设置。MCP 工具可在首次确定的范围内按需载入。续跑时重连原服务并恢复已载入的工具。相同会话已在执行时，第二个进程会收到占用错误。
 
 每次续跑先恢复已有日志，再检查当前 AGENTS.md 和已启用 Skill。实际增量排在新 Turn 的开始事件之前，模型同时收到原有基线和历史。JSONL 只输出本次提交的事件，包括必要的恢复事件。缺少会话设置的早期 CLI 日志会返回错误。
 
@@ -296,7 +301,7 @@ minou continue --session-id <id> --prompt "基于上一轮的结果，继续处�
 | 参数冲突 | 检查是否重复指定参数，或同时使用 `--isolate mcp` 和 `--mcp-config`。 |
 | 工具被拒绝 | 检查内置工具白名单、沙箱模式，以及触发审批后记录的决定。 |
 | MCP 服务连接失败或没有工具 | 检查 `--use-configured-mcp`、`--mcp-config`、模块隔离以及服务自身的 `enabled`、传输配置和启动超时。 |
-| Shell / Terminal 无法启动 | 检查错误中的绝对路径是否指向当前平台的 PowerShell 7 可执行文件，以及本机是否允许创建进程和 PTY。Windows x64 可用 `scripts/setup-pwsh.ps1` 准备资源。 |
+| Shell / PTY 无法启动 | 检查设置中指定的解释器是否仍可执行，或清空路径恢复自动发现。确认本机允许创建进程和 PTY。 |
 | `OUTPUT_FAILED` | 检查输出父目录、文件写权限、stdout 管道状态及读取端是否持续消费。 |
 | `RUN_FAILED`、`CLEANUP_FAILED`、`EVENT_WRITE_FAILED` | 查看 `error.stage`、stderr 和本次 `record_directory` 中的记录。 |
 | 达到 Step 上限或超时 | 根据任务调整 `--max-steps`、`--timeout`，结合本地事件确认时间消耗位置。 |
@@ -305,7 +310,7 @@ minou continue --session-id <id> --prompt "基于上一轮的结果，继续处�
 
 ## 12. 当前边界与开发验证
 
-CLI 通过独立命令逐轮执行。交互式终端、Session 消息队列、Session 级自动上下文压缩和服务端常驻模式仍在当前范围之外。Shell/Terminal 沿用当前 PowerShell 后端，没有新增 Bash 后端或操作系统级沙箱。
+CLI 通过独立命令逐轮执行。模型可以在本轮内使用 PTY。跨轮终端、Session 消息队列、Session 级自动上下文压缩和服务端常驻模式仍在当前范围之外。
 
 外部 Benchmark 可负责准备工作区和任务正文，调用 `run`，读取 JSONL，并按需要通过 `--outputjson` 获取运行结果，再转换为自己的轨迹、Patch 或评分输入；CLI 本身不提供 Benchmark 专用子命令。
 
@@ -317,6 +322,6 @@ npm run typecheck
 npm run build
 ```
 
-`test:cli` 先编译，再运行协议测试和真实 Node 子进程集成测试，使用临时用户目录、本机模型模拟服务与 MCP 服务，包含现有 PowerShell/PTY 的调用。测试需要允许创建本机进程，不依赖真实模型 API。
+`test:cli` 先编译，再运行协议测试和真实 Node 子进程集成测试，使用临时用户目录、本机模型模拟服务与 MCP 服务，包含系统 Shell 和 PTY 的调用。测试需要允许创建本机进程，不依赖真实模型 API。
 
 协议和生命周期的实现位置分别为 `src/cli/protocol.ts` 与 `src/cli/main.ts`。后续参数或公共输出变化时，应同步更新本文和对应测试。

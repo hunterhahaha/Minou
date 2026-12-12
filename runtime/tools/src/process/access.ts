@@ -43,7 +43,7 @@ export async function authorizeProcess(name: string, context: ToolExecutionConte
   for (let attempt = 0; attempt < 2; attempt++) {
     const state = load(runtime.projectId, runtime.sessionId)
     if (!approved && state.sandboxMode !== "full-access") {
-      const decision = await runtime.requestApproval(name, `执行进程工具需要授权：${name}`, context)
+      const decision = await runtime.requestApproval(name, "tty" in context.validatedArguments && context.validatedArguments.tty ? "启动交互终端，授权持续到终端退出" : `执行进程工具需要授权：${name}`, context)
       if (decision !== "approved") throw processException(decision === "cancelled" ? "CANCELLED" : "APPROVAL_DENIED", decision === "cancelled" ? "工具调用已取消" : "进程操作未获批准")
       approved = true
     }
@@ -58,19 +58,20 @@ export async function authorizeProcess(name: string, context: ToolExecutionConte
  * @param execution 已校验的执行模式及可选临时申请。
  * @param context 当前工具调用和 Session 注入的资源。
  * @param load 读取会话最新权限与工作区。
+ * @param tty 是否批准持久终端。
  * @param backend 启动检测结果；null 表示受阻。
  * @returns 启动使用的工作目录、会话资源及可选的 MXC 配置。
  * @throws Error 权限被拒绝、调用被取消或当前模式不可用。
  */
 export async function authorizeSandboxedProcess(
-  name: "shell" | "terminal_open", command: string, execution: ExecutionPermission, context: ToolExecutionContext<object>,
-  load: LoadProcessAccess, backend: MxcBackend | null,
+  name: "shell", command: string, execution: ExecutionPermission, context: ToolExecutionContext<object>,
+  load: LoadProcessAccess, backend: MxcBackend | null, tty = false,
 ): Promise<{ runtime: ProcessToolRuntimeContext; cwd: string; access?: MxcProcessAccess }> {
   const runtime = context.processRuntime
   if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
   const read = () => load(runtime.projectId, runtime.sessionId)
   const unrestricted = execution.mode === "unrestricted"
-  if (unrestricted) await authorizeUnrestricted(name, { command }, context)
+  if (unrestricted) await authorizeUnrestricted(name, { command, tty }, context)
   if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
   if (!backend) {
     if (!unrestricted) throw processException("SANDBOX_BLOCKED", "当前沙箱模式受限，无法使用该模式，请使用 unrestricted 模式")
@@ -79,14 +80,14 @@ export async function authorizeSandboxedProcess(
   const full = unrestricted || (execution.mode === "default" && read().sandboxMode === "full-access")
   if (full) {
     const { cwd } = read()
-    if (name === "terminal_open" && backend === "bubblewrap") {
+    if (tty && backend === "bubblewrap") {
       const path = await canonicalPath(homedir())
       return { runtime, cwd, access: { backend, policy: { paths: [{ path, access: "WRITE" }], network: true } } }
     }
     return { runtime, cwd }
   }
   const approved = execution.mode === "temporary"
-    ? (await reviewPermissions(name, execution.permissions, "temporary", context, { command })).approved : []
+    ? (await reviewPermissions(name, execution.permissions, "temporary", context, { command, tty })).approved : []
   const { cwd, sandboxMode, roots, permissions } = read()
   const base = await workspacePermissions(sandboxMode, roots ?? [cwd], permissions ?? { paths: [], network: false })
   if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")

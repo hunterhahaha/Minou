@@ -6,11 +6,11 @@ import { isAbsolute } from "node:path"
 import type { ModelAdapter, ModelRef, UnifiedToolDefinition } from "../../runtime/model/src/types.ts"
 import type { ExecuteToolCall } from "../../runtime/agent/src/loop.ts"
 import type { ToolCallContext, ToolResult } from "../../runtime/tools/src/types.ts"
-import { createExecuteToolCall, registerShellTools, registerTerminalTools, registerMCPTools, registerPermissionTool, ShellRouter, TerminalRouter, type MxcBackend, type RenderRegistry, type ToolRegistry } from "../../runtime/tools/src/index.ts"
+import { createExecuteToolCall, registerShellTools, registerMCPTools, registerPermissionTool, ShellRouter, type MxcBackend, type RenderRegistry, type ToolRegistry } from "../../runtime/tools/src/index.ts"
 import { MCPManager } from "../../runtime/mcp/src/index.ts"
 import { writeMxcEnvironmentConfig, type ConfigFilePaths } from "./config-files.ts"
 import { DEFAULT_MXC_ENVIRONMENT_CONFIG, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
-import { PwshPtyBackend } from "../../runtime/tools/src/terminal/backend.ts"
+import type { ShellSettings } from "../../runtime/tools/src/shell/types.ts"
 import { createTurnModelAdapter } from "./model-adapters.ts"
 import { resolveProjectContext } from "./project-context.ts"
 import { estimateLocalTokens } from "./token-estimator.ts"
@@ -19,7 +19,7 @@ import { registerTeamTools } from "../../runtime/tools/src/team/index.ts"
 
 /**
  * 持有应用启动时确定的配置路径、工具注册表和共享进程路由。
- * PTY 资源由 TerminalRouter 按 Project 与 Session 身份管理，以便跨 Runtime 活动期复用；Session 持久化状态和 Turn 生命周期仍由 SessionRuntime 管理。
+ * 执行资源由 ShellRouter 按 Project 与 Session 身份管理，以便跨 Runtime 活动期复用；Session 持久化状态和 Turn 生命周期仍由 SessionRuntime 管理。
  */
 export class SessionRuntimeGlobal {
   private readonly paths: ConfigFilePaths
@@ -28,8 +28,6 @@ export class SessionRuntimeGlobal {
   private mxcEnvironment: MxcEnvironmentConfig
   /** 全应用共享 Shell 进程资源。 */
   readonly shellRouter: ShellRouter
-  /** 联合 Session 身份绑定终端，正常 Runtime 关闭不会清理它。 */
-  readonly terminalRouter: TerminalRouter
   /** 全应用共享连接与目录，Session 载入状态由各自 SessionState 保存。 */
   readonly mcpManager = new MCPManager(estimateLocalTokens)
   /**
@@ -44,6 +42,7 @@ export class SessionRuntimeGlobal {
    * @param toolRegistry - 应用共用的模型工具定义和业务执行注册表。
    * @param renderRegistry - 应用共用的工具结果整理器注册表。
    * @param sandbox 桌面启动探测结果。
+   * @param settings 当前生效的 Shell 设置。
    * @param mxcEnvironment 启动读取的 MXC 环境策略，省略时使用 SDK 默认环境。
    * @throws Error - 配置根目录无效，或 Shell、PTY、MCP、Skill 工具登记失败；启动装配负责报告初始化错误。
    */
@@ -53,6 +52,7 @@ export class SessionRuntimeGlobal {
     renderRegistry: RenderRegistry,
     sandbox?: MxcBackend | null,
     mxcEnvironment: MxcEnvironmentConfig = { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, excludedVariables: [] },
+    settings?: () => ShellSettings,
   ) {
     if (!isAbsolute(paths.rootDir)) {
       throw new Error("Project Context 根目录必须是绝对路径：" + paths.rootDir)
@@ -63,14 +63,12 @@ export class SessionRuntimeGlobal {
     this.mxcEnvironment = structuredClone(mxcEnvironment)
     /** @returns 新进程请求在构造环境时读取的当前生效配置。 */
     const readMxcEnvironment = () => this.mxcEnvironment
-    this.shellRouter = new ShellRouter(undefined, readMxcEnvironment)
-    this.terminalRouter = new TerminalRouter(new PwshPtyBackend(undefined, readMxcEnvironment))
+    this.shellRouter = new ShellRouter(settings, readMxcEnvironment)
     const loadProcessAccess = (projectId: string, sessionId: string) => {
       const state = loadFileAccessState(this.paths, projectId, sessionId)
       return { ...state, cwd: state.roots[1] ?? state.roots[0] }
     }
     registerShellTools(toolRegistry, renderRegistry, this.shellRouter, loadProcessAccess, sandbox)
-    registerTerminalTools(toolRegistry, renderRegistry, this.terminalRouter, loadProcessAccess, sandbox)
     if (sandbox !== undefined) registerPermissionTool(toolRegistry, renderRegistry)
     registerMCPTools(toolRegistry, renderRegistry, this.mcpManager)
     registerSkillTools(toolRegistry, renderRegistry, this.skillManager)
@@ -102,21 +100,7 @@ export class SessionRuntimeGlobal {
    * @throws AggregateError 当某个终端无法清理时抛出。
    */
   async closeSessionTerminals(projectId: string, sessionId: string): Promise<void> {
-    const results = await Promise.allSettled(this.terminalRouter.list(projectId, sessionId)
-      .map(({ id }) => this.terminalRouter.close(projectId, sessionId, id)))
-    const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
-    if (failures.length) throw new AggregateError(failures, "Team Session 终端清理失败")
-  }
-
-  /**
-   * 请求此对话全部活动 PTY 发送一次 Ctrl+C；发送本身不改变状态，状态仍由对应后端完成标记更新。
-   *
-   * @param projectId - 对话所属的 Project ID 或 default 分组身份。
-   * @param sessionId - 需要中断其活动终端的 Session ID。
-   * @returns 发送 Ctrl+C 时捕获的异常列表，供 SessionRuntime 的错误记录出口处理。
-   */
-  interruptTerminals(projectId: string, sessionId: string): unknown[] {
-    return this.terminalRouter.interrupt(projectId, sessionId)
+    await this.shellRouter.dispose(projectId, sessionId)
   }
 
   /**
@@ -126,7 +110,7 @@ export class SessionRuntimeGlobal {
    * @throws AggregateError - 一个或多个清理任务失败；Electron 宿主负责记录并完成退出流程。
    */
   async disposeProcessTools(): Promise<void> {
-    const results = await Promise.allSettled([this.shellRouter.dispose(), this.terminalRouter.dispose(), this.mcpManager.dispose()])
+    const results = await Promise.allSettled([this.shellRouter.dispose(), this.mcpManager.dispose()])
     const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason)
     if (errors.length) throw new AggregateError(errors, "部分进程工具清理失败")
   }
@@ -172,7 +156,9 @@ export class SessionRuntimeGlobal {
    */
   listToolDefinitions(mcpDefinitions: readonly UnifiedToolDefinition[] = []): UnifiedToolDefinition[] {
     const builtin = this.toolRegistry.listDefinitions().filter((tool) => this.toolRegistry.get(tool.name)?.kind === "builtin")
-    return [...builtin, ...mcpDefinitions].map((tool) => structuredClone(tool))
+    return [...builtin, ...mcpDefinitions].map((tool) => tool.name === "shell"
+      ? { ...structuredClone(tool), description: this.shellRouter.description() }
+      : structuredClone(tool))
   }
 
   /**

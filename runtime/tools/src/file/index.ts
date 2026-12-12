@@ -1,6 +1,6 @@
 /** 五个文件工具的登记、参数检查与文件操作；路径和 ripgrep 设施位于 filesystem/。 */
 import { createReadStream } from "node:fs"
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { lstat, mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { createInterface } from "node:readline"
 import type { AppError } from "../../../error/src/types.ts"
@@ -239,9 +239,15 @@ async function authorizedPath<T extends object>(
     return path
   }
   const state = dependencies.loadAccess(runtime.projectId, runtime.sessionId)
+  const outputDirectory = context.processRuntime?.outputDirectory
+  if (outputDirectory && state.roots.includes(outputDirectory) && !(await lstat(outputDirectory)).isDirectory()) {
+    throw coded("PATH_CHANGED", "会话输出目录已被替换")
+  }
   const roots = await Promise.all(state.roots.map(canonicalPath))
+  const output = outputDirectory && await canonicalPath(outputDirectory)
+  const ownOutput = output && roots.includes(output) && isWithinRoot(path, output)
   let approved = false
-  if (fileAccessDecision(state.sandboxMode, name, path, roots) === "APPROVAL") {
+  if (!ownOutput && fileAccessDecision(state.sandboxMode, name, path, roots) === "APPROVAL") {
     const decision = await runtime.requestApproval(name, path, context)
     if (decision !== "approved") throw coded(decision === "cancelled" ? "CANCELLED" : "APPROVAL_DENIED", decision === "cancelled" ? "工具调用已取消" : "文件访问未获批准")
     approved = true
@@ -251,7 +257,7 @@ async function authorizedPath<T extends object>(
   /** 审批等待期间配置可能变化；实际文件 I/O 前再次从数据库读取。 */
   const latest = dependencies.loadAccess(runtime.projectId, runtime.sessionId)
   const latestRoots = await Promise.all(latest.roots.map(canonicalPath))
-  if (!approved && fileAccessDecision(latest.sandboxMode, name, current, latestRoots) === "APPROVAL") {
+  if (!approved && !(ownOutput && latestRoots.includes(output)) && fileAccessDecision(latest.sandboxMode, name, current, latestRoots) === "APPROVAL") {
     const decision = await runtime.requestApproval(name, current, context)
     if (decision !== "approved") throw coded(decision === "cancelled" ? "CANCELLED" : "APPROVAL_DENIED", decision === "cancelled" ? "工具调用已取消" : "文件访问未获批准")
     if (await canonicalPath(inputPath) !== current) throw coded("PATH_CHANGED", "审批期间目标路径发生变化")

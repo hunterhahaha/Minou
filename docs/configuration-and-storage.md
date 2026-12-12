@@ -52,13 +52,18 @@
 {
   "version": 2,
   "mcpServers": [],
-  "runtime": { "userMessageMode": "queue" },
+  "runtime": { "userMessageMode": "queue", "shellTimeoutMs": 120000 },
   "teamWakeup": { "pollingInterval": 60 },
   "mxcEnvironment": { "mode": "sdk-default", "excludedVariables": [] }
 }
 ```
 
-当前顶层允许 `version`、`mcpServers`、`runtime`、`teamWakeup` 和 `mxcEnvironment`。`runtime` 只允许 `userMessageMode`，校验器接受 `insert` 或 `queue`。桌面对话使用运行中消息队列。模型、API Key、默认模型和对话 Sandbox Mode 有独立的存储。
+当前顶层允许 `version`、`mcpServers`、`runtime`、`teamWakeup` 和 `mxcEnvironment`。`runtime.userMessageMode` 接受 `insert` 或 `queue`。桌面对话使用运行中消息队列。模型、API Key、默认模型和对话 Sandbox Mode 有独立的存储。
+
+「设置 → Shell」通过[主进程](../src/main/shell-settings.ts)校验并原子保存以下两项，只影响之后启动的进程。
+
+- `runtime.shellPath` 可选，填写受支持 Shell 的可执行文件绝对路径，不带命令行参数。清空后保存恢复自动选择。已保存路径失效时仍可启动应用，设置页显示原因，使用该路径的新调用失败，不会自动切换解释器。
+- `runtime.shellTimeoutMs` 是桌面普通命令的执行超时，单位毫秒，范围为 1–600000 的整数，缺省为 120000。交互式终端不受此限制。CLI 的 run 和 continue 通过 `--shell-timeout-ms` 单独指定本次超时，缺省为 120000，不改写此项。
 
 ### Team 轮询
 

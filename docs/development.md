@@ -29,9 +29,11 @@
 
 Windows x64 / ARM64 构建还需要 PATH 中可用的 Go 工具链（建议 Go 1.24 或更新版本）。[构建脚本](../scripts/build-shell-runner.mjs)按当前 Node 架构编译 [Go runner](../runtime/tools/runner/main_windows.go)，仅使用标准库，不需要 C 编译器。产物为 `resources/shell-runner/minou-shell-runner.exe`，由 Git 忽略。其他系统跳过此步骤。直接运行源码测试前，先执行 `npm run build:shell-runner`，再分别执行 `node runtime/tools/test/shell-tools.test.ts` 和 `node runtime/tools/test/pty-real.test.ts`。后者在 Windows 上验证终端间隔离、Ctrl+C 后复用以及独立子进程和孙进程的清理。修改 Go 后需重新编译，编译时请先结束正在运行的原生 Shell 命令并关闭原生 PTY。
 
-源码和 dist 都从模块位置定位仓库的 resources。未来使用 Electron ASAR 时，将 shell-runner 和 powershell 两个目录复制到 process.resourcesPath 下，与 app.asar 同级，保持目录内结构。当前未配置打包任务。
+源码和 dist 都从模块位置定位仓库的 resources。未来使用 Electron ASAR 时，将 Windows 的 shell-runner 目录复制到 process.resourcesPath 下，与 app.asar 同级，保持目录内结构。当前未配置打包任务。
 
-命令从仓库根目录运行。当前说明使用 Windows、Node.js 24 与 npm。进程工具及相关测试使用仓库的 `resources/powershell` 中的 PowerShell 7。Windows x64 可用 `scripts/setup-pwsh.ps1` 准备资源。Windows 的入口是 `pwsh.exe`，macOS 和 Linux 使用对应发行包中的可执行文件 `pwsh`。
+命令从仓库根目录运行。当前说明使用 Windows、Node.js 24 与 npm。进程工具自动选择系统解释器。真实测试需当前平台可用的 node-pty 原生模块。
+
+测试覆盖及平台限制详见[统一 Shell 验收记录](shell-execution-acceptance.md)。按顺序运行 `node runtime/tools/test/<名称>.test.ts`，依次使用 shell-discovery、process-output、shell-backend、pty-real、shell-tools、terminal-tools、shell-continuation、tool-registry、tool-scheduler。shell-continuation 使用真实 30 秒命令。MXC 请求验证使用 node runtime/tools/test/mxc-environment.test.ts，追加 --real 验证真实沙箱。桌面设置回归使用 electron test/renderer/electron-shell-settings.test.cjs。完整检查运行 npm run typecheck、npm run build、npm run test:cli。
 
 | 命令 | 实际作用 |
 | --- | --- |
@@ -103,7 +105,7 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types t
 
 桌面权限流程的定向测试使用 `node --experimental-strip-types runtime/agent/test/sandbox-permissions.test.ts`，覆盖真实会话、逐项审批、部分批准持久化、工作区切换、受阻模式和命令拒绝。真实 MXC 进程验证需在目标系统运行。Windows 的流式执行由满足 MXC SDK 要求的 Node 运行，当前 Electron 内置 Node 24.21。
 
-模型端到端测试使用本机假服务器与真实 SDK；CLI 集成测试还使用临时用户目录、真实 PowerShell / PTY 和本机 MCP 服务。部分测试需要创建子进程、绑定本机端口或加载原生模块；运行失败时应区分环境权限与断言失败，不把未执行或被阻止表述为通过。
+模型端到端测试使用本机假服务器与真实 SDK；CLI 集成测试还使用临时用户目录、真实系统 Shell / PTY 和本机 MCP 服务。部分测试需要创建子进程、绑定本机端口或加载原生模块；运行失败时应区分环境权限与断言失败，不把未执行或被阻止表述为通过。
 
 调度行为的判断应查看实际 start/end 和结果轨迹，而不是仅凭总耗时猜测是否并发。
 

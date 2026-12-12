@@ -67,7 +67,7 @@ async function fixture(root: string) {
       createTurnModelAdapter: async (): Promise<ModelAdapter> => ({
         contextWindow: options?.contextWindow ?? 128000, maxOutputTokens: options?.maxOutputTokens ?? 4096, stream,
       }),
-      listToolDefinitions: () => ["issue_list", "issue_update_task", "terminal_open"].map((name) => ({ name, inputSchema: {} })),
+      listToolDefinitions: () => ["issue_list", "issue_update_task", "mcp_list_tools"].map((name) => ({ name, inputSchema: {} })),
       executeTool: async () => {
         await options?.beforeTool?.()
         return { status: "success", content: [{ type: "text", text: "工具完成" }] }
@@ -245,7 +245,7 @@ async function testIdleWakeAndQueuedUser(root: string): Promise<void> {
     const size = projected.reduce((total, text) => total + text.length, 0)
     assert.ok(size <= capacity.contextWindow - capacity.maxOutputTokens, `正常请求超过容量：${size}`)
     assert.ok(request.tools?.some(({ name }) => name === "issue_list"))
-    assert.ok(!request.tools?.some(({ name }) => name === "issue_update_task" || name === "terminal_open"))
+    assert.ok(!request.tools?.some(({ name }) => name === "issue_update_task" || name === "mcp_list_tools"))
     calls++
     if (calls === 1) {
       assert.equal(summaries, 1)

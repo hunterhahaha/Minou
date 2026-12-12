@@ -7,6 +7,7 @@
  *
  */
 
+import type { ShellSettings as ShellSettingsConfig } from "../../runtime/tools/src/shell/types.ts"
 import type {
   ContinueSessionInput,
   EnqueueSessionMessageInput,
@@ -123,6 +124,39 @@ export const TEAM_WAKEUP_CHANNELS = {
   read: "minou:team:get-wakeup-config",
   update: "minou:team:set-wakeup-config",
 } as const
+
+/** Shell 设置仅允许受信任的主窗口读写。 */
+export const SHELL_SETTINGS_CHANNELS = {
+  read: "minou:shell:get-settings",
+  update: "minou:shell:set-settings",
+} as const
+
+export type { ShellSettingsConfig }
+
+/** 主进程对路径的检查结果。 */
+export interface ShellSettingsResult extends ShellSettingsConfig {
+  /** 已失效的路径或本次未能保存的路径对应的错误。 */
+  pathError?: string
+}
+
+/**
+ * 检查 Shell 读写数据的字段和边界，实际可执行性留给主进程。
+ * @param value 跨进程传递的对象。
+ * @param result 是否允许主进程返回路径错误。
+ * @returns 有效的设置对象。
+ * @throws TypeError 出现未知字段或非法值。
+ */
+export function requireShellSettings(value: unknown, result = false): ShellSettingsResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).some((key) => key !== "shellPath" && key !== "shellTimeoutMs" && !(result && key === "pathError"))
+    || ("shellPath" in value && (typeof value.shellPath !== "string" || value.shellPath === ""))
+    || ("pathError" in value && typeof value.pathError !== "string")
+    || !("shellTimeoutMs" in value) || typeof value.shellTimeoutMs !== "number"
+    || !Number.isInteger(value.shellTimeoutMs) || value.shellTimeoutMs < 1 || value.shellTimeoutMs > 600000) {
+    throw new TypeError("Shell 设置无效")
+  }
+  return value as ShellSettingsResult
+}
 
 /** 受信任 Renderer 读取与保存全局 MXC 环境设置的固定通道。 */
 export const MXC_ENVIRONMENT_CHANNELS = {
@@ -767,6 +801,16 @@ export interface MinouPreloadApi {
    */
   setTeamWakeupConfig(config: TeamWakeupConfig): Promise<TeamWakeupConfig>
 
+  /** @returns 已保存的设置及当前路径错误。 */
+  getShellSettings(): Promise<ShellSettingsResult>
+
+  /**
+   * @param config 新的启动偏好。
+   * @returns 保存后的设置，或携带路径错误的未保存草稿。
+   * @throws Error 格式错误或无法保存配置。
+   */
+  setShellSettings(config: ShellSettingsConfig): Promise<ShellSettingsResult>
+
   /**
    * 读取当前生效的 MXC 环境设置。
    * @returns 模式与排除变量名称。
@@ -1315,6 +1359,14 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
     async setTeamWakeupConfig(config: TeamWakeupConfig): Promise<TeamWakeupConfig> {
       if (!isTeamWakeupConfig(config)) throw new TypeError("Team 唤醒配置无效")
       return requireTeamWakeupConfig(await ipcRenderer.invoke(TEAM_WAKEUP_CHANNELS.update, config))
+    },
+
+    async getShellSettings() {
+      return requireShellSettings(await ipcRenderer.invoke(SHELL_SETTINGS_CHANNELS.read), true)
+    },
+
+    async setShellSettings(config: ShellSettingsConfig) {
+      return requireShellSettings(await ipcRenderer.invoke(SHELL_SETTINGS_CHANNELS.update, requireShellSettings(config)), true)
     },
 
     async getMxcEnvironmentConfig(): Promise<MxcEnvironmentConfig> {

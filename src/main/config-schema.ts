@@ -152,7 +152,14 @@ export function checkConfig(value: JsonObject): void {
   }
 
   const runtime = object(value.runtime, "config.runtime")
-  fields(runtime, "config.runtime", ["userMessageMode"])
+  fields(runtime, "config.runtime", ["userMessageMode", "shellPath", "shellTimeoutMs"])
+  if ("shellPath" in runtime && (typeof runtime.shellPath !== "string" || !runtime.shellPath.trim())) {
+    throw new Error("config.runtime.shellPath 必须是非空路径。")
+  }
+  if ("shellTimeoutMs" in runtime && (typeof runtime.shellTimeoutMs !== "number" || !Number.isInteger(runtime.shellTimeoutMs)
+    || runtime.shellTimeoutMs < 1 || runtime.shellTimeoutMs > 600000)) {
+    throw new Error("config.runtime.shellTimeoutMs 必须是 1–600000 的整数。")
+  }
   if (runtime.userMessageMode !== "insert" && runtime.userMessageMode !== "queue") {
     throw new Error("config.runtime.userMessageMode 必须是 insert 或 queue。")
   }

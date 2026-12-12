@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   const paths = await initializeConfigFiles(profile)
   const global = new SessionRuntimeGlobal(paths, new ToolRegistry(), new RenderRegistry())
   const sessionId = "process-session"
-  let terminalId = ""
+  let terminalId = 0
   let adapterCount = 0
   let polledLateOutput = false
   let releaseFirst!: () => void
@@ -56,7 +56,7 @@ async function main(): Promise<void> {
     let step = 0
     return { contextWindow: 128000, maxOutputTokens: 4096, stream: async function* (request, signal) {
       step++
-      assert.deepEqual(request.tools?.map(({ name }) => name).filter((name) => name.startsWith("terminal_")).sort(), ["terminal_input", "terminal_open"])
+      assert.deepEqual(request.tools?.map(({ name }) => name).filter((name) => name.startsWith("shell")).sort(), ["shell", "shell_input"])
       if (turn === 1 && step === 1) await firstGate
       if (turn === 3) {
         modelWaiting()
@@ -70,25 +70,24 @@ async function main(): Promise<void> {
       }
       const calls: Array<{ name: string; arguments: object; toolCallId: string }> = []
       if (turn === 1 && step === 1) {
-        calls.push({ name: "shell", arguments: { command: "[Console]::Write('SHELL_CONTEXT'); exit 7" }, toolCallId: "shell-1" }, { name: "terminal_open", arguments: { command: "Start-Sleep -Seconds 30" }, toolCallId: "open-1" })
+        calls.push({ name: "shell", arguments: { command: "echo SHELL_CONTEXT; exit 7", yieldTimeMs: 5000 }, toolCallId: "shell-1" }, { name: "shell", arguments: { tty: true, command: "echo READY" }, toolCallId: "open-1" })
       } else if (turn === 1 && step === 2) {
-        assert.match(toolText(request, "shell-1"), /Exit code: 7/)
+        assert.match(toolText(request, "shell-1"), /exit 7/)
         assert.match(toolText(request, "shell-1"), /SHELL_CONTEXT/)
-        terminalId = /ID: (term_[^\s]+)/.exec(toolText(request, "open-1"))![1]
-        assert.match(toolText(request, "open-1"), /Status: running/)
+        terminalId = Number(/sessionId: (\d{4})/.exec(toolText(request, "open-1"))![1])
+        assert.doesNotMatch(toolText(request, "open-1"), /Status:|SHELL_SESSION_NOT_FOUND/)
       } else if (turn === 2 && step === 1) {
-        assert.equal(global.terminalRouter.list("default", sessionId)[0].id, terminalId)
-        calls.push({ name: "terminal_input", arguments: { terminalId, input: "" }, toolCallId: "poll-2" })
+        calls.push({ name: "shell_input", arguments: { sessionId: terminalId, chars: "" }, toolCallId: "poll-2" })
       } else if (turn === 2 && step === 2) {
-        assert.match(toolText(request, "poll-2"), /Status: running/)
+        assert.doesNotMatch(toolText(request, "poll-2"), /Status:|SHELL_SESSION_NOT_FOUND/)
       } else if (turn === 4 && step === 1) {
-        calls.push({ name: "terminal_input", arguments: { terminalId, input: "[Console]::WriteLine('CONTINUED')\r" }, toolCallId: "reuse-4" })
+        calls.push({ name: "shell_input", arguments: { sessionId: terminalId, chars: "echo CONTINUED\r" }, toolCallId: "reuse-4" })
       } else if (turn === 4 && step === 2) {
-        assert.match(toolText(request, "reuse-4"), /Status: idle/)
+        assert.doesNotMatch(toolText(request, "reuse-4"), /Status:|SHELL_SESSION_NOT_FOUND/)
         if (!toolText(request, "reuse-4").includes("CONTINUED")) {
           polledLateOutput = true
           await new Promise((resolve) => setTimeout(resolve, 50))
-          calls.push({ name: "terminal_input", arguments: { terminalId, input: "" }, toolCallId: "late-4" })
+          calls.push({ name: "shell_input", arguments: { sessionId: terminalId, chars: "" }, toolCallId: "late-4" })
         }
       } else if (turn === 4 && step === 3) {
         assert.match(toolText(request, "reuse-4") + toolText(request, "late-4"), /CONTINUED/)
@@ -116,21 +115,12 @@ async function main(): Promise<void> {
     releaseFirst()
     await processing.completion
     assert.equal(adapterCount, 2)
-    assert.equal(global.terminalRouter.list("default", sessionId)[0].status, "running")
-    assert.deepEqual(global.terminalRouter.list("default", "different"), [])
 
     const resumed = runtime()
     const continuation = await resumed.continueSession({ content: MESSAGE })
     await waiting
-    let interrupts = 0
-    const interrupt = global.interruptTerminals.bind(global)
-    global.interruptTerminals = (project, session) => { interrupts++; return interrupt(project, session) }
     resumed.stop(); resumed.stop()
-    assert.equal(interrupts, 1)
-    assert.equal(global.terminalRouter.list("default", sessionId)[0].status, "running")
     await continuation.completion
-    for (let attempt = 0; attempt < 100 && global.terminalRouter.list("default", sessionId)[0].status !== "idle"; attempt++) await new Promise((resolve) => setTimeout(resolve, 30))
-    assert.equal(global.terminalRouter.list("default", sessionId)[0].status, "idle")
     const next = runtime()
     const continued = await next.continueSession({ content: MESSAGE })
     await continued.completion
@@ -139,7 +129,7 @@ async function main(): Promise<void> {
     const results = events.filter((event) => event.type === "tool/result")
     assert.equal(results.length, polledLateOutput ? 5 : 4)
     assert.ok(results.every((event) => event.type === "tool/result" && event.toolCallEventId.length > 0))
-    await global.terminalRouter.close("default", sessionId, terminalId)
+    await global.closeSessionTerminals("default", sessionId)
   } finally { await global.disposeProcessTools(); await rm(profile, { recursive: true, force: true }) }
   console.log("process turn tests passed")
 }

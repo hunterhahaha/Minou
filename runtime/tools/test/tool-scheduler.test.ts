@@ -410,8 +410,7 @@ function testScheduleGroups(): void {
     "write",
     "edit",
     "shell",
-    "terminal_open",
-    "terminal_input",
+    "shell_input",
     "memory_write",
     "mcp_load_tools",
     "tool_search",
@@ -432,6 +431,10 @@ function testScheduleGroups(): void {
  */
 
 async function main(): Promise<void> {
+  const shell = makeHarness()
+  await shell.run(["shell", "shell", "shell_input"].map((toolName, i) => ({ toolName, toolCallId: String(i) })))
+  assert.equal(shell.peakConcurrency, 1)
+  assert.deepEqual(shell.trace, ["start 0", "end 0", "got 0", "start 1", "end 1", "got 1", "start 2", "end 2", "got 2"])
   testPlanToolRounds()
   testScheduleGroups()
   await testSharedCallsStreamAsTheyFinish()

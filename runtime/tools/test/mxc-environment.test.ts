@@ -1,13 +1,11 @@
 /** MXC 请求的离线环境测试，以及使用 --real 开启的真实进程验证。 */
 import assert from "node:assert/strict"
-import { mkdtemp, realpath, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { detectMxcBackend, mxcRequest, type MxcProcessAccess } from "../src/security/mxc.ts"
 import type { MxcEnvironmentConfig } from "../src/security/mxc-environment-config.ts"
-import { ShellRouter } from "../src/shell/backend.ts"
-import { PwshPtyBackend } from "../src/terminal/backend.ts"
-import { TerminalRouter } from "../src/terminal/router.ts"
+import { ShellRouter } from "../src/shell/router.ts"
 
 const fakeExcluded = {
   NoDe_RePl_AuTh_ToKeN: "fake",
@@ -60,6 +58,11 @@ async function testRequest(directory: string): Promise<void> {
         assert.equal(Object.hasOwn(defaults, "environment"), false)
         assert.equal(Object.hasOwn(defaults, "inheritDefaultEnvironment"), false)
       }
+      if (backend === "processcontainer") {
+        const cmd = await mxcRequest(access, join(directory, "cmd.exe"), ["/D", "/S", "/C", "echo 你好"], directory, false, () => config)
+        assert.ok(cmd.command.includes('"C:\\Windows\\System32\\chcp.com" 65001>nul'))
+        assert.deepEqual(Object.values(cmd.environment ?? {}), ["echo 你好"])
+      }
       assert.deepEqual(process.env, fakeEnv)
     }
   } finally {
@@ -75,14 +78,22 @@ async function testRequest(directory: string): Promise<void> {
 async function testRealMxc(directory: string): Promise<void> {
   const backend = await detectMxcBackend()
   assert.ok(backend, "The platform MXC backend is unavailable")
-  const access: MxcProcessAccess = { backend, policy: { paths: [{ path: directory, access: "WRITE" }], network: false } }
+  const own = join(directory, "own", "tool_output")
+  const other = join(directory, "other", "tool_output")
+  for (const path of [own, other]) {
+    await mkdir(path, { recursive: true })
+    await writeFile(join(path, "call_probe.log"), "0123456789")
+  }
+  const access: MxcProcessAccess = { backend, policy: { paths: [{ path: own, access: "WRITE" }], network: false } }
   const original = process.env
   const host = Object.fromEntries(Object.entries(original)
     .filter(([key]) => ["SYSTEMROOT", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME", "PATH"].includes(key.toUpperCase())))
   let config: MxcEnvironmentConfig = { mode: "inherit-filtered", excludedVariables: ["MINOU_MXC_USER_REMOVED"] }
   const shell = new ShellRouter(undefined, () => config)
-  const terminals = new TerminalRouter(new PwshPtyBackend(undefined, () => config))
-  const signal = AbortSignal.timeout(40_000)
+  const runtime = { projectId: "default", sessionId: "mxc", outputDirectory: own, requestApproval: async () => "approved" as const }
+  const window = { maxBytes: 16384, yieldTimeMs: 4000 }
+  const open = (command: string, tty: boolean, id: string) => shell.execute({ command, tty, execution: { mode: "default" }, ...window }, { cwd: own, runtime, access }, id, signal)
+  const signal = AbortSignal.timeout(70000)
   /** @param inherit 当前进程启动时是否继承假环境。 @returns 只输出固定标记的 PowerShell 检查。 */
   const readProbe = (inherit: boolean) => {
     const expected = inherit ? "-ceq 'retained-fake'" : "-eq $null"
@@ -97,38 +108,45 @@ async function testRealMxc(directory: string): Promise<void> {
    * @param inherit 该终端创建时是否继承假环境。
    * @returns 成功标记抵达并验证后解析。
    */
-  const verifyTerminal = async (id: string, inherit: boolean) => {
-    const result = await terminals.input("default", "mxc", id, `${readProbe(inherit)}\r`, "verify", signal)
+  const verifyTerminal = async (id: number, inherit: boolean) => {
+    const result = await shell.input({ sessionId: id, chars: `${readProbe(inherit)}\r`, ...window }, runtime, signal, () => true)
     let output = result.output
     for (let attempt = 0; attempt < 10 && !output.includes("MINOU_MXC_OK"); attempt++) {
-      output += (await terminals.input("default", "mxc", id, "", `verify-${attempt}`, signal)).output
+      output += (await shell.input({ sessionId: id, chars: "", ...window }, runtime, signal, () => true)).output
     }
     assert.ok(output.includes("MINOU_MXC_OK"), "MXC PTY environment probe did not succeed")
   }
   try {
     process.env = {
-      ...host,
+      ...host, PATH: original.PATH,
       OpenAI_API_Key: "removed-fake",
       MINOU_MXC_USER_REMOVED: "removed-fake",
       MINOU_MXC_KEEP: "retained-fake",
       MINOU_MXC_EMPTY: "",
     }
-    const inheritedShell = await shell.execute(readProbe(true), directory, directory, "inherit", signal, access)
-    assert.equal(inheritedShell.exitCode, 0)
+    const cross = join(other, "call_probe.log").replaceAll("\x27", "\x27\x27")
+    const check = await open("[Console]::Write([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $PWD call_probe.log)), 4, 6)); if ([IO.File]::Exists(\x27" + cross + "\x27)) { exit 9 }", false, "isolation")
+    assert.match(check.output, /456789\s*exit 0$/)
+    const inheritedShell = await open(readProbe(true), false, "inherit")
+    assert.match(inheritedShell.output, /exit 0$/)
     assert.ok(inheritedShell.output.includes("MINOU_MXC_OK"), "MXC inherited Shell environment probe did not succeed")
-    const inherited = await terminals.open("default", "mxc", directory, directory, signal, access)
-    await verifyTerminal(inherited.id, true)
+    const inherited = await open("echo ready", true, "pty")
+    await verifyTerminal(inherited.sessionId!, true)
 
     config = { ...config, mode: "sdk-default" }
-    const defaultShell = await shell.execute(readProbe(false), directory, directory, "default", signal, access)
-    assert.equal(defaultShell.exitCode, 0)
+    const defaultShell = await open(readProbe(false), false, "default")
+    assert.match(defaultShell.output, /exit 0$/)
     assert.ok(defaultShell.output.includes("MINOU_MXC_OK"), "MXC default Shell environment probe did not succeed")
-    const defaults = await terminals.open("default", "mxc", directory, directory, signal, access)
-    await verifyTerminal(defaults.id, false)
-    await verifyTerminal(inherited.id, true)
+    const defaults = await open("echo ready", true, "pty")
+    await verifyTerminal(defaults.sessionId!, false)
+    await verifyTerminal(inherited.sessionId!, true)
+    for (const sessionId of [inherited.sessionId!, defaults.sessionId!]) {
+      const result = await shell.input({ sessionId, chars: "exit 7\r", ...window }, runtime, signal, () => true)
+      assert.match(result.output, /exit 7$/)
+    }
   } finally {
     process.env = original
-    await Promise.all([shell.dispose(), terminals.dispose()])
+    await shell.dispose()
   }
 }
 

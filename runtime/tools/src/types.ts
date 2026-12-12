@@ -83,6 +83,8 @@ export interface MCPToolRuntimeContext {
 
 /** 进程工具的 Session 边界；不包含文件变更追踪器。 */
 export interface ProcessToolRuntimeContext {
+  /** 按实际进程模式检查 CLI 白名单。 @param tty 是否为交互终端。 @returns 是否允许。 */
+  allowedShell?: (tty: boolean) => boolean
   /** 所属分组。 */ projectId: string
   /** 对话身份。 */ sessionId: string
   /** Session 已初始化的工具输出绝对目录。 */ outputDirectory: string

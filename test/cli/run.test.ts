@@ -1,5 +1,6 @@
 /** 编译后的真实 Node CLI：本机假模型、真实工具/MCP、文件输出和取消集成验证。 */
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import { spawn } from "node:child_process"
 import { createServer } from "node:http"
 import type { ServerResponse } from "node:http"
@@ -8,7 +9,8 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
-import { initializeConfigFilesSnapshot, writeMcpServers } from "../../src/main/config-files.ts"
+import { initializeConfigFilesSnapshot, writeMcpServers, writeShellSettings } from "../../src/main/config-files.ts"
+import { resolveShell } from "../../runtime/tools/src/process/pwsh.ts"
 import { saveModel, saveProvider, setProviderApiKey } from "../../src/main/provider-store.ts"
 import { createMCPTestServer, testTool } from "../../runtime/mcp/test/helpers.ts"
 import { readSessionMeta } from "../../runtime/session/src/meta-store.ts"
@@ -86,7 +88,7 @@ async function main(): Promise<void> {
     child.stdout.on("data", (chunk: string) => { stdout += chunk; if (breakPipe) child.stdout.destroy() })
     child.stderr.on("data", (chunk: string) => { stderr += chunk })
     const code = await new Promise<number | null>((done, reject) => {
-      const timer = setTimeout(() => { child.kill(); reject(new Error("原始 CLI 超时")) }, 15000)
+      const timer = setTimeout(() => { child.kill(); reject(new Error(`CLI 超时：${args.slice(0, 3).join(" ")}，场景 ${serial}，${stderr}`)) }, 15000)
       child.on("error", (error) => { clearTimeout(timer); reject(error) })
       child.on("close", (value) => { clearTimeout(timer); done(value) })
     })
@@ -134,13 +136,14 @@ async function main(): Promise<void> {
    * @param sessionId 首次 run 返回的会话身份。
    * @param prompt 本轮用户消息。
    * @param script 本轮模型脚本。
+   * @param options 本次续跑的临时命令行参数。
    * @returns 本次提交的事件与模型请求。
    */
-  async function resume(sessionId: string, prompt: string, script?: Respond) {
+  async function resume(sessionId: string, prompt: string, script?: Respond, options: string[] = []) {
     requests = []
     serverFailure = undefined
     respond = script ?? ((_body, _attempt, response) => reply(response))
-    const outcome = await raw(["continue", "--session-id", sessionId, "--prompt", prompt])
+    const outcome = await raw(["continue", "--session-id", sessionId, "--prompt", prompt, ...options])
     if (serverFailure) throw serverFailure
     assert.equal(outcome.code, 0, outcome.stderr)
     const events = outcome.stdout.trim().split("\n").map((line) => JSON.parse(line) as SessionEvent)
@@ -581,31 +584,86 @@ router.MODEL_ADAPTER_REGISTRY = {
     assert.equal(interrupted.code, 130)
     assert.equal(interrupted.result.stop_reason, "interrupted")
 
-    const shellCase = await run(["--auto-approve-groups", "shell"], (_body, attempt, response) => attempt === 1
-      ? reply(response, [{ name: "shell", args: { command: "[Console]::Write('cli-shell-ok')" } }], "") : reply(response))
+    const executable = resolveShell()
+    await writeShellSettings(paths.configPath, { shellPath: executable.path, shellTimeoutMs: 1 })
+    const windows = process.platform === "win32"
+    const sleep = windows ? "Start-Sleep -Seconds 30" : "sleep 30"
+    const shellCase = await run(["--restrict-system-tools", "true", "--system-tools", "shell", "--auto-approve-groups", "shell"],
+      (body, attempt, response) => {
+        assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ["shell", "shell_input"])
+        assert.ok(body.messages[0].content.includes(executable.path))
+        if (attempt === 1) reply(response, [
+          { name: "shell", args: { command: "echo forbidden", tty: true } },
+          { name: "shell", args: { command: "echo cli-shell-ok", yieldTimeMs: 5000 } },
+        ], "")
+        else reply(response)
+      })
     assert.equal(shellCase.code, 0)
-    assert.equal(shellCase.events.find((event) => event.type === "tool/result")?.result.status, "success")
+    assert.match(shellCase.stdout, /SHELL_FORBIDDEN/)
+    assert.equal(shellCase.events.filter(event => event.type === "approval/request").length, 1)
     assert.match(shellCase.requests[1].messages.at(-1)!.content, /cli-shell-ok/)
+    const resumedShell = await resume(shellCase.result.session_id, "run", (_body, attempt, response) => attempt === 1
+      ? reply(response, [{ name: "shell", args: { command: "echo forbidden", tty: true } },
+        { name: "shell", args: { command: sleep, tty: false, yieldTimeMs: 5000 } }], "")
+      : reply(response), ["--shell-timeout-ms", "50"])
+    assert.match(JSON.stringify(resumedShell.events), /SHELL_FORBIDDEN/)
+    assert.match(resumedShell.requests[1].messages.at(-1)!.content, /限制 50 ms/)
+    assert.equal(JSON.parse(await readFile(paths.configPath, "utf8")).runtime.shellTimeoutMs, 1)
+    for (const option of ["--auto-approve-groups", "--auto-approve-tools"]) {
+      for (const category of ["shell", "terminal"]) {
+        const denied = await run([option, category], (_body, attempt, response) => attempt === 1
+          ? reply(response, [{ name: "shell", args: { command: "echo forbidden", tty: category === "shell" } }], "")
+          : reply(response))
+        assert.match(denied.stdout, /APPROVAL_DENIED/)
+      }
+    }
+    const other = join(normal.result.record_directory!, "tool_output", "other.txt")
+    await writeFile(other, "other session")
+    const permissions = await run(["--sandbox-mode", "sandbox-read-only", "--auto-approve-groups", "shell"],
+      (body, attempt, response) => {
+        const info = JSON.parse(/<workspace_info>\s*([\s\S]*?)<\/workspace_info>/.exec(body.messages[0].content)![1])
+        const own = join(info.toolOutputDirectory, "own.txt")
+        if (attempt === 1) reply(response, [
+          { name: "write", args: { path: own, content: "own session" } },
+          { name: "write", args: { path: join(info.toolOutputDirectory, "..", "parent.txt"), content: "blocked" } },
+          { name: "read", args: { path: other } },
+          { name: "shell", args: { command: `cat '${own.replaceAll("'", windows ? "''" : "'\\''")}'`, yieldTimeMs: 5000 } },
+        ], "")
+        else reply(response)
+      })
+    assert.deepEqual(permissions.events.filter(event => event.type === "approval/result").map(event => event.decision),
+      ["denied", "denied", "approved"])
+    assert.match(permissions.requests[1].messages.at(-1)!.content, /own session/)
     const pidPath = join(root, "shell-pid.txt")
     const shellTimeout = await run(["--timeout", "2", "--auto-approve-groups", "shell"], (_body, _attempt, response) =>
-      reply(response, [{ name: "shell", args: { command: `$PID | Set-Content -LiteralPath '${pidPath.replaceAll("'", "''")}'; Start-Sleep -Seconds 30` } }], ""))
+      reply(response, [{ name: "shell", args: { command: windows
+        ? `$PID | Set-Content -LiteralPath '${pidPath.replaceAll("'", "''")}'; ${sleep}`
+        : `echo $$ > '${pidPath}'; ${sleep}`, yieldTimeMs: 5000 } }], ""))
     assert.equal(shellTimeout.code, 124)
     const pid = Number((await readFile(pidPath, "utf8")).trim())
     assert.ok(pid > 0)
     assert.throws(() => process.kill(pid, 0), "取消后真实 Shell 进程必须已经释放")
     const terminalPidPath = join(root, "terminal-pid.txt")
-    const terminalCase = await run(["--auto-approve-groups", "terminal"], (body, attempt, response) => {
-      assert.deepEqual(body.tools.map((tool) => tool.function.name).filter((name) => name.startsWith("terminal_")).sort(), ["terminal_input", "terminal_open"])
+    let terminalId: number
+    const terminalCase = await run(["--restrict-system-tools", "true", "--system-tools", "terminal", "--auto-approve-tools", "terminal",
+      "--shell-timeout-ms", "1"], (body, attempt, response) => {
+      assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ["shell", "shell_input"])
       if (attempt === 1) {
-        reply(response, [{ name: "terminal_open", args: { command: `$PID | Set-Content -LiteralPath '${terminalPidPath.replaceAll("'", "''")}'` } }], "")
-      } else if (attempt === 2) {
-        const terminalId = /Terminal ID: (term_[^\s]+)/.exec(body.messages.at(-1)!.content)?.[1]
+        reply(response, [{ name: "shell", args: { command: "echo forbidden" } },
+          { name: "shell", args: { tty: true, yieldTimeMs: 2000, command: windows
+            ? `$PID | Set-Content -LiteralPath '${terminalPidPath.replaceAll("'", "''")}'`
+            : `echo $$ > '${terminalPidPath}'` } }], "")
+      } else if (attempt === 2 || (attempt < 8 && !existsSync(terminalPidPath))) {
+        if (attempt === 2) terminalId = Number(/sessionId: (\d{4})/.exec(body.messages.at(-1)!.content)?.[1])
         assert.ok(terminalId)
-        reply(response, [{ name: "terminal_input", args: { terminalId, input: "" } }], "")
+        reply(response, [{ name: "shell_input", args: { sessionId: terminalId, chars: "" } }], "")
       } else reply(response)
     })
     assert.equal(terminalCase.code, 0, terminalCase.stderr)
-    assert.deepEqual(terminalCase.events.filter((event) => event.type === "tool/result").map((event) => event.result.status), ["success", "success"])
+    assert.match(terminalCase.stdout, /SHELL_FORBIDDEN/)
+    const terminalResults = terminalCase.events.filter(event => event.type === "tool/result").slice(1)
+    assert.ok(terminalResults.length >= 2 && terminalResults.every(event => event.result.status === "success"))
+    assert.ok(existsSync(terminalPidPath), JSON.stringify(terminalResults))
     const terminalPid = Number((await readFile(terminalPidPath, "utf8")).trim())
     assert.ok(terminalPid > 0)
     assert.throws(() => process.kill(terminalPid, 0), "CLI 收尾后真实 PTY 进程必须已经释放")

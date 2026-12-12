@@ -29,6 +29,8 @@ Thumbs.db
 !/docs/development.md
 !/docs/model-adapter-guide.md
 !/docs/team-issue-design.md
+!/docs/shell-execution-design.md
+!/docs/shell-execution-acceptance.md
 !/docs/memory.md
 
 # Keep the bundled PowerShell files local; track only the setup guide.

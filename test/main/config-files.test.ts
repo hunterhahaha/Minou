@@ -88,7 +88,7 @@ async function main(): Promise<void> {
     assert.equal((await stat(searchDatabasePath)).isFile(), true)
     assert.deepEqual(listWebSearchProviders(searchDatabasePath), [])
     assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")), {
-      version: 2, mcpServers: [], runtime: { userMessageMode: "queue" },
+      version: 2, mcpServers: [], runtime: { userMessageMode: "queue", shellTimeoutMs: 120000 },
       teamWakeup: { pollingInterval: 60 },
       mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
     })
@@ -123,7 +123,7 @@ async function main(): Promise<void> {
     const [, savedTeam] = await Promise.all([writeMcpServers(paths.configPath, nextMcp), writeTeamWakeupConfig(paths.configPath, nextTeam)])
     assert.deepEqual(savedTeam, nextTeam)
     assert.deepEqual(await readConfigFile(paths.configPath), {
-      ...validConfig, mcpServers: nextMcp, teamWakeup: nextTeam, mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
+      ...validConfig, runtime: { ...validConfig.runtime, shellTimeoutMs: 120000 }, mcpServers: nextMcp, teamWakeup: nextTeam, mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
     })
     const savedConfig = await readFile(paths.configPath, "utf8")
     for (const teamWakeup of invalidTeamWakeupConfigs) {
@@ -152,6 +152,12 @@ async function main(): Promise<void> {
   await assertInvalidConfig(JSON.stringify({ ...validConfig, providers: [] }), "config.providers 不是 V2 字段")
   await assertInvalidConfig(JSON.stringify({ ...validConfig, defaultModel: "old" }), "config.defaultModel 不是 V2 字段")
   await assertInvalidConfig(JSON.stringify({ ...validConfig, runtime: { userMessageMode: "other" } }), "userMessageMode")
+  for (const shellTimeoutMs of [null, "123", 1.5, 0, 600001]) {
+    await assertInvalidConfig(JSON.stringify({ ...validConfig, runtime: { ...validConfig.runtime, shellTimeoutMs } }), "shellTimeoutMs")
+  }
+  for (const shellPath of [null, "", " ", 42]) {
+    await assertInvalidConfig(JSON.stringify({ ...validConfig, runtime: { ...validConfig.runtime, shellPath } }), "shellPath")
+  }
   for (const teamWakeup of invalidTeamWakeupConfigs) {
     await assertInvalidConfig(JSON.stringify({ ...validConfig, teamWakeup }), "config.teamWakeup 只能包含 pollingInterval")
   }

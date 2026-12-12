@@ -1,4 +1,5 @@
-import { dirname, join, parse } from "node:path"
+import { basename, dirname, join, parse, win32 } from "node:path"
+import { randomUUID } from "node:crypto"
 import { homedir, release } from "node:os"
 import { stat } from "node:fs/promises"
 import { finished } from "node:stream/promises"
@@ -76,8 +77,8 @@ export async function detectMxcBackend(): Promise<MxcBackend | null> {
 /**
  * 将启动时的路径权限、网络和命令转换成 SDK 请求。
  * @param access 当前调用最终采用的隔离范围。
- * @param executable PowerShell 的绝对路径。
- * @param args 固定选项及已编码的脚本，不含原始命令文本。
+ * @param executable 系统 Shell 的绝对路径。
+ * @param args 所选解释器的启动选项及脚本参数。
  * @param cwd 启动目录。
  * @param terminal 是否创建可交互终端。
  * @param readMxcEnvironment 用于在请求构造末尾读取最新生效的环境设置。
@@ -89,19 +90,22 @@ export async function mxcRequest(
   readMxcEnvironment?: () => MxcEnvironmentConfig,
 ): Promise<ContainerRequest> {
   const { backend, policy } = access
-  const [runtimePath, workingDirectory] = await Promise.all([canonicalPath(dirname(executable)), canonicalPath(cwd)])
+  const [runtimePath, runtimeExecutable, workingDirectory] = await Promise.all([
+    canonicalPath(dirname(executable)), canonicalPath(executable), canonicalPath(cwd),
+  ])
   const rules = policy.paths
   if (pathPermission(rules, workingDirectory) === "DENY") {
     throw permissionError("MXC_CWD_DENIED", "当前权限不允许访问进程工作目录")
   }
-  /** Windows 能按绝对路径读取获准子目录，但 PowerShell 进入目录时还需访问祖先路径。 */
+  /** Windows 能按绝对路径读取获准子目录，但解释器进入目录时还需访问祖先路径。 */
   if (backend === "processcontainer" && rules.some(({ path, access: level }) =>
       level === "DENY" && isWithinRoot(workingDirectory, path))) {
     throw permissionError("MXC_CWD_DENIED", "Windows MXC 无法进入上级路径被显式拒绝的工作目录")
   }
   const runtimeAccess = pathPermission(rules, runtimePath)
-  if (runtimeAccess === "DENY" && rules.some(({ path }) => isWithinRoot(runtimePath, path))) {
-    throw permissionError("MXC_POLICY_UNSUPPORTED", "路径规则禁止读取随附的 PowerShell 目录")
+  if ((runtimeAccess === "DENY" && rules.some(({ path }) => isWithinRoot(runtimePath, path))) ||
+      (pathPermission(rules, runtimeExecutable) === "DENY" && rules.some(({ path }) => isWithinRoot(runtimeExecutable, path)))) {
+    throw permissionError("MXC_POLICY_UNSUPPORTED", "路径规则禁止读取 Shell 可执行文件或其目录")
   }
   if (backend === "processcontainer" && rules.some(({ path, access: level }) => level !== "DENY" && parse(path).root === path)) {
     throw permissionError("MXC_POLICY_UNSUPPORTED", "Windows MXC 不支持将卷根目录授权传递到子目录，请申请具体目录")
@@ -122,10 +126,16 @@ export async function mxcRequest(
     ? (part: string) => `"${part}"`
     : (part: string) => "'" + part.replaceAll("'", "'\\''") + "'"
   const windows = backend === "processcontainer"
+  const cmdVariable = windows && !terminal && basename(executable).toLowerCase() === "cmd.exe" && args.length === 4
+    ? "MINOU_CMD_" + randomUUID().replaceAll("-", "") : undefined
+  /** 外层 CMD 设置控制台代码页，延迟展开的脚本只由内层 CMD 解释。 */
+  const command = cmdVariable
+    ? `"${executable}" /D /V:ON /S /C ""${win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "chcp.com")}" 65001>nul && "${executable}" /D /V:OFF /S /C "!${cmdVariable}!""`
+    : [executable, ...args].map(quote).join(" ")
   const request: ContainerRequest = {
     containment: windows ? { type: backend, config: {} } : { type: backend },
     ...(windows && { ui: windowsUi }),
-    command: [executable, ...args].map(quote).join(" "),
+    command,
     workingDirectory,
     filesystem: {
       readwritePaths: rules.filter((rule) => rule.access === "WRITE").map((rule) => rule.path),
@@ -152,5 +162,6 @@ export async function mxcRequest(
       .filter(([name, value]) => value !== undefined && !excluded.has(name.toUpperCase())))
     request.inheritDefaultEnvironment = false
   }
+  if (cmdVariable) request.environment = { ...request.environment, [cmdVariable]: args[3] }
   return request
 }

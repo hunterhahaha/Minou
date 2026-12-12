@@ -1,3 +1,4 @@
+import { registerShellSettings } from "./shell-settings.ts"
 /**
  * Minou 的真实 Electron 主进程入口。
  *
@@ -66,9 +67,10 @@ async function main(): Promise<void> {
   registerMemoryTools(toolRegistry, renderRegistry, memoryManager)
   registerWebSearchTool(toolRegistry, renderRegistry, join(paths.rootDir, WEB_SEARCH_DATABASE_FILE), estimateLocalTokens)
   registerWebFetchTool(toolRegistry, renderRegistry)
-  const sessionRuntimeGlobal = new SessionRuntimeGlobal(paths, toolRegistry, renderRegistry, sandbox, config.mxcEnvironment)
+  const sessionRuntimeGlobal = new SessionRuntimeGlobal(paths, toolRegistry, renderRegistry, sandbox, config.mxcEnvironment, () => config.runtime)
   let windows: ElectronWindowManager | undefined
   const trustedIpcMain = createTrustedIpcMain(ipcMain, (event) => windows?.isTrustedSender(event) ?? false)
+  registerShellSettings(trustedIpcMain, paths.configPath, config.runtime)
   const iconPath = join(__dirname, "../../../resources/minou.png")
   windows = createElectronWindowManager(BrowserWindow, {
     browserTags: new TagManager(trustedIpcMain),

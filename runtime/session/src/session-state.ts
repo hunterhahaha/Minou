@@ -407,8 +407,12 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
             throw new Error(`当前 Session 基线的 additionalMeta 不得包含保留字段 ${reserved}。`)
           }
         }
+        const permissions = readToolPermissions(additionalMeta.toolPermissions)
+        const output = await canonicalPath(paths.toolOutputDirectory)
+        const denied = permissions.paths.some(rule => rule.access === "DENY" && isWithinRoot(output, rule.path))
         const initialMeta: SessionMeta = {
           ...additionalMeta,
+          toolPermissions: denied ? permissions : grantPermissions(permissions, [{ type: "write", path: output }]),
           projectId: paths.projectId,
           sessionId: paths.sessionId,
           name: INITIAL_SESSION_NAME,

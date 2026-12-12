@@ -11,6 +11,7 @@ import {
   START_TEAM_SESSION_CHANNEL,
   TEAM_WAKEUP_CHANNELS,
   MXC_ENVIRONMENT_CHANNELS,
+  SHELL_SETTINGS_CHANNELS,
   STARTUP_DATA_IPC_CHANNELS,
   PROJECT_IPC_CHANNELS,
   PROVIDER_IPC_CHANNELS,
@@ -246,6 +247,7 @@ async function testExposesOnlyMinouApi(): Promise<void> {
       "listWebSearchProviderDefinitions", "listWebSearchProviders", "getWebSearchProvider", "createWebSearchProvider",
       "updateWebSearchProvider", "deleteWebSearchProvider", "setActiveWebSearchProvider",
       "startTeamSession", "getTeamWakeupConfig", "setTeamWakeupConfig",
+      "getShellSettings", "setShellSettings",
       "getMxcEnvironmentConfig", "setMxcEnvironmentConfig",
       "listTeamMembers", "recoverTeamMember", "subscribeTeamSession", "unsubscribeTeamSession", "onTeamSessionUpdate"].sort(),
   )
@@ -375,6 +377,18 @@ async function main(): Promise<void> {
   await testExposesOnlyMinouApi()
   await testTeamApi()
   await testMxcEnvironmentApi()
+  const shell = createSessionApi({ invoke: async (channel, ...args) => {
+    if (channel === SHELL_SETTINGS_CHANNELS.read) return { shellPath: "/bin/sh", shellTimeoutMs: 120000, pathError: "不可用" }
+    assert.equal(channel, SHELL_SETTINGS_CHANNELS.update)
+    return args[0]
+  } })
+  assert.equal((await shell.getShellSettings()).pathError, "不可用")
+  for (const shellTimeoutMs of [1, 600000]) {
+    assert.deepEqual(await shell.setShellSettings({ shellTimeoutMs }), { shellTimeoutMs })
+  }
+  await assert.rejects(shell.setShellSettings({ shellTimeoutMs: 0 }), /Shell 设置无效/)
+  const invalidShell = { shellTimeoutMs: 1, userMessageMode: "insert" }
+  await assert.rejects(shell.setShellSettings(invalidShell), /Shell 设置无效/)
   await testRejectsInvalidMainResponse()
   console.log("session-api.test.ts: preload Session API 断言通过")
 }

@@ -124,12 +124,13 @@ async function main(): Promise<void> {
     assert.ok(variants.every((variant) => variant.additionalProperties === false))
   }
   for (const name of ["blackboard", "communication", "issue_publish", "issue_record", "team_member_create", "team_member_close"]) assert.equal(tools.get(name), undefined)
-  for (const name of ["terminal_open", "mcp_list_tools", "tool_search"]) {
+  for (const name of ["mcp_list_tools", "tool_search"]) {
     assert.equal(teamAllowsTool(name, "router"), false)
     assert.equal(teamAllowsTool(name, "member"), true)
   }
   assert.equal(teamAllowsTool("memory_list", "member"), false)
   assert.equal(teamAllowsTool("memory_list", "router"), true)
+  assert.equal(teamAllowsTool("shell_input", "router"), true)
   assert.equal(teamAllowsTool("shell", "router"), true)
 
   const listResult = await run("issue_list", {}, router)

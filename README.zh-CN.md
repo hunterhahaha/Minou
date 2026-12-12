@@ -52,7 +52,7 @@ Minou 在本机运行，直接接入你自己的模型和搜索服务 API Key。
 | 类别 | 工具名称 | 核心能力 |
 | --- | --- | --- |
 | **文件系统** | `glob`、`grep`、`read`、`write`、`edit` | 内置 ripgrep 检索；按行/列分页读取并保护 Unicode 代理对；唯一精确文本替换与单轮变更追踪 |
-| **Shell 与终端** | `shell`、`terminal_open`、`terminal_input` | 基于随附 PowerShell 7 的单次命令执行与持久化交互式 PTY（`node-pty`，桌面端共享 32 路 LRU 终端池） |
+| **Shell 与终端** | `shell`、`shell_input` | 系统 Shell、持久交互式 PTY 和按字节续读，共享 32 个名额 |
 | **联网检索与抓取** | `web_search`、`web_fetch` | 可配置搜索服务商与 JMESPath 映射；HTTP/HTTPS 抓取支持最多 5 次重定向、5 MiB 流式上限、HTML 转 Markdown 及超长正文自动落盘 |
 | **MCP 生态** | `tool_search`、`mcp_list_tools`、`mcp_load_tools` | 支持 STDIO 与 Streamable HTTP 服务，BM25 检索并按需载入工具，按模型窗口 5% 预算自动 LRU 淘汰 |
 | **技能与记忆** | `skill_load`、`memory_list`、`memory_read`、`memory_write` | Global / Project 两级 `SKILL.md`（Project 覆盖 Global）；同项目跨对话共享 Markdown 记忆并按需读写 |
@@ -109,13 +109,7 @@ Minou 在本机运行，直接接入你自己的模型和搜索服务 API Key。
 ### 环境要求
 - **Windows x64 / ARM64** 需要安装 Go 并将 `go` 加入 PATH。`npm run dev`、`npm start`、`npm run build` 和 `npm run build:cli` 会自动编译 Shell runner。直接运行 Shell 测试前请先执行 `npm run build:shell-runner`。
 - **Node.js 24+**（需支持内置 `node:sqlite`）与 **npm**
-- 位于 `resources/powershell` 的 **PowerShell 7**（供 `shell` 与 `terminal_*` 工具调用）
-
-在 **Windows x64** 环境下，可在仓库根目录执行随附脚本自动准备 PowerShell 7（详见 [resources/powershell/README.md](resources/powershell/README.md)）：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-pwsh.ps1
-```
+- 系统解释器（Windows 支持 pwsh、powershell、cmd，Unix 支持 bash、zsh、sh）
 
 ### 安装与启动桌面端
 
@@ -235,7 +229,7 @@ Minou/
 │   ├── memory/        # 按项目隔离的 Markdown 长期记忆管理
 │   └── network/       # Undici Dispatcher 与网络重试（及 error/、credential/）
 ├── scripts/           # Vite/Electron 开发启动脚本与 Windows PowerShell 7 准备脚本
-├── resources/         # 应用与托盘图标、随附 PowerShell 7 目录
+├── resources/         # 应用与托盘图标、Windows Shell runner 和可选 PowerShell 资源
 ├── docs/              # 项目概览、架构、配置持久化、CLI、Adapter 与开发文档
 └── test/              # 主进程、preload、真实 Electron 渲染层与 CLI 集成测试
 ```
@@ -291,7 +285,7 @@ npm run test:cli     # 编译并运行 CLI 协议与真实子进程集成测试
 - **仅源码运行：**暂未提供面向终端用户的 `.exe` / `.dmg` / `.AppImage` 桌面安装包构建脚本。
 - **配置入口在桌面端：**模型与搜索服务商通过桌面设置界面维护，CLI 暂未提供模型配置子命令。
 - **CLI 能力范围：**CLI 按单次命令逐轮执行（`run` / `continue`），不挂接桌面 IPC、消息队列和桌面 Session 级自动上下文压缩。
-- **Shell 后端：**进程与终端工具统一使用 `resources/powershell` 中的 PowerShell 7，暂未提供独立 Bash 后端。
+- **Shell 后端** 可在设置中指定解释器绝对路径和普通命令超时。
 
 ## 许可证
 

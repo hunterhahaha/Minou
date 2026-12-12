@@ -8,6 +8,7 @@ import { initializeSessionEventDatabase } from "../../runtime/session/src/event-
 import { initializeSessionMetaDatabase } from "../../runtime/session/src/meta-store.ts"
 import { DEFAULT_TEAM_WAKEUP_CONFIG, isTeamWakeupConfig, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 import { checkConfig } from "./config-schema.ts"
+import type { ShellSettings } from "../../runtime/tools/src/shell/types.ts"
 import type { MCPConfig } from "../../runtime/mcp/src/types.ts"
 import { initializeProviderDatabase } from "./provider-store.ts"
 import { initializeSkillSource, synchronizeSkillSource } from "../../runtime/skill/src/index.ts"
@@ -18,7 +19,7 @@ import { DEFAULT_MXC_ENVIRONMENT_CONFIG, isMxcEnvironmentConfig, type MxcEnviron
 const INITIAL_CONFIG = `${JSON.stringify({
   version: 2,
   mcpServers: [],
-  runtime: { userMessageMode: "queue" },
+  runtime: { userMessageMode: "queue", shellTimeoutMs: 120000 },
   teamWakeup: DEFAULT_TEAM_WAKEUP_CONFIG,
   mxcEnvironment: DEFAULT_MXC_ENVIRONMENT_CONFIG,
 }, null, 2)}\n`
@@ -48,7 +49,7 @@ export interface ValidatedStartupConfig {
   /** 已校验、供启动时全局 MCPManager 消费的配置。 */
   mcpServers: MCPConfig[]
   /** 已校验的全局 Runtime 普通配置。 */
-  runtime: { userMessageMode: "insert" | "queue" }
+  runtime: ShellSettings & { userMessageMode: "insert" | "queue" }
   /** 已校验的 Team 全局唤醒参数。 */
   teamWakeup: TeamWakeupConfig
   /** 已校验的 MXC 进程环境设置。 */
@@ -155,6 +156,7 @@ function withConfigDefaults(config: Record<string, unknown>): ValidatedStartupCo
     teamWakeup: { ...DEFAULT_TEAM_WAKEUP_CONFIG },
     mxcEnvironment: { ...DEFAULT_MXC_ENVIRONMENT_CONFIG, excludedVariables: [] },
     ...config,
+    runtime: { shellTimeoutMs: 120000, ...config.runtime as object },
   } as unknown as ValidatedStartupConfig
 }
 
@@ -207,16 +209,29 @@ export async function writeMxcEnvironmentConfig(configPath: string, input: unkno
 }
 
 /**
+ * 仅替换 Shell 设置，在写入队列内保留最新的消息模式。
+ * @param configPath 全局配置路径。
+ * @param input 已通过主进程检查的 Shell 设置，省略路径恢复自动探测。
+ * @returns 落盘后的 Runtime 快照。
+ * @throws Error 配置读取、校验或原子替换失败。
+ */
+export async function writeShellSettings(configPath: string, input: ShellSettings): Promise<ValidatedStartupConfig["runtime"]> {
+  return (await updateConfigFile(configPath, (config) => ({
+    runtime: { userMessageMode: config.runtime.userMessageMode, ...input },
+  }))).runtime
+}
+
+/**
  * 串行读取并提交一次配置变更；单次失败不会阻塞后续写入。
  * @param configPath 共享的全局配置路径。
  * @param patch 本次替换的字段；启动补齐时省略。
  * @returns 已保存的全量快照。
  */
-function updateConfigFile(configPath: string, patch?: Partial<ValidatedStartupConfig>): Promise<ValidatedStartupConfig> {
+function updateConfigFile(configPath: string, patch?: Partial<ValidatedStartupConfig> | ((config: ValidatedStartupConfig) => Partial<ValidatedStartupConfig>)): Promise<ValidatedStartupConfig> {
   const saved = Promise.resolve(pendingConfigWrites.get(configPath)).catch(() => undefined).then(async () => {
     const config = await readJsonObjectFile(configPath)
     checkFile(configPath, () => checkConfig(config))
-    const updated = { teamWakeup: { ...DEFAULT_TEAM_WAKEUP_CONFIG }, ...config, ...patch }
+    const updated = { teamWakeup: { ...DEFAULT_TEAM_WAKEUP_CONFIG }, ...config, ...(typeof patch === "function" ? patch(withConfigDefaults(config)) : patch) }
     if (patch || !("teamWakeup" in config)) await replaceConfigFile(configPath, updated)
     return withConfigDefaults(updated)
   })

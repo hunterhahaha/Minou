@@ -152,10 +152,10 @@ async function main(): Promise<void> {
       render: (result) => ({ status: "success", content: [{ type: "text", text: JSON.stringify(result) }] }),
     })
     const global = new SessionRuntimeGlobal(paths, tools, renders)
-    global.shellRouter.execute = async (command, cwd) => {
+    global.shellRouter.execute = async ({ command }, { cwd }) => {
       assert.equal(command, "git status --short")
       assert.equal(cwd, join(paths.rootDir, "sessions", "default", "workspace"))
-      return { exitCode: 0, stdout: "", stderr: "", truncated: false, totalBytes: 0, output: "" }
+      return { sessionId: 1234, output: "exit 0" }
     }
     let router: TeamIdentity | undefined
     let releaseFirstMember!: () => void

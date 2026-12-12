@@ -25,7 +25,7 @@ import { TurnFileChangeTracker } from "../../runtime/session/src/file-changes.ts
 import { SkillManager } from "../../runtime/skill/src/index.ts"
 import {
   bundledRipgrepPath, createExecuteToolCall, registerFileTools, registerMemoryTools, registerMCPTools,
-  registerShellTools, registerSkillTools, registerTerminalTools, RenderRegistry, ShellRouter, TerminalRouter, ToolRegistry,
+  registerShellTools, registerSkillTools, RenderRegistry, ShellRouter, ToolRegistry,
   registerWebSearchTool, WEB_SEARCH_DATABASE_FILE,
   registerWebFetchTool,
 } from "../../runtime/tools/src/index.ts"
@@ -107,15 +107,15 @@ export function resolveModel(databasePath: string, request: Pick<RunRequest, "mo
  * 根据固定名单与真实注册元数据匹配自动审批工具组，不使用前缀或通配符。
  * @param name 模型侧精确工具名。
  * @param registry 本次真实注册表。
+ * @param tty 创建进程时经校验的终端选项。
  * @returns 已知分组，未知工具返回 undefined。
  */
-export function toolGroup(name: string, registry: ToolRegistry): ToolGroup | undefined {
+export function toolGroup(name: string, registry: ToolRegistry, tty = false): ToolGroup | undefined {
   const tool = registry.get(name)
   if (!tool) return undefined
   if (tool.kind === "mcp") return "mcp"
   if (["glob", "grep", "read", "write", "edit"].includes(name)) return "file"
-  if (name === "shell") return "shell"
-  if (["terminal_open", "terminal_input"].includes(name)) return "terminal"
+  if (name === "shell") return tty ? "terminal" : "shell"
   if (["mcp_list_tools", "mcp_load_tools", "tool_search"].includes(name)) return "mcp"
   if (name === "skill_load") return "skill"
   if (["memory_list", "memory_read", "memory_write"].includes(name)) return "memory"
@@ -165,7 +165,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   let outputTail: Promise<void> = Promise.resolve()
   let mcp: MCPManager | undefined
   let shell: ShellRouter | undefined
-  let terminal: TerminalRouter | undefined
   let dispatcher: ReturnType<typeof initNetworkDispatcher> | undefined
   let unsubscribeMcp: (() => void) | undefined
   let disposal: Promise<void> | undefined
@@ -181,7 +180,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   function dispose(): Promise<void> {
     return disposal ??= (async () => {
       unsubscribeMcp?.()
-      const results = await Promise.allSettled([mcp?.dispose(), shell?.dispose(), terminal?.dispose(),
+      const results = await Promise.allSettled([mcp?.dispose(), shell?.dispose(),
         controller.signal.aborted ? dispatcher?.destroy() : dispatcher?.close()])
       if (results.some((result) => result.status === "rejected")) throw new Error("部分运行资源清理失败")
     })()
@@ -196,7 +195,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     reason = cause
     stoppedAt = performance.now()
     controller.abort()
-    terminal?.interrupt("default", sessionId)
     releaseStopped()
     /** 每个异步初始化后都会检查取消状态，避免释放后继续创建新资源。 */
     void dispose().catch(() => undefined)
@@ -312,12 +310,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     registerFileTools(tools, renders, { rgPath: bundledRipgrepPath(applicationRoot), loadAccess: () => ({ sandboxMode: mode, roots }) })
     registerWebSearchTool(tools, renders, join(paths.rootDir, WEB_SEARCH_DATABASE_FILE), estimateLocalTokens)
     registerWebFetchTool(tools, renders)
-    shell = new ShellRouter()
-    terminal = new TerminalRouter()
+    const shellTimeoutMs = continuation?.shellTimeoutMs ?? input!.request.shellTimeoutMs
+    shell = new ShellRouter(() => ({ shellPath: config.runtime.shellPath, shellTimeoutMs }))
     /** @returns 本次固定的沙箱模式和新进程初始目录。 */
-    const processAccess = () => ({ sandboxMode: mode, cwd: workspace })
+    const processAccess = () => ({ sandboxMode: mode, cwd: workspace, roots })
     registerShellTools(tools, renders, shell, processAccess)
-    registerTerminalTools(tools, renders, terminal, processAccess)
     if (!request.isolated.memory) registerMemoryTools(tools, renders, new MemoryManager(paths.rootDir))
     const skills = request.isolated.skill ? undefined : new SkillManager(paths.rootDir, estimateLocalTokens)
     if (skills) registerSkillTools(tools, renders, skills)
@@ -330,12 +327,20 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const chosenSystemTools = resumed?.systemTools ?? (original?.restrictSystemTools ? original.systemTools : undefined)
     if (chosenSystemTools) {
       for (const name of chosenSystemTools) {
-        if (tools.get(name)?.kind !== "builtin") throw new CliInputError(`本次运行没有可用的内置工具：${name}。`)
+        if (name !== "terminal" && (name === "shell_input" || tools.get(name)?.kind !== "builtin")) {
+          throw new CliInputError(`本次运行没有可用的内置工具：${name}。`)
+        }
       }
     }
     const selectedNames = chosenSystemTools && new Set(chosenSystemTools)
+    /**
+     * @param tty 创建参数或归属校验后读取的目标模式。
+     * @returns 本会话是否允许访问该类进程。
+     */
+    const allowedShell = (tty: boolean): boolean => !selectedNames || selectedNames.has(tty ? "terminal" : "shell")
     const systemTools = tools.listDefinitions().filter(({ name }) =>
-      tools.get(name)?.kind === "builtin" && (!selectedNames || selectedNames.has(name)))
+      tools.get(name)?.kind === "builtin" && (name === "shell" || name === "shell_input"
+        ? allowedShell(false) || allowedShell(true) : !selectedNames || selectedNames.has(name)))
     const allowedSystemTools = new Set<string>(systemTools.map(({ name }) => name))
     const serverSettings = resumed?.mcpServers ?? original?.mcpServers ?? (original?.useConfiguredMcp ? config.mcpServers : [])
     const mcpServers = mcp ? serverSettings.map((server) =>
@@ -357,7 +362,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       mcp?.restrictCatalog(mcpTools)
       session = openCliSession(sessionPath, {
         model: selectedModel, workspace, systemPrompt, mcpTools, mcpServers,
-        systemTools: [...allowedSystemTools], supportsReasoning: request.supportsReasoning,
+        systemTools: chosenSystemTools ?? [...[...allowedSystemTools].filter(name => name !== "shell_input"), "terminal"],
+        supportsReasoning: request.supportsReasoning,
         isolated: request.isolated, sandboxMode: mode, approveGroups: request.approveGroups,
         approveTools: request.approveTools, maxSteps: request.maxSteps, timeoutSeconds: request.timeoutSeconds,
       })
@@ -394,7 +400,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const updates = contextUpdates(turn, baseline, comparison)
     const fixed = await sessionState.readSystemBaseline()
     const workspaceInfo = `<workspace_info>\n${JSON.stringify({ cwd: workspace, directories: [workspace], allowedRoots: roots, toolOutputDirectory: outputDirectory }, null, 2)}\n</workspace_info>`
-    const system = composeSystemMessage(systemPrompt, workspaceInfo, {
+    const system = composeSystemMessage(systemPrompt, workspaceInfo + "\n" + shell.describe(), {
       ...baseline, agentsmd: { ...baseline.agentsmd, ...fixed.agentsmd },
       skills: { ...baseline.skills, content: fixed.skills.content },
     })
@@ -428,8 +434,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         decision = await reviewToolCall(adapter, selectedModel, context, { toolName: name, arguments: context.validatedArguments, reason },
           async () => await log.readEvents() as SessionEvent[])
       } else {
-        const group = toolGroup(name, tools)
-        const matched = request.approveTools.includes(name) || (group !== undefined && request.approveGroups.includes(group))
+        const args = context.validatedArguments
+        const group = toolGroup(name, tools, "tty" in args && args.tty === true)
+        const approvalName = group === "terminal" ? "terminal" : name
+        const matched = request.approveTools.includes(approvalName) || (group !== undefined && request.approveGroups.includes(group))
         decision = context.signal.aborted ? "cancelled" : matched ? "approved" : "denied"
       }
       await appendEvent({ type: "approval/result", turn: context.turn, step: context.step, approvalId, decision })
@@ -459,7 +467,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return executeTool(name, args, {
           ...context, projectId: "default",
           fileRuntime: { projectId: "default", sessionId, tracker, requestApproval: approve },
-          processRuntime: { projectId: "default", sessionId, outputDirectory, requestApproval: approve },
+          processRuntime: { projectId: "default", sessionId, outputDirectory, requestApproval: approve, allowedShell },
           ...(mcp ? { mcpRuntime: {
             projectId: "default", sessionId, contextWindow: adapter.contextWindow,
             readLoadedTools: sessionState.readLoadedMCPTools,

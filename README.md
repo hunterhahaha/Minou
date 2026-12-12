@@ -52,7 +52,7 @@ Minou runs locally on your machine with your own model and search API keys. Both
 | Category | Tools | Highlights |
 | --- | --- | --- |
 | **Files** | `glob`, `grep`, `read`, `write`, `edit` | Bundled ripgrep search, line/column paginated reads with Unicode surrogate-pair safety, exact-match edits, per-turn diff tracking |
-| **Shell & PTY** | `shell`, `terminal_open`, `terminal_input` | Bundled PowerShell 7 single-command execution and persistent interactive PTY sessions (`node-pty`, 32-slot shared LRU pool on desktop) |
+| **Shell & PTY** | `shell`, `shell_input` | System shell, persistent PTYs and incremental UTF-8 output in 32 shared slots |
 | **Web** | `web_search`, `web_fetch` | Configurable search providers with JMESPath mapping; HTTP/HTTPS fetcher with 5-redirect cap, 5 MiB stream cap, HTML-to-Markdown conversion, and `tool_output/` overflow storage |
 | **MCP** | `tool_search`, `mcp_list_tools`, `mcp_load_tools` | STDIO and Streamable HTTP servers, BM25 search, on-demand tool loading within a 5% context-window token budget with LRU eviction |
 | **Skills & Memory** | `skill_load`, `memory_list`, `memory_read`, `memory_write` | Global and per-Project `SKILL.md` directories (Project overrides Global); cross-conversation Markdown project memory loaded on demand |
@@ -109,13 +109,7 @@ Configure and activate one search provider at a time in **Settings → Search** 
 ### Prerequisites
 - **Windows x64 / ARM64** requires Go on PATH to build the native Shell runner. `npm run dev`, `npm start`, `npm run build` and `npm run build:cli` build it automatically. Run `npm run build:shell-runner` before running Shell tests directly.
 - **Node.js 24+** (required for built-in `node:sqlite`) and **npm**
-- **PowerShell 7** placed in `resources/powershell` (used by `shell` and `terminal_*` tools)
-
-On **Windows x64**, run the helper script from the repository root to download PowerShell 7 into `resources/powershell` (see [resources/powershell/README.md](resources/powershell/README.md)):
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-pwsh.ps1
-```
+- A system shell (pwsh, powershell or cmd on Windows, bash, zsh or sh on Unix)
 
 ### Install & Launch Desktop App
 
@@ -235,7 +229,7 @@ Minou/
 │   ├── memory/        # Per-Project Markdown memory manager
 │   └── network/       # Undici HTTP dispatcher & retry policy (plus error/, credential/)
 ├── scripts/           # Vite/Electron dev launcher & Windows PowerShell 7 setup script
-├── resources/         # App icons, tray icons, bundled PowerShell 7 target directory
+├── resources/         # App icons, tray icons, Windows Shell runner and optional PowerShell resources
 ├── docs/              # Architecture, storage, CLI, adapter guide, and development docs
 └── test/              # Main, preload, renderer (Electron), and CLI integration tests
 ```
@@ -291,7 +285,7 @@ Minou uses Node's built-in `node:assert/strict` and `--experimental-strip-types`
 - **Source-only V1:** No packaged `.exe` / `.dmg` / `.AppImage` installer scripts yet.
 - **Desktop-first setup:** Model and search providers are configured in the desktop Settings UI; the CLI does not yet provide configuration subcommands.
 - **CLI scope:** The CLI executes one turn per invocation (`run` / `continue`) and does not attach to desktop IPC, message queuing, or desktop session-level automatic summary compaction.
-- **Shell backend:** Shell and PTY tools rely on PowerShell 7 in `resources/powershell` (no separate Bash backend).
+- **Shell backend** Settings let you select an absolute shell path and a timeout for non-interactive commands.
 
 ## License
 

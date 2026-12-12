@@ -8,12 +8,12 @@ import { checkConfig } from "../main/config-schema.ts"
 import { CliInputError, TOOL_GROUPS } from "./protocol.ts"
 import type { RunRequest } from "./protocol.ts"
 
-/** 首次 run 决定的有效执行设置。每次续跑只补入新的用户消息。 */
+/** 首次 run 决定的会话设置，普通 Shell 的单次超时不在此持久化。 */
 export interface CliSessionSettings extends Pick<RunRequest,
   "supportsReasoning" | "workspace" | "isolated" | "sandboxMode" | "approveGroups" | "approveTools" | "maxSteps" | "timeoutSeconds"> {
   /** 首次执行选定的模型。凭据仍通过 Provider 存储读取。 */
   model: ModelRef
-  /** 首次执行实际开放的内置工具名。 */
+  /** 首次执行开放的内置工具名，进程保存为 shell、terminal 权限类别。 */
   systemTools: string[]
   /** 首次执行解析出的服务配置。 */
   mcpServers: MCPConfig[]

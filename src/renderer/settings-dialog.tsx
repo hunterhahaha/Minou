@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSettings, IconShield, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
+import { IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSettings, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
 import { useDialogFocus } from "./dialog-focus.tsx"
 
 import type {
@@ -22,12 +22,14 @@ import { SkillSettings } from "./skill-settings.tsx"
 import type { SkillSettingsProps } from "./skill-settings.tsx"
 import { DesktopSettings } from "./desktop-settings.tsx"
 import { TeamSettings } from "./team-settings.tsx"
+import { ShellSettings } from "./shell-settings.tsx"
 import { MxcSettings } from "./mxc-settings.tsx"
 
 /** 两种设置布局共用的分区顺序、标签和图标。 */
 const settingsSections = [
   { id: "general", label: "通用", Icon: IconDeviceDesktop },
   { id: "team", label: "团队协作", Icon: IconUsers },
+  { id: "shell", label: "Shell", Icon: IconTerminal2 },
   { id: "mxc", label: "MXC 沙箱", Icon: IconShield },
   { id: "models", label: "模型", Icon: IconCpu },
   { id: "mcp", label: "MCP", Icon: IconPlugConnected },
@@ -553,6 +555,7 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
         </section>}
         {section === "general" && <DesktopSettings onBusyChange={handleCreatingChange} />}
         {section === "team" && <TeamSettings onBusyChange={handleCreatingChange} />}
+        {section === "shell" && <ShellSettings onBusyChange={handleCreatingChange} />}
         {section === "mxc" && <MxcSettings onBusyChange={handleCreatingChange} />}
         {section === "search" && <section className="settings-dialog-content" aria-label="搜索服务设置"><WebSearchSettings onBusyChange={handleCreatingChange} /></section>}
         {section === "mcp" && <section className="settings-dialog-content" aria-label="MCP 设置"><McpSettings onBusyChange={handleCreatingChange} /></section>}
