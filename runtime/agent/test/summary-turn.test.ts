@@ -546,35 +546,82 @@ async function testMcpMetaFailure(root: string): Promise<void> {
   } finally { restored.close() }
 }
 
+/** 两种中断都发生在带签名的思考块结束、正文只收到增量时。 */
+const REPLAY = { name: "anthropic", protocol: "anthropic_messages" as const, payloadJson: '{"type":"thinking","thinking":"","signature":"signed"}' }
+const PARTIAL_STREAM: ModelStreamEvent[] = [
+  { type: "block_start", index: 0, blockType: "thinking" },
+  { type: "block_end", index: 0, block: { type: "thinking", text: "", replay: REPLAY } },
+  { type: "block_start", index: 1, blockType: "text" },
+  { type: "block_delta", index: 1, delta: { type: "text", text: "partial" } },
+]
+
 /**
- * 验证协议中断后已经提交的原生块仍可恢复，部分 Assistant 缺少回放终止标记。
+ * 验证模型抛错后整次响应未提交，重开会话时仍按原顺序回放两轮用户消息。
  * @param root 隔离测试目录。
- * @returns 下次请求保留可通用转换的历史。
+ * @returns 持久化事件和下一轮请求历史均通过校验后完成。
+ * @throws 会话操作失败或断言不符时向测试入口传播错误。
  */
-async function testInterruptedReplay(root: string): Promise<void> {
-  const replay = { name: "anthropic", protocol: "anthropic_messages" as const, payloadJson: '{"type":"thinking","thinking":"","signature":"signed"}' }
+async function testFailedStreamDoesNotReplay(root: string): Promise<void> {
   let requests = 0
-  const h = harness(root, "interrupted-replay", async function* (request) {
+  const h = harness(root, "failed-stream", async function* () {
     if (++requests === 1) {
-      yield { type: "block_start", index: 0, blockType: "thinking" }
-      yield { type: "block_end", index: 0, block: { type: "thinking", text: "", replay } }
-      yield { type: "block_start", index: 1, blockType: "text" }
-      yield { type: "block_delta", index: 1, delta: { type: "text", text: "partial" } }
+      yield* PARTIAL_STREAM
       throw new Error("fixture interrupted stream")
     }
-    const assistant = request.context.history?.events.find((event) => event.type === "assistant/message")
-    assert.ok(assistant)
-    assert.equal(assistant.finishReason, undefined)
-    assert.deepEqual(assistant.content, [{ type: "thinking", text: "", replay }, { type: "text", text: "partial" }])
     yield* response("resumed")
   })
-  const failed = await h.runtime.startNewSession({ model: MODEL, content: MESSAGE })
-  await assert.rejects(failed.completion, /fixture interrupted stream/)
-  h.runtime.close()
+  try {
+    const failed = await h.runtime.startNewSession({ model: MODEL, content: MESSAGE })
+    await assert.rejects(failed.completion, /fixture interrupted stream/)
+    const { events } = await h.runtime.readSnapshot()
+    assert.equal(events.some((event) => event.type === "assistant/block_end" || event.type === "assistant/message"), false)
+  } finally { h.runtime.close() }
+
+  const restored = h.create()
+  try {
+    const resume = [{ type: "text" as const, text: "resume" }]
+    await (await restored.continueSession({ content: resume })).completion
+    assert.equal(requests, 2)
+    const history = h.requests[1].context.history
+    assert.ok(history)
+    assert.equal(history.events.some((event) => event.type === "assistant/message"), false)
+    assert.deepEqual(history.events.filter((event) => event.type === "user/message").map((event) => event.content), [MESSAGE, resume])
+  } finally { restored.close() }
+}
+
+/**
+ * 验证主动停止会提交原生思考块和部分正文，重开会话后回放该消息且不补写终止标记。
+ * @param root 隔离测试目录。
+ * @returns 停止结果、已提交内容和下一轮回放均通过校验后完成。
+ * @throws 会话操作失败或断言不符时向测试入口传播错误。
+ */
+async function testStoppedStreamReplay(root: string): Promise<void> {
+  let requests = 0
+  const h = harness(root, "stopped-stream", async function* () {
+    if (++requests === 1) {
+      yield* PARTIAL_STREAM
+      h.runtime.stop()
+      return
+    }
+    yield* response("resumed")
+  })
+  const expected = [{ type: "thinking", text: "", replay: REPLAY }, { type: "text", text: "partial" }]
+  try {
+    const turn = await h.runtime.startNewSession({ model: MODEL, content: MESSAGE })
+    assert.equal((await turn.completion).stopped, true)
+    const { events } = await h.runtime.readSnapshot()
+    assert.deepEqual(events.filter((event) => event.type === "assistant/block_end").map((event) => event.block), expected)
+    assert.deepEqual(events.filter((event) => event.type === "assistant/message").map((event) => event.message.content), [expected])
+  } finally { h.runtime.close() }
+
   const restored = h.create()
   try {
     await (await restored.continueSession({ content: MESSAGE })).completion
     assert.equal(requests, 2)
+    const assistants = h.requests[1].context.history?.events.filter((event) => event.type === "assistant/message")
+    assert.equal(assistants?.length, 1)
+    assert.equal(assistants[0].finishReason, undefined)
+    assert.deepEqual(assistants[0].content, expected)
   } finally { restored.close() }
 }
 
@@ -590,7 +637,8 @@ async function main(): Promise<void> {
     await testImmediateUsage(root)
     await testRepeatedCompression(root)
     await testMcpMetaFailure(root)
-    await testInterruptedReplay(root)
+    await testFailedStreamDoesNotReplay(root)
+    await testStoppedStreamReplay(root)
     await testNewTurnAndRecovery(root)
     await testFailures(root)
     await testInvalidCoverage(root)

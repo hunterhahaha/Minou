@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict"
 import type { ModelAdapter, ModelRef } from "../../model/src/types.ts"
-import type { SessionEvent, SessionEventInput } from "../../session/src/events.ts"
+import type { AppendAssistantResponse, SessionEvent, SessionEventInput } from "../../session/src/events.ts"
 import type { ToolExecutionContext, ToolResult } from "../../tools/src/types.ts"
 import { SessionRuntime } from "../src/session-runtime.ts"
 import type { SessionRuntimeGlobal } from "../../../src/main/session-runtime-global.ts"
@@ -46,6 +46,17 @@ async function run(scenario: Scenario): Promise<SessionEvent[]> {
       })
     }
     return event
+  }
+  /**
+   * 将一次响应按块在前、消息在后的顺序写入内存日志。
+   * @param blocks 按模型输出顺序排列的已结束内容块。
+   * @param message 汇总本次响应的 Assistant 消息。
+   * @returns 按写入顺序返回带事件 ID 和序号的记录，供工具结果关联调用。
+   */
+  const appendAssistantResponse: AppendAssistantResponse = async (blocks, message) => {
+    const written: SessionEvent[] = []
+    for (const event of [...blocks, message]) written.push(await append(event))
+    return written
   }
   const adapter: ModelAdapter = {
     contextWindow: 128000, maxOutputTokens: 4096, stream: async function* () {
@@ -114,6 +125,7 @@ async function run(scenario: Scenario): Promise<SessionEvent[]> {
     eventLog: {
       readEvents: fake.repairPorts.readEvents,
       appendEvent: fake.repairPorts.appendEvent,
+      appendAssistantResponse,
       appendTurnStartAndUserMessage: fake.appendTurnStartAndUserMessage,
     },
     sessionState: {
