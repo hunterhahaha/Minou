@@ -4,7 +4,7 @@ import { finished } from "node:stream/promises"
 import { mxcRequest, type MxcProcessAccess } from "../security/mxc.ts"
 import type { MxcEnvironmentConfig } from "../security/mxc-environment-config.ts"
 import type { MxcPtyProcess } from "@microsoft/mxc-sdk/v1"
-import { resolvePwsh } from "../process/pwsh.ts"
+import { resolvePwsh, resolveShellRunner } from "../process/pwsh.ts"
 
 /** 后端只报告真实输出和明确的生命周期标记。 */
 export type PtyEvent =
@@ -190,7 +190,8 @@ $ErrorActionPreference = 'Continue'
     }
     const requirePty = createRequire(typeof __filename === "string" ? __filename : `${process.cwd()}/package.json`)
     const pty = requirePty("node-pty") as { spawn(file: string, args: string[], options: object): IPty }
-    const child = pty.spawn(executable, args, { cwd, cols: 120, rows: 30, name: "xterm-256color", env: { ...process.env, TERM: "xterm-256color" } })
+    const runner = process.platform === "win32" ? resolveShellRunner() : undefined
+    const child = pty.spawn(runner ?? executable, runner ? ["pty", nonce, executable, ...args] : args, { cwd, cols: 120, rows: 30, name: "xterm-256color", env: { ...process.env, TERM: "xterm-256color" } })
     let disposed = false
     let killRequested = false
     let resolveExit!: () => void

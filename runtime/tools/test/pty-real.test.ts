@@ -1,9 +1,73 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TerminalRouter } from "../src/terminal/router.ts"
 import { PwshPtyBackend } from "../src/terminal/backend.ts"
+
+/**
+ * 验证 Windows 原生 PTY 按终端隔离 Job，关闭时回收独立子进程和已失去中间进程的孙进程。
+ * @param directory 测试专用的工作目录和 PID 记录目录。
+ * @param signal 本次测试调用共用的取消信号。
+ * @returns 关闭和宿主清理后的 PID 检查全部完成时兑现。
+ * @throws Error 进程启动失败、终端无法复用或进程生命周期不符合预期。
+ */
+async function verifyWindowsJobs(directory: string, signal: AbortSignal): Promise<void> {
+  const router = new TerminalRouter()
+  const spawn = "(Start-Process -WindowStyle Hidden -PassThru (Join-Path $PSHOME 'pwsh.exe') -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 60').Id"
+  const middle = Buffer.from(spawn, "utf16le").toString("base64")
+  const command = [
+    "$grand = & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -EncodedCommand " + middle,
+    "$direct = " + spawn,
+    "[IO.File]::WriteAllText((Join-Path $pwd 'tree.pid'), \"$PID,$direct,$grand\")",
+  ].join("; ")
+  try {
+    const first = await router.openAndRun("default", "jobs", directory, directory, command, "tree", signal)
+    let status = first.status
+    for (let i = 0; i < 4 && status === "running"; i++) {
+      status = (await router.input("default", "jobs", first.terminalId, "", "poll-" + i, signal)).status
+    }
+    assert.equal(status, "idle")
+    const tree = (await readFile(join(directory, "tree.pid"), "utf8")).trim().split(",").map(Number)
+    assert.equal(new Set(tree).size, 3)
+    const second = await router.openAndRun("default", "jobs", directory, directory,
+      "[IO.File]::WriteAllText((Join-Path $pwd 'other.pid'), [string]" + spawn + ")", "other", signal)
+    assert.equal(second.status, "idle")
+    const other = Number(await readFile(join(directory, "other.pid"), "utf8"))
+    for (const pid of [...tree, other]) {
+      assert.ok(Number.isInteger(pid) && pid > 0)
+      process.kill(pid, 0)
+    }
+    await router.close("default", "jobs", first.terminalId)
+    await verifyExited(tree)
+    process.kill(other, 0)
+    const reused = await router.input("default", "jobs", second.terminalId, "Start-Sleep -Seconds 20\r", "reuse-job", signal)
+    assert.equal(reused.status, "running")
+    await router.dispose()
+    await verifyExited([other])
+  } finally { await router.dispose() }
+}
+
+/**
+ * 等待 Windows 完成 Job 清理，避免在进程退出通知到达前判断残留。
+ * @param pids 关闭前已确认存活的测试进程。
+ * @returns 全部 PID 已消失时兑现。
+ * @throws Error 超过等待期限仍存活，或系统拒绝查询 PID。
+ */
+async function verifyExited(pids: number[]): Promise<void> {
+  for (const pid of pids) {
+    for (let i = 0; i < 40; i++) {
+      try { process.kill(pid, 0) }
+      catch (error) {
+        assert.equal((error as NodeJS.ErrnoException).code, "ESRCH")
+        break
+      }
+      if (i === 39) assert.fail("终端关闭后进程仍存活：" + pid)
+      await delay(50)
+    }
+  }
+}
 
 /**
  * 运行本文件的离线断言或本机临时进程验证，并在结束时释放测试资源。
@@ -15,6 +79,7 @@ async function main(): Promise<void> {
   const router = new TerminalRouter()
   const signal = new AbortController().signal
   try {
+    if (process.platform === "win32") await verifyWindowsJobs(directory, signal)
     const missing = join(directory, "missing-pwsh")
     const unavailable = new TerminalRouter(new PwshPtyBackend(missing))
     try {

@@ -16,6 +16,17 @@ export function processResources(): string {
 }
 
 /**
+ * 定位 Windows 原生 Shell 和 PTY 共用的 Go runner。
+ * @returns 当前资源目录下的 runner 绝对路径。
+ * @throws Error 尚未构建 runner 时提示开发者先编译。
+ */
+export function resolveShellRunner(): string {
+  const path = resolve(processResources(), "shell-runner", "minou-shell-runner.exe")
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error("缺少 Windows runner，请运行 npm run build:shell-runner：" + path)
+  return path
+}
+
+/**
  * 定位源码或编译产物对应的内置 PowerShell 7，并在启动前检查文件可执行性。
  * @param executable - 调用方可显式指定的可执行文件绝对路径。
  * @returns 可执行文件的绝对路径。

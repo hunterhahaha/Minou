@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { join } from "node:path"
 import { finished } from "node:stream/promises"
 import { mxcRequest, type MxcProcessAccess } from "../security/mxc.ts"
 import type { MxcEnvironmentConfig } from "../security/mxc-environment-config.ts"
 import { ToolOutputStore } from "../process/output-store.ts"
 import { processException } from "../process/access.ts"
-import { processResources, resolvePwsh } from "../process/pwsh.ts"
+import { resolvePwsh, resolveShellRunner } from "../process/pwsh.ts"
 import type { ShellResult } from "./types.ts"
 
 /** PowerShell 7 后端，收集一次性进程的 stdout/stderr。 */
@@ -59,8 +58,12 @@ export class PwshShellBackend {
    */
   private async run(command: string, cwd: string, directory: string, callId: string, signal: AbortSignal, timeoutMs: number, access?: MxcProcessAccess): Promise<ShellResult> {
     if (signal.aborted) throw processException("CANCELLED", "工具调用已取消")
+    let runner: string | undefined
     let executable: string
-    try { executable = resolvePwsh(this.executable) }
+    try {
+      executable = resolvePwsh(this.executable)
+      if (!access && process.platform === "win32") runner = resolveShellRunner()
+    }
     catch (error) { throw processException("SHELL_START_FAILED", String(error)) }
     const output = new ToolOutputStore(directory)
     const script = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n" + command
@@ -70,12 +73,11 @@ export class PwshShellBackend {
       if (signal.aborted) throw processException("CANCELLED", "工具调用已取消")
       return sdk.spawn(request)
     }) : undefined
-    const runner = !mxc && process.platform === "win32"
     /** 每次启动独立的错误标记，避免把命令自身的输出和退出码 125 误判为 runner 失败。 */
     const marker = runner ? randomUUID() : ""
     const child = mxc ? undefined : spawn(
-      runner ? join(processResources(), "shell-runner", "minou-shell-runner.exe") : executable,
-      runner ? [marker, executable, ...args] : args,
+      runner ?? executable,
+      runner ? ["shell", marker, executable, ...args] : args,
       { cwd, windowsHide: true, stdio: [runner ? "pipe" : "ignore", "pipe", "pipe"] },
     )
     const stdout = mxc ? mxc.standardOutput : child!.stdout

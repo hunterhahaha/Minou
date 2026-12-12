@@ -34,7 +34,7 @@ Minou 是本地运行的 Coding Agent 应用，提供 Electron 桌面工作区�
 - 全栈 TypeScript；Electron 主进程装配本机 Runtime，React Renderer 由 Vite 构建，preload 通过 contextBridge 暴露窄接口。
 - 主进程、CLI 与 Runtime 由 TypeScript 输出 CommonJS；Renderer 单独构建为 HTML、JS 和 CSS。
 - 模型接入使用 OpenAI 与 Anthropic SDK，公共网络资源由 undici Dispatcher 管理。
-- 持久化使用 Node `node:sqlite`、JSON 和 Markdown；文件搜索使用项目依赖内的 ripgrep，PTY 使用 node-pty，进程工具当前使用 PowerShell 7。Windows 原生 Shell 由 Go 编译的独立 runner 管理进程树。
+- 持久化使用 Node `node:sqlite`、JSON 和 Markdown；文件搜索使用项目依赖内的 ripgrep，PTY 使用 node-pty，进程工具当前使用 PowerShell 7。Windows 原生 Shell 和 PTY 由 Go 编译的独立 runner 管理进程树。
 - 测试使用 Node 断言、临时目录、本机假模型和真实子进程；尚未引入独立测试框架。
 
 依赖和脚本的准确版本以 [package.json](../package.json) 与 [package-lock.json](../package-lock.json) 为准，本文不重复维护版本表。
