@@ -10,7 +10,7 @@ import { DEFAULT_TEAM_WAKEUP_CONFIG, isTeamWakeupConfig, type TeamWakeupConfig }
 import { checkConfig } from "./config-schema.ts"
 import type { ShellSettings } from "../../runtime/tools/src/shell/types.ts"
 import type { MCPConfig } from "../../runtime/mcp/src/types.ts"
-import { initializeProviderDatabase } from "./provider-store.ts"
+import { initializeProviderDatabase, PROVIDER_DATABASE_FILE } from "./provider-store.ts"
 import { initializeSkillSource, synchronizeSkillSource } from "../../runtime/skill/src/index.ts"
 import { initializeWorkspaceDatabase, listProjectWorkspaces } from "./workspace-store.ts"
 import { initializeWebSearchDatabase, WEB_SEARCH_DATABASE_FILE } from "../../runtime/tools/src/web-search/store.ts"
@@ -298,7 +298,7 @@ export async function initializeConfigFilesSnapshot(
 
   const rootDir = join(userProfile, ".minou")
   const configPath = join(rootDir, "config.json")
-  const providerDatabasePath = join(rootDir, "providers.sqlite")
+  const providerDatabasePath = join(rootDir, PROVIDER_DATABASE_FILE)
   const sessionsDir = join(rootDir, "sessions")
   const defaultDir = join(sessionsDir, "default")
   const workspaceDatabasePath = join(rootDir, "workspace.sqlite")

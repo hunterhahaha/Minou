@@ -44,6 +44,7 @@ import {
 } from "./protocol.ts"
 import type { RunRequest, RunResult, StopReason, ToolGroup } from "./protocol.ts"
 import { openCliSession } from "./session-store.ts"
+import { executeProviderCommand } from "./provider-command.ts"
 
 const CLEANUP_MS = 5000
 
@@ -124,11 +125,28 @@ export function toolGroup(name: string, registry: ToolRegistry, tty = false): To
 
 /**
  * 执行一次独立 CLI 调用。生产入口每进程只调用一次，并在返回后退出以关闭超宽限的残留句柄。
- * @param argv 包含 run 或 continue 子命令的参数。
+ * @param argv 包含 run、continue 或 provider 子命令的参数。
  * @returns 公共协议对应的退出码；所有正常输出已等待写入回调。
  * @throws 仅未预期的宿主异常可能向上传播；预期输入、运行和输出错误映射为退出码。
  */
 export async function runCli(argv: readonly string[]): Promise<number> {
+  if (argv[0] === "provider") {
+    const consumeError = (): void => {}
+    process.stdout.on("error", consumeError)
+    process.stderr.on("error", consumeError)
+    try {
+      const output = await executeProviderCommand(argv.slice(1), process.env.USERPROFILE ?? homedir())
+      await writeOutput(process.stdout, output)
+      return 0
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "供应商命令失败。"
+      await writeOutput(process.stderr, `${message}\n`).catch(() => undefined)
+      return 1
+    } finally {
+      process.stdout.off("error", consumeError)
+      process.stderr.off("error", consumeError)
+    }
+  }
   if ((argv.length === 1 && argv[0] === "--help") || (argv.length === 2 && ["run", "continue"].includes(argv[0]) && argv[1] === "--help")) {
     const consumeError = (): void => {}
     process.stdout.on("error", consumeError)

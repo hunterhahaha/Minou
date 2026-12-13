@@ -2,7 +2,7 @@
 
 本文对应当前实现的 **Headless Agent Execution Protocol V1**。CLI 的 `run` 命令接收任务，执行 `runAgentLoop`，逐行输出已提交的事件和最终结果。它可以用于本地脚本、CI 或外部 Benchmark 调用。
 
-CLI 使用独立 Node 入口。每条命令执行一个 Turn，「run」创建会话，「continue」给已有会话追加一条消息。
+CLI 使用独立 Node 入口。`run` 创建会话并执行一个 Turn，`continue` 给已有会话追加一条消息并执行一个 Turn。`provider` 管理模型运行前所需的本地配置。
 
 ## 1. 准备环境
 
@@ -17,13 +17,29 @@ npm run build:cli
 
 运行环境需要支持项目使用的 `node:sqlite`，本文命令以 Node.js 24 为例。CLI 每次启动读取用户设置的 `runtime.shellPath`，指定路径失效时新命令报错。未指定时，Windows 依次查找 PowerShell 7、Windows PowerShell 和 cmd，Unix 从环境、登录 Shell 和 `/bin/sh` 中选择可执行的 bash、zsh 或 sh。
 
-CLI 复用当前用户的 Minou 配置。启动时使用 `USERPROFILE`，未设置时使用 Node 的用户主目录，在其下初始化或检查 `.minou`。运行任务前，先通过 Minou 的模型配置功能保存 Provider、模型、协议参数和 API Key。首次创建的 Provider 数据库为空，CLI 不会自动添加模型或凭据，也没有配置模型的子命令。
+CLI 复用当前用户的 Minou 配置。启动时使用 `USERPROFILE`，未设置时使用 Node 的用户主目录，在其下初始化或检查 `.minou`。运行任务前，可通过桌面设置或以下命令保存 Provider、模型、协议和凭据。
 
 查看帮助不需要已配置模型：
 
 ```powershell
 node ".\dist\src\cli\main.js" run --help
 ```
+
+### 供应商与模型配置
+
+以下示例使用 `minou`。未执行 `npm link` 时，将命令开头换成 `node dist/src/cli/main.js`。
+
+```powershell
+minou provider list-compatible
+minou provider create compatible --name DeepSeek --protocol chat_completions --api-key-env DEEPSEEK_API_KEY
+minou provider create custom --name "My Gateway" --protocol chat_completions --url "https://gateway.example.com/v1" --api-key-env GATEWAY_API_KEY
+minou provider add-model --provider-id <provider-id> --name "my-model" --supports-reasoning false
+minou run --modelid <model-id> --prompt "你好"
+```
+
+`list-compatible` 输出内置供应商名称与支持的协议。创建命令读取 `--api-key-env` 指定的环境变量，输出供应商 ID 与模型摘要。兼容供应商带有模板预置模型。自定义供应商从空模型列表开始，通过 `add-model` 每次追加一个模型。
+
+`add-model` 返回新模型的 `modelId`。它支持 `--context-window`、`--max-output-tokens`、可重复的 `--reasoning-level` 和点分隔的 `--reasoning-field`。省略可选参数时使用现有模型默认值。成功结果在 stdout 输出一行 JSON，错误写入 stderr，API Key 不出现在输出中。运行 `minou provider --help` 查看参数。
 
 ## 2. 快速开始
 

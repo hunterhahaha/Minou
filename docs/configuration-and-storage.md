@@ -109,6 +109,8 @@ STDIO 环境使用 SDK 默认环境加显式 `env`。HTTP Bearer 在连接时从
 
 每个 Provider 恰好一个协议，`type` 必须为 `compatible` 或 `custom`。Model 通过外键属于 Provider，协议不单独存 Model。模型稳定 ID 与 API 请求使用的 `name` 分离；默认模型通过 Provider + Model ID 定位，未设置时按 Provider / Model 顺序回退。
 
+桌面设置和 CLI 使用同一套供应商及模型创建函数。新建供应商在一个 SQLite 写事务中保存供应商、初始模型和凭据，单模型追加使用独立写事务。Provider 连接的锁等待为 2 秒，创建相关写事务在首次遇到 `SQLITE_BUSY` 且确认未提交时最多重试一次。 [CLI 供应商命令](cli-usage.md#供应商与模型配置)
+
 模型窗口与最大输出必须为正整数。模型必须显式声明 `supportsReasoning` 布尔能力，数据库以 `supports_reasoning` 的 0/1 非空列保存。创建输入与内置模板中的推理配置可选；无论能力开关是否开启，写库前都会补齐非空推理等级和安全字段路径。省略、null、空等级数组与 `{ "path": [] }` 使用默认配置；非空非法配置仍被拒绝。更新补丁省略字段保持原值，显式空值恢复默认。
 
 默认等级为 `low`、`medium`、`high`，Anthropic 默认路径为 `output_config.effort`，Chat Completions 为 `reasoning_effort`，Responses 为 `reasoning.effort`。模板或显式输入可以使用自己的等级和路径。手动新建默认关闭思考能力，内置模型按协议显式声明是否开启。关闭能力仅停止发送推理字段，保留已保存配置；首页、会话模型菜单及设置表单也依据该能力控制推理配置显示。V3 不执行旧版本数据库迁移或自动删除，版本不匹配时报告错误。

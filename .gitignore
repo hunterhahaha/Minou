@@ -23,6 +23,7 @@ Thumbs.db
 # Track published project guides; keep other local notes out of Git.
 /docs/*
 !/docs/cli-usage.md
+!/docs/cli-provider-development.md
 !/docs/project-overview.md
 !/docs/architecture.md
 !/docs/configuration-and-storage.md

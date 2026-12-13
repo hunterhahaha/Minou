@@ -339,6 +339,7 @@ export async function writeOutputFile(path: string, content: string): Promise<vo
 export const CLI_HELP = `Minou Headless Agent Execution Protocol V1
 minou run --prompt <text> [options]
 minou continue --session-id <id> --prompt <text> [--shell-timeout-ms <ms>]
+minou provider --help
 
 Options:
   --modelid <id>                默认使用 Minou 有效默认模型

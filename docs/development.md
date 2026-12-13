@@ -45,7 +45,7 @@ Windows x64 / ARM64 构建还需要 PATH 中可用的 Go 工具链（建议 Go 1
 | `npm run build:shell-runner` | Windows 编译原生 Shell runner，其他平台跳过 |
 | `npm run build:cli` | 先运行 build:shell-runner，再运行 `tsc`，不启动 Electron 或 Vite；按 tsconfig 编译，并非只编译 CLI 文件 |
 | `npm run cli -- run ...` | 手动调用编译后的 CLI 入口 |
-| `npm run test:cli` | 先编译，再运行 CLI 协议和真实子进程集成测试 |
+| `npm run test:cli` | 先编译，再运行 CLI 协议、供应商配置与真实 Agent 子进程集成测试 |
 
 [scripts/dev-electron.mjs](../scripts/dev-electron.mjs) 在 `127.0.0.1:5173` 启动 Vite，并通过 `MINOU_RENDERER_URL` 交给 Electron。React / CSS 变更使用 HMR；主进程和 preload 改动需要重新启动命令。
 

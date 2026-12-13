@@ -97,6 +97,12 @@ interface ModelRow {
   reasoning_field_json: string
 }
 
+/** 用户数据目录内 Provider 数据库的统一文件名。 */
+export const PROVIDER_DATABASE_FILE = "providers.sqlite"
+
+/** 单次 SQLite 锁等待的毫秒数。 */
+const BUSY_TIMEOUT_MS = 2000
+
 const CREATE_PROVIDERS = `CREATE TABLE providers (
   id TEXT PRIMARY KEY NOT NULL CHECK (length(trim(id)) > 0),
   position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
@@ -164,7 +170,7 @@ function withDatabase<T>(databasePath: string, readOnly: boolean, operation: (db
     throw new Error(`无法打开 Provider 数据库：${databasePath}`)
   }
   try {
-    db.exec("PRAGMA foreign_keys = ON")
+    db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
     requireVersion(db)
     return operation(db)
   } catch (error) {
@@ -180,8 +186,8 @@ function withDatabase<T>(databasePath: string, readOnly: boolean, operation: (db
  * @throws Error 当版本不受支持或必需列允许 null 时抛出。
  */
 function requireVersion(db: DatabaseSync): void {
-  const version = db.prepare("PRAGMA user_version").get() as { user_version: number }
-  if (version.user_version !== 3) throw new Error(`不支持 Provider 数据库版本 ${version.user_version}。`)
+  const version = databaseVersion(db)
+  if (version !== 3) throw new Error(`不支持 Provider 数据库版本 ${version}。`)
   const columns = db.prepare("PRAGMA table_info(models)").all() as Array<{ name: string; notnull: number }>
   for (const name of ["context_window", "max_output_tokens", "supports_reasoning", "reasoning_levels_json", "reasoning_field_json"] as const) {
     if (!columns.some((column) => column.name === name && column.notnull === 1)) {
@@ -195,54 +201,106 @@ function requireVersion(db: DatabaseSync): void {
 }
 
 /**
- * 在一个写事务内提交操作，失败时回滚。
- * @param db 已打开的数据库。
- * @param operation 事务内的写入。
- * @returns 已提交的操作结果。
- * @throws Error 当任一写入失败时抛出，原状态保留。
+ * 判断 Node SQLite 返回的错误是否为 SQLITE_BUSY（包括扩展错误码）。
+ * @param error 原始 SQLite 异常。
+ * @returns SQLite 报告临时锁竞争时为 true。
  */
-function transaction<T>(db: DatabaseSync, operation: () => T): T {
-  db.exec("BEGIN IMMEDIATE")
+function isDatabaseBusy(error: unknown): boolean {
+  return error instanceof Error && "errcode" in error && typeof error.errcode === "number" &&
+    (error.errcode & 0xff) === 5
+}
+
+/**
+ * 在一个写事务内提交操作，创建相关写入可在确认未提交后重试一次。
+ * @param db 已打开的数据库，连接配置负责单次锁等待。
+ * @param operation 事务内的写入和必要查询。
+ * @param retryBusy 是否在临时锁竞争时重试整个事务。
+ * @returns 已提交的操作结果。
+ * @throws Error 写入失败、无法回滚或重试耗尽时抛出。
+ */
+function transaction<T>(db: DatabaseSync, operation: () => T, retryBusy = false): T {
+  for (let attempt = 0; ; attempt++) {
+    let commitStarted = false
+    try {
+      db.exec("BEGIN IMMEDIATE")
+      const result = operation()
+      commitStarted = true
+      db.exec("COMMIT")
+      return result
+    } catch (error) {
+      const active = db.isTransaction
+      if (active) db.exec("ROLLBACK")
+      if (!retryBusy || attempt > 0 || !isDatabaseBusy(error) || (commitStarted && !active)) throw error
+    }
+  }
+}
+
+/**
+ * 在同一个读快照中执行关联查询。
+ * @param db 已打开的数据库连接。
+ * @param operation 本次快照内的查询。
+ * @returns 快照查询结果。
+ * @throws Error 快照读取失败时抛出。
+ */
+function readSnapshot<T>(db: DatabaseSync, operation: () => T): T {
+  db.exec("BEGIN")
   try {
     const result = operation()
     db.exec("COMMIT")
     return result
   } catch (error) {
-    db.exec("ROLLBACK")
+    if (db.isTransaction) db.exec("ROLLBACK")
     throw error
   }
 }
 
 /**
- * 缺失时创建空 Provider 数据库；已有数据库校验 V3 版本与必需列约束，不执行迁移。
+ * 读取 Provider 数据库版本。
+ * @param db 当前连接。
+ * @returns SQLite user_version。
+ */
+function databaseVersion(db: DatabaseSync): number {
+  return (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version
+}
+
+/**
+ * 初始化缺失的 Provider 数据库，在取得写锁后复查其他进程是否先完成建库。
  * @param databasePath `.minou/providers.sqlite` 的绝对路径。
- * @throws Error 当路径无效、目标不是普通文件、已有结构不兼容或数据库无法创建时抛出。
+ * @throws Error 路径、已有数据库版本或结构无效，或初始化未能完成时抛出。
  */
 export function initializeProviderDatabase(databasePath: string): void {
-  const exists = fileExists(databasePath)
-  if (exists) {
-    withDatabase(databasePath, true, () => undefined)
-    return
-  }
-
-  let db: DatabaseSync
-  try {
-    db = new DatabaseSync(databasePath)
+  if (fileExists(databasePath)) {
+    const existing = new DatabaseSync(databasePath, { readOnly: true })
     try {
-      db.exec("PRAGMA foreign_keys = ON")
-      transaction(db, () => {
-        db.exec(CREATE_PROVIDERS)
-        db.exec(CREATE_MODELS)
-        db.exec(CREATE_CREDENTIALS)
-        db.exec(CREATE_SETTINGS)
-        db.prepare("INSERT INTO provider_settings (id, default_provider_id, default_model_id) VALUES (1, NULL, NULL)").run()
-        db.exec("PRAGMA user_version = 3")
-      })
+      existing.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
+      if (databaseVersion(existing) !== 0) {
+        requireVersion(existing)
+        return
+      }
     } finally {
-      db.close()
+      existing.close()
     }
-  } catch {
-    throw new Error(`无法初始化 Provider 数据库：${databasePath}`)
+  }
+  const db = new DatabaseSync(databasePath)
+  try {
+    db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
+    transaction(db, () => {
+      if (databaseVersion(db) !== 0) {
+        requireVersion(db)
+        return
+      }
+      if (db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get() !== undefined) requireVersion(db)
+      db.exec(CREATE_PROVIDERS)
+      db.exec(CREATE_MODELS)
+      db.exec(CREATE_CREDENTIALS)
+      db.exec(CREATE_SETTINGS)
+      db.prepare("INSERT INTO provider_settings (id, default_provider_id, default_model_id) VALUES (1, NULL, NULL)").run()
+      db.exec("PRAGMA user_version = 3")
+    }, true)
+  } catch (error) {
+    throw new Error(`无法初始化 Provider 数据库：${databasePath} ${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    db.close()
   }
 }
 
@@ -367,7 +425,7 @@ function listProvidersInDatabase(db: DatabaseSync): ProviderCatalogEntry[] {
  * @throws Error 当数据库无法读取或配置损坏时抛出。
  */
 export function listProviders(databasePath: string): ProviderCatalogEntry[] {
-  return withDatabase(databasePath, true, listProvidersInDatabase)
+  return withDatabase(databasePath, true, (db) => readSnapshot(db, () => listProvidersInDatabase(db)))
 }
 
 /**
@@ -377,24 +435,32 @@ export function listProviders(databasePath: string): ProviderCatalogEntry[] {
  * @throws Error 当数据库无法读取时抛出。
  */
 export function readDefaultModel(databasePath: string): ProviderModelReference | undefined {
-  return withDatabase(databasePath, true, (db) => {
-    const settings = db.prepare("SELECT default_provider_id, default_model_id FROM provider_settings WHERE id = 1")
-      .get() as { default_provider_id: string | null; default_model_id: string | null } | undefined
-    if (settings === undefined) throw new Error("缺少默认模型设置记录。")
-    if (settings.default_provider_id !== null || settings.default_model_id !== null) {
-      if (settings.default_provider_id === null || settings.default_model_id === null) {
-        throw new Error("默认模型 Provider ID 与模型 ID 必须同时存在。")
-      }
-      if (db.prepare("SELECT 1 FROM models WHERE provider_id = ? AND id = ? LIMIT 1")
-        .get(settings.default_provider_id, settings.default_model_id) === undefined) {
-        throw new Error(`默认模型 ${settings.default_provider_id}/${settings.default_model_id} 不存在。`)
-      }
-      return { providerId: settings.default_provider_id, modelId: settings.default_model_id }
+  return withDatabase(databasePath, true, (db) => readSnapshot(db, () => readDefaultModelInDatabase(db)))
+}
+
+/**
+ * 查询当前连接快照中的有效默认模型。
+ * @param db 当前连接，可位于创建事务内。
+ * @returns 有效默认模型的身份，或 undefined。
+ * @throws Error 默认设置记录或引用损坏时抛出。
+ */
+function readDefaultModelInDatabase(db: DatabaseSync): ProviderModelReference | undefined {
+  const settings = db.prepare("SELECT default_provider_id, default_model_id FROM provider_settings WHERE id = 1")
+    .get() as { default_provider_id: string | null; default_model_id: string | null } | undefined
+  if (settings === undefined) throw new Error("缺少默认模型设置记录。")
+  if (settings.default_provider_id !== null || settings.default_model_id !== null) {
+    if (settings.default_provider_id === null || settings.default_model_id === null) {
+      throw new Error("默认模型 Provider ID 与模型 ID 必须同时存在。")
     }
-    const first = db.prepare(`SELECT m.provider_id, m.id FROM models m JOIN providers p ON p.id = m.provider_id
-      ORDER BY p.position, m.position, m.id LIMIT 1`).get() as { provider_id: string; id: string } | undefined
-    return first === undefined ? undefined : { providerId: first.provider_id, modelId: first.id }
-  })
+    if (db.prepare("SELECT 1 FROM models WHERE provider_id = ? AND id = ? LIMIT 1")
+      .get(settings.default_provider_id, settings.default_model_id) === undefined) {
+      throw new Error(`默认模型 ${settings.default_provider_id}/${settings.default_model_id} 不存在。`)
+    }
+    return { providerId: settings.default_provider_id, modelId: settings.default_model_id }
+  }
+  const first = db.prepare(`SELECT m.provider_id, m.id FROM models m JOIN providers p ON p.id = m.provider_id
+    ORDER BY p.position, m.position, m.id LIMIT 1`).get() as { provider_id: string; id: string } | undefined
+  return first === undefined ? undefined : { providerId: first.provider_id, modelId: first.id }
 }
 
 /**
@@ -404,22 +470,59 @@ export function readDefaultModel(databasePath: string): ProviderModelReference |
  * @throws Error 当配置无效或写入失败时抛出，原状态保留。
  */
 export function saveProvider(databasePath: string, provider: ProviderRecord): void {
+  withDatabase(databasePath, false, (db) => transaction(db, () => writeProvider(db, provider, true)))
+}
+
+/**
+ * 在同一写事务中插入供应商、初始模型及凭据。
+ * @param databasePath 已初始化的 Provider 数据库路径。
+ * @param provider 已规范化的新供应商记录。
+ * @param models 属于该供应商的初始模型。
+ * @param apiKey 新供应商的非空凭据。
+ * @returns 提交时的有效默认模型身份。
+ * @throws Error 数据无效、发生 ID 冲突或整组保存失败时抛出。
+ */
+export function insertProviderWithModels(
+  databasePath: string,
+  provider: ProviderRecord,
+  models: ProviderModelRecord[],
+  apiKey: string,
+): ProviderModelReference | undefined {
+  nonEmpty(apiKey, "API Key")
+  return withDatabase(databasePath, false, (db) => transaction(db, () => {
+    writeProvider(db, provider, false)
+    for (const model of models) {
+      if (model.providerId !== provider.id) throw new Error("初始模型必须属于本次创建的 Provider。")
+      insertModel(db, model, provider.protocol)
+    }
+    db.prepare("INSERT INTO provider_credentials (provider_id, api_key) VALUES (?, ?)").run(provider.id, apiKey)
+    return readDefaultModelInDatabase(db)
+  }, true))
+}
+
+/**
+ * 写入一条供应商记录，在现有连接上复用字段校验和顺序分配。
+ * @param db 当前写事务的连接。
+ * @param provider 待保存的供应商配置。
+ * @param allowUpdate 是否允许按 ID 更新已有供应商。
+ * @throws Error 字段无效或写入失败时抛出。
+ */
+function writeProvider(db: DatabaseSync, provider: ProviderRecord, allowUpdate: boolean): void {
   const id = nonEmpty(provider.id, "Provider id")
   const name = nonEmpty(provider.name, "Provider name")
   if (provider.type !== "compatible" && provider.type !== "custom") throw new Error("Provider 类型无效。")
   if (!(PROTOCOLS as readonly string[]).includes(provider.protocol)) throw new Error("Provider 协议无效。")
   const baseURL = provider.baseURL === undefined ? null : nonEmpty(provider.baseURL, "Provider baseURL")
   const defaultHeaders = headers(provider.defaultHeaders)
-  withDatabase(databasePath, false, (db) => transaction(db, () => {
-    const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS next FROM providers")
-      .get() as { next: number }
-    db.prepare(`INSERT INTO providers (id, position, name, type, protocol, base_url, default_headers_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-      name = excluded.name, protocol = excluded.protocol, base_url = excluded.base_url,
-      default_headers_json = excluded.default_headers_json`)
-      .run(id, position.next, name, provider.type, provider.protocol, baseURL,
-        defaultHeaders === undefined ? null : JSON.stringify(defaultHeaders))
-  }))
+  const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS next FROM providers")
+    .get() as { next: number }
+  const update = allowUpdate ? `ON CONFLICT(id) DO UPDATE SET
+    name = excluded.name, protocol = excluded.protocol, base_url = excluded.base_url,
+    default_headers_json = excluded.default_headers_json` : ""
+  db.prepare(`INSERT INTO providers (id, position, name, type, protocol, base_url, default_headers_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ${update}`)
+    .run(id, position.next, name, provider.type, provider.protocol, baseURL,
+      defaultHeaders === undefined ? null : JSON.stringify(defaultHeaders))
 }
 
 /**
@@ -443,7 +546,26 @@ export function deleteProvider(databasePath: string, providerId: string): void {
  * @param model 模型字段与所属 Provider；空推理配置在写入前按协议补齐。
  * @throws Error 当 Provider 不存在或模型字段无效时抛出。
  */
-export function saveModel(databasePath: string, model: Omit<ProviderModelRecord, "reasoningLevels" | "reasoningField"> & { reasoningLevels?: string[] | null; reasoningField?: ModelConfig["reasoningField"] | null }): void {
+export function saveModel(databasePath: string, model: ModelInsert): void {
+  const providerId = nonEmpty(model.providerId, "Model providerId")
+  withDatabase(databasePath, false, (db) => transaction(db, () => {
+    const provider = db.prepare("SELECT protocol FROM providers WHERE id = ?").get(providerId) as { protocol: Protocol } | undefined
+    if (provider === undefined) throw new Error(`Provider ${providerId} 不存在。`)
+    insertModel(db, model, provider.protocol)
+  }, true))
+}
+
+/** 模型写入输入，允许通过所属协议补齐推理配置。 */
+type ModelInsert = Omit<ProviderModelRecord, "reasoningLevels" | "reasoningField"> & { reasoningLevels?: string[] | null; reasoningField?: ModelConfig["reasoningField"] | null }
+
+/**
+ * 在当前事务末尾追加一个模型，复用协议默认值和位置分配。
+ * @param db 当前写事务的连接。
+ * @param model 待写入的模型。
+ * @param protocol 事务中目标供应商的协议。
+ * @throws Error 字段无效或写入失败时抛出。
+ */
+function insertModel(db: DatabaseSync, model: ModelInsert, protocol: Protocol): void {
   const id = nonEmpty(model.modelId, "Model id")
   const name = nonEmpty(model.name, "Model Name")
   const providerId = nonEmpty(model.providerId, "Model providerId")
@@ -454,17 +576,13 @@ export function saveModel(databasePath: string, model: Omit<ProviderModelRecord,
     }
   }
   if (typeof model.supportsReasoning !== "boolean") throw new Error("Model supportsReasoning 必须为布尔值。")
-  withDatabase(databasePath, false, (db) => transaction(db, () => {
-    const provider = db.prepare("SELECT protocol FROM providers WHERE id = ?").get(providerId) as { protocol: Protocol } | undefined
-    if (provider === undefined) throw new Error(`Provider ${providerId} 不存在。`)
-    const reasoning = completeReasoningConfig(model, provider.protocol)
-    const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS next FROM models WHERE provider_id = ?")
-      .get(providerId) as { next: number }
-    db.prepare(`INSERT INTO models (id, name, provider_id, position, context_window, max_output_tokens, supports_reasoning,
-      reasoning_levels_json, reasoning_field_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, name, providerId, position.next, model.contextWindow, model.maxOutputTokens, Number(model.supportsReasoning),
-        JSON.stringify(reasoning.reasoningLevels), JSON.stringify(reasoning.reasoningField))
-  }))
+  const reasoning = completeReasoningConfig(model, protocol)
+  const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS next FROM models WHERE provider_id = ?")
+    .get(providerId) as { next: number }
+  db.prepare(`INSERT INTO models (id, name, provider_id, position, context_window, max_output_tokens, supports_reasoning,
+    reasoning_levels_json, reasoning_field_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, name, providerId, position.next, model.contextWindow, model.maxOutputTokens, Number(model.supportsReasoning),
+      JSON.stringify(reasoning.reasoningLevels), JSON.stringify(reasoning.reasoningField))
 }
 
 /**
@@ -604,38 +722,31 @@ export function setDefaultModel(databasePath: string, reference: ProviderModelRe
  * @throws Error 当引用不匹配、配置缺失或数据库损坏时抛出；错误不含 API Key。
  */
 export function readTurnProviderSnapshot(databasePath: string, reference: ModelRef): TurnProviderSnapshot {
-  return withDatabase(databasePath, true, (db) => {
-    db.exec("BEGIN")
-    try {
-      const providerRow = db.prepare(`SELECT id, name, type, protocol, base_url, default_headers_json
-        FROM providers WHERE id = ?`).get(reference.providerId) as ProviderRow | undefined
-      if (providerRow === undefined) throw new Error(`Provider ${reference.providerId} 不存在。`)
-      const provider = providerFromRow(providerRow)
-      if (provider.protocol !== reference.protocol) {
-        throw new Error(`Provider ${provider.id} 的唯一协议 ${provider.protocol} 与 Session 协议不一致。`)
-      }
-      const modelRow = db.prepare(`SELECT id, name, provider_id, context_window, max_output_tokens, supports_reasoning,
-        reasoning_levels_json, reasoning_field_json
-        FROM models WHERE id = ? AND provider_id = ? ORDER BY position, id LIMIT 1`)
-        .get(reference.modelId, reference.providerId) as ModelRow | undefined
-      if (modelRow === undefined) throw new Error(`Provider ${provider.id} 不包含模型 ${reference.modelId}。`)
-      const modelRecord = modelFromRow(modelRow, provider.protocol)
-      const model: ModelConfig = {
-        ...modelRecord,
-        protocol: provider.protocol,
-        contextWindow: modelRecord.contextWindow,
-      }
-      const credentialRow = db.prepare("SELECT api_key FROM provider_credentials WHERE provider_id = ?")
-        .get(provider.id) as { api_key: string } | undefined
-      const credential = credentialRow === undefined ? undefined : {
-        providerId: provider.id,
-        apiKey: nonEmpty(credentialRow.api_key, "API Key"),
-      }
-      db.exec("COMMIT")
-      return { provider, model, ...(credential === undefined ? {} : { credential }) }
-    } catch (error) {
-      db.exec("ROLLBACK")
-      throw error
+  return withDatabase(databasePath, true, (db) => readSnapshot(db, () => {
+    const providerRow = db.prepare(`SELECT id, name, type, protocol, base_url, default_headers_json
+      FROM providers WHERE id = ?`).get(reference.providerId) as ProviderRow | undefined
+    if (providerRow === undefined) throw new Error(`Provider ${reference.providerId} 不存在。`)
+    const provider = providerFromRow(providerRow)
+    if (provider.protocol !== reference.protocol) {
+      throw new Error(`Provider ${provider.id} 的唯一协议 ${provider.protocol} 与 Session 协议不一致。`)
     }
-  })
+    const modelRow = db.prepare(`SELECT id, name, provider_id, context_window, max_output_tokens, supports_reasoning,
+      reasoning_levels_json, reasoning_field_json
+      FROM models WHERE id = ? AND provider_id = ? ORDER BY position, id LIMIT 1`)
+      .get(reference.modelId, reference.providerId) as ModelRow | undefined
+    if (modelRow === undefined) throw new Error(`Provider ${provider.id} 不包含模型 ${reference.modelId}。`)
+    const modelRecord = modelFromRow(modelRow, provider.protocol)
+    const model: ModelConfig = {
+      ...modelRecord,
+      protocol: provider.protocol,
+      contextWindow: modelRecord.contextWindow,
+    }
+    const credentialRow = db.prepare("SELECT api_key FROM provider_credentials WHERE provider_id = ?")
+      .get(provider.id) as { api_key: string } | undefined
+    const credential = credentialRow === undefined ? undefined : {
+      providerId: provider.id,
+      apiKey: nonEmpty(credentialRow.api_key, "API Key"),
+    }
+    return { provider, model, ...(credential === undefined ? {} : { credential }) }
+  }))
 }

@@ -16,7 +16,7 @@
     "start": "npm run build && electron .",
     "build:cli": "npm run build:shell-runner && tsc",
     "cli": "node dist/src/cli/main.js",
-    "test:cli": "npm run build:cli && node --experimental-strip-types test/cli/protocol.test.ts && node --experimental-strip-types test/cli/run.test.ts"
+    "test:cli": "npm run build:cli && node --experimental-strip-types test/cli/protocol.test.ts && node --experimental-strip-types test/cli/provider.test.ts && node --experimental-strip-types test/cli/run.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.126.0",

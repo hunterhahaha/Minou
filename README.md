@@ -130,7 +130,7 @@ npm start
 
 ## Headless CLI
 
-The CLI runs in a standalone Node.js process without Electron—ideal for scripts, automation, CI, and benchmarks. Configure a model in the desktop app first, then build:
+The CLI runs in a standalone Node.js process without Electron. Build it first, then configure a model in desktop Settings or with the CLI `provider` commands.
 
 ```powershell
 npm run build:cli
@@ -283,7 +283,7 @@ Minou uses Node's built-in `node:assert/strict` and `--experimental-strip-types`
 ## Current Boundaries
 
 - **Source-only V1:** No packaged `.exe` / `.dmg` / `.AppImage` installer scripts yet.
-- **Desktop-first setup:** Model and search providers are configured in the desktop Settings UI; the CLI does not yet provide configuration subcommands.
+- **Provider setup:** Desktop Settings and the CLI share model provider configuration. Search providers are configured in desktop Settings. See [CLI provider commands](docs/cli-usage.md#供应商与模型配置).
 - **CLI scope:** The CLI executes one turn per invocation (`run` / `continue`) and does not attach to desktop IPC, message queuing, or desktop session-level automatic summary compaction.
 - **Shell backend** Settings let you select an absolute shell path and a timeout for non-interactive commands.
 

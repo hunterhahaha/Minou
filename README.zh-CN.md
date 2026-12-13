@@ -130,7 +130,7 @@ npm start
 
 ## 命令行使用
 
-CLI 在独立 Node.js 进程中运行，不启动 Electron 窗口，适用于本地脚本、CI 流水线及外部 Benchmark 调用。先在桌面端配置好模型，然后编译 CLI：
+CLI 在独立 Node.js 进程中运行，适用于本地脚本、CI 流水线及外部 Benchmark 调用。编译 CLI 后，可以通过桌面设置或 CLI 的 `provider` 子命令配置模型。
 
 ```powershell
 npm run build:cli
@@ -283,7 +283,7 @@ npm run test:cli     # 编译并运行 CLI 协议与真实子进程集成测试
 ## 当前边界
 
 - **仅源码运行：**暂未提供面向终端用户的 `.exe` / `.dmg` / `.AppImage` 桌面安装包构建脚本。
-- **配置入口在桌面端：**模型与搜索服务商通过桌面设置界面维护，CLI 暂未提供模型配置子命令。
+- **供应商配置**：桌面设置和 CLI 共用模型供应商配置，搜索服务商通过桌面设置维护。见 [CLI 供应商命令](docs/cli-usage.md#供应商与模型配置)。
 - **CLI 能力范围：**CLI 按单次命令逐轮执行（`run` / `continue`），不挂接桌面 IPC、消息队列和桌面 Session 级自动上下文压缩。
 - **Shell 后端** 可在设置中指定解释器绝对路径和普通命令超时。
 

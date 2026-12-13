@@ -81,7 +81,7 @@ async function main(): Promise<void> {
   const cli = resolve("dist/src/cli/main.js")
   /** @param args 编译入口参数。 @param breakPipe 是否主动关闭 stdout。 @param onSpawn 获取强制结束进程的函数。 @returns 原始 stdout、stderr 和退出码。 */
   async function raw(args: string[], breakPipe = false, onSpawn?: (kill: () => void) => void) {
-    const child = spawn(process.execPath, [cli, ...args], { env: { ...process.env, USERPROFILE: profile }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(process.execPath, [cli, ...args], { env: { ...process.env, USERPROFILE: profile, MINOU_CLI_FIXTURE_KEY: "top-secret-key" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
     onSpawn?.(() => { child.kill("SIGKILL") })
     let stdout = "", stderr = ""
     child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8")
@@ -670,6 +670,15 @@ router.MODEL_ADAPTER_REGISTRY = {
     const broken = await raw(["run", "--prompt", "broken stdout", "--workspace", workspace, "--isolate", "skill,memory,mcp"], true)
     assert.equal(broken.code, 1)
     assert.match(broken.stderr, /OUTPUT_FAILED/)
+    const created = await raw(["provider", "create", "custom", "--name", "CLI Gateway", "--protocol", "chat_completions",
+      "--url", `http://127.0.0.1:${address.port}/v1`, "--api-key-env", "MINOU_CLI_FIXTURE_KEY"])
+    assert.equal(created.code, 0, created.stderr)
+    const added = await raw(["provider", "add-model", "--provider-id", JSON.parse(created.stdout).providerId,
+      "--name", "cli-configured-model", "--supports-reasoning", "false"])
+    assert.equal(added.code, 0, added.stderr)
+    const configured = await run(["--modelid", JSON.parse(added.stdout).modelId, "--supportreason", "false"])
+    assert.equal(configured.code, 0, configured.stderr)
+    assert.equal(configured.requests[0]?.model, "cli-configured-model")
     assert.equal((await readdir(root)).some((name) => name.endsWith(".tmp")), false)
     console.log(`CLI integration: passed (${serial} real process runs)`)
   } finally {
