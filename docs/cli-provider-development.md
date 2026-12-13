@@ -12,7 +12,8 @@
 
 | 操作 | 输入 | 成功结果 |
 | --- | --- | --- |
-| `provider list-compatible` | 无业务参数 | 返回内置兼容供应商名称及各自支持的协议 |
+| `provider list-compatible` | 可选 `--json` | 列出内置兼容供应商及各自支持的协议 |
+| `provider list-models` | 可选 `--json` | 列出已保存模型的供应商、模型名称及 `modelId` |
 | `provider create compatible` | 模板名称、协议、API Key 来源 | 创建一个兼容供应商及该协议的预置模型，返回供应商摘要 |
 | `provider create custom` | 名称、协议、URL、API Key 来源 | 创建一个自定义供应商，返回含 `models: []` 的供应商摘要 |
 | `provider add-model` | 现有供应商 ID 和一个模型的配置 | 在指定供应商下新增一条模型记录，返回新模型摘要 |
@@ -25,7 +26,9 @@
 
 ### 3.1 内置兼容目录
 
-`minou provider list-compatible` 返回 `CompatibleProviderOption[]`。每个名称出现一次，单项形状为 `{ name: string; protocol: Protocol[] }`。`protocol` 沿用现有字段名，数组按模板顺序去重，供应商顺序沿用现有目录。命令直接读取内置目录，即使用户尚未配置或初始化 Minou 也可执行。
+`minou provider list-compatible` 默认显示两列表格。使用 `--json` 时返回 `CompatibleProviderOption[]`。每个名称出现一次，单项形状为 `{ name: string; protocol: Protocol[] }`。`protocol` 沿用现有字段名，数组按模板顺序去重，供应商顺序沿用现有目录。命令直接读取内置目录，即使用户尚未配置或初始化 Minou 也可执行。
+
+`minou provider list-models` 默认显示供应商、模型名称和 `modelId` 三列表格。使用 `--json` 时，每项形状为 `{ provider: string; name: string; modelId: string }`。列表复用数据库中的供应商及模型顺序。尚未建库或没有模型时显示空状态，JSON 返回 `[]`。查询无需建库，也不读取 API Key。
 
 ```powershell
 minou provider list-compatible
@@ -92,7 +95,7 @@ minou run --modelid <model-id> --prompt "你好"
 - 继续使用 `USERPROFILE` 或 Node 用户主目录下的 `.minou/providers.sqlite`，复用数据库 V3 的 `providers`、`models`、`provider_credentials` 和 `provider_settings`。字段和外键以现有建表语句为准。
 - 创建供应商的共享结果沿用 `ProviderSummary`。CLI 成功结果包含 `providerId` 与 `models`，其中每个模型摘要包含 `modelId`。
 - 添加单模型的共享结果沿用 `ModelAppend`。CLI 成功结果包含 `providerId`、`modelId` 和已保存的模型配置。
-- 所有供应商子命令成功时仅在 stdout 输出一行 JSON，退出码为 0。目录命令直接输出数组。失败时在 stderr 输出诊断并以非零状态退出。命令输出、摘要和错误信息均不包含 API Key。
+- 写入命令和带 `--json` 的查询命令成功时在 stdout 输出一行 JSON，退出码为 0。默认查询以表格显示结果。失败时在 stderr 输出诊断并以非零状态退出。命令输出、摘要和错误信息均不包含 API Key。
 
 [数据库结构与默认模型规则](configuration-and-storage.md#providerssqlite) · [Provider Store](../src/main/provider-store.ts)
 
@@ -173,7 +176,7 @@ minou run --modelid <model-id> --prompt "你好"
 4. 每次 `provider add-model` 仅给指定 Provider 增加一个模型，返回真实已保存的 ID、默认值或显式值。使用无效或已删除的 Provider ID 时不产生新记录。
 5. 两个入口读取同一数据库。桌面创建供应商、单模型创建以及现有 IPC 返回形状通过回归。现有 CLI 的 `run`、`continue` 与帮助行为通过回归。
 6. 成功时 stdout 有且仅有一条可解析的 JSON。失败退出非零。stdout、stderr 和摘要均不含 API Key。
-7. 在未初始化的用户目录执行 `provider list-compatible`，返回目录中的确切名称与去重协议数组，且不创建用户配置或 Provider 数据库。
+7. 在未初始化的用户目录执行 `provider list-compatible`，显示目录名称与去重后的协议。执行 `provider list-models` 时返回空结果。两个查询均不创建用户配置或 Provider 数据库。
 8. `provider add-model` 可保存显式 Token 限制、等级列表和协议允许的推理字段路径。无效字段路径或重复等级使操作失败且没有新增模型。
 9. Provider、模型和凭据的任一步写入失败时整组回滚。提交前终止进程并重新打开数据库后，无该次创建记录。并发读者无法读取部分已写入的记录。
 10. 写锁释放后，等待中或重试中的命令可成功完成；持续锁竞争在重试耗尽后返回非零且没有该次新增记录。普通错误不会触发锁重试。
@@ -184,7 +187,8 @@ minou run --modelid <model-id> --prompt "你好"
 
 | 用例 | 前置条件 | 操作 | 预期结果 |
 | --- | --- | --- | --- |
-| 列出兼容目录 | 用户目录未初始化，无 API Key | 执行 `provider list-compatible` | 输出与现有目录匹配的名称和去重协议数组；无数据库或配置文件写入 |
+| 列出兼容目录 | 用户目录未初始化，无 API Key | 分别执行默认命令与 `provider list-compatible --json` | 表格与 JSON 都包含与目录匹配的名称和去重协议；无数据库或配置文件写入 |
+| 列出已配置模型 | 分别使用未初始化目录和已配置目录 | 执行 `provider list-models` 和 `provider list-models --json` | 未配置时返回空结果；已配置时按保存顺序显示供应商、模型名称与 ID |
 | 兼容创建 | 用户目录未初始化，测试环境变量有效 | 使用目录中的名称与协议创建 | 创建数据库，保存一条 Provider、凭据和匹配模板的全部模型；摘要无凭据 |
 | 兼容协议匹配 | 选取支持多个协议的模板 | 按其中一个协议创建，再用不支持的协议创建 | 成功记录使用对应协议的 URL 和模型；失败操作无新增行 |
 | 自定义空列表 | 有效绝对 URL 和测试凭据 | 执行自定义创建 | 持久化 Provider 和凭据，关联模型数为 0，输出 `models: []` |

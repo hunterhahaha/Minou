@@ -31,15 +31,18 @@ node ".\dist\src\cli\main.js" run --help
 
 ```powershell
 minou provider list-compatible
+minou provider list-models
 minou provider create compatible --name DeepSeek --protocol chat_completions --api-key-env DEEPSEEK_API_KEY
 minou provider create custom --name "My Gateway" --protocol chat_completions --url "https://gateway.example.com/v1" --api-key-env GATEWAY_API_KEY
 minou provider add-model --provider-id <provider-id> --name "my-model" --supports-reasoning false
 minou run --modelid <model-id> --prompt "你好"
 ```
 
-`list-compatible` 输出内置供应商名称与支持的协议。创建命令读取 `--api-key-env` 指定的环境变量，输出供应商 ID 与模型摘要。兼容供应商带有模板预置模型。自定义供应商从空模型列表开始，通过 `add-model` 每次追加一个模型。
+`list-compatible` 以表格显示内置供应商及支持的协议。`list-models` 以表格显示已配置模型的供应商、模型名称和可传给 `run --modelid` 的 `modelId`。两个命令都可加 `--json` 输出一行 JSON。模型列表的每项包含 `provider`、`name`、`modelId`，没有模型时返回空数组。
 
-`add-model` 返回新模型的 `modelId`。它支持 `--context-window`、`--max-output-tokens`、可重复的 `--reasoning-level` 和点分隔的 `--reasoning-field`。省略可选参数时使用现有模型默认值。成功结果在 stdout 输出一行 JSON，错误写入 stderr，API Key 不出现在输出中。运行 `minou provider --help` 查看参数。
+创建命令读取 `--api-key-env` 指定的环境变量，输出供应商 ID 与模型摘要。兼容供应商带有模板预置模型。自定义供应商从空模型列表开始，通过 `add-model` 每次追加一个模型。
+
+`add-model` 返回新模型的 `modelId`。它支持 `--context-window`、`--max-output-tokens`、可重复的 `--reasoning-level` 和点分隔的 `--reasoning-field`。省略可选参数时使用现有模型默认值。创建和添加命令成功时在 stdout 输出一行 JSON，错误写入 stderr，API Key 不出现在输出中。运行 `minou provider --help` 查看参数。
 
 ## 2. 快速开始
 

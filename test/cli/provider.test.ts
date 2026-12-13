@@ -96,7 +96,15 @@ async function main(): Promise<void> {
   const databasePath = join(profile, ".minou", PROVIDER_DATABASE_FILE)
   const fixturePath = join(root, "probe.cjs")
   try {
-    assert.deepEqual(success(await start(profile, ["list-compatible"]).result), listCompatibleProviders())
+    const catalog = await start(profile, ["list-compatible"]).result
+    assert.equal(catalog.code, 0, catalog.stderr)
+    assert.match(catalog.stdout, /\| 供应商 \| 支持的协议 \|/)
+    assert.match(catalog.stdout, /\| DeepSeek \| chat_completions, responses, anthropic_messages \|/)
+    assert.deepEqual(success(await start(profile, ["list-compatible", "--json"]).result), listCompatibleProviders())
+    const empty = await start(profile, ["list-models"]).result
+    assert.equal(empty.code, 0, empty.stderr)
+    assert.match(empty.stdout, /暂无已配置的模型/)
+    assert.deepEqual(success(await start(profile, ["list-models", "--json"]).result), [])
     assert.equal(existsSync(profile), false)
     const [compatibleResult, customResult] = await Promise.all([
       start(profile, COMPATIBLE).result, start(profile, CUSTOM).result,
@@ -126,6 +134,16 @@ async function main(): Promise<void> {
     assert.equal(explicit.maxOutputTokens, 900)
     assert.deepEqual(explicit.reasoningLevels, ["fast", "deep"])
     assert.deepEqual(explicit.reasoningField.path, ["custom", "effort"])
+    const modelList = await start(profile, ["list-models"]).result
+    assert.equal(modelList.code, 0, modelList.stderr)
+    assert.match(modelList.stdout, /\| 供应商 \| 模型名称 \| modelId \|/)
+    assert.ok(modelList.stdout.includes(`| Gateway | my-model | ${defaults.modelId} |`))
+    assert.ok(modelList.stdout.includes(`| DeepSeek | ${compatible.models[0].name} | ${compatible.models[0].modelId} |`))
+    assert.ok(!modelList.stdout.includes(KEY))
+    const modelRows = listProviders(databasePath).flatMap((provider) => provider.models.map((model) => ({
+      provider: provider.name, name: model.name, modelId: model.modelId,
+    })))
+    assert.deepEqual(success(await start(profile, ["list-models", "--json"]).result), modelRows)
 
     const invalid = [
       { args: [...CUSTOM, "--models-file", "models.json"], diagnostic: /参数无效/ },
