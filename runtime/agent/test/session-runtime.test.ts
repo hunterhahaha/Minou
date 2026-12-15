@@ -6,7 +6,7 @@ import { requestMessages } from "../../model/test/helpers.ts"
  * 检查模型读取时机、上下文回放、恢复补写顺序和重复恢复的幂等性。
  */
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -21,11 +21,13 @@ import type {
   SessionLiveEvent,
 } from "../../session/src/events.ts"
 import {
+  contextUpdates,
   repairSession,
   SessionRuntime,
   SessionLogCorruptedError,
 } from "../src/session-runtime.ts"
 import type { SessionRepairPorts } from "../src/session-runtime.ts"
+import { readAgentsBaseline } from "../../../src/main/project-context.ts"
 import type { SessionRuntimeGlobal } from "../../../src/main/session-runtime-global.ts"
 import { fakeSessionQueue } from "../../../test/fixtures/session-queue.ts"
 
@@ -797,7 +799,7 @@ async function testConcreteRuntimeBindings(): Promise<void> {
       agentsmd: {
         path: join(root, "AGENTS.md"),
         hash: "hash-1",
-        content: "Use npm.",
+        content: "Use npm.\nRun tests before committing.",
       },
       skills: {
         content: "skills-1",
@@ -851,7 +853,7 @@ async function testConcreteRuntimeBindings(): Promise<void> {
     assert.deepEqual(first.map((event) => event.seq), [1, 2])
     await runtime.initializeSession()
     assert.deepEqual(await runtime.buildContent(1), [
-      { role: "system", content: "system\n\nworkspace\n\nUse npm.\n\nskills-1" },
+      { role: "system", content: "system\n\nworkspace\n\nUse npm.\nRun tests before committing.\n\nskills-1" },
       { role: "user", content: MESSAGE },
     ])
 
@@ -867,7 +869,7 @@ async function testConcreteRuntimeBindings(): Promise<void> {
       agentsmd: {
         path: join(root, "AGENTS.md"),
         hash: "hash-2",
-        content: "Use pnpm.",
+        content: "Use pnpm.\r\nRun tests before committing.\r\n",
       },
       skills: {
         content: "skills-2",
@@ -884,13 +886,30 @@ async function testConcreteRuntimeBindings(): Promise<void> {
 
     const content = await runtime.buildContent(2)
     assert.equal(content[0]?.role, "system")
-    assert.equal(content[0]?.content, "system\n\nworkspace\n\nUse npm.\n\nskills-1", "普通 Turn 的规则变化只追加更新消息")
+    assert.equal(content[0]?.content, "system\n\nworkspace\n\nUse npm.\nRun tests before committing.\n\nskills-1", "普通 Turn 的规则变化只追加更新消息")
     assert.deepEqual(content.slice(1).map((message) => message.role), ["user", "user", "user", "user"])
     const log = await runtime.readEvents() as SessionEvent[]
     const updates = log.filter((event) => event.type === "context_update")
     assert.equal(updates.length, 2)
-    assert.match(updates[0].content, /Removed:\nUse npm\./)
-    assert.match(updates[0].content, /Added:\nUse pnpm\./)
+    const expectedAgentsUpdate = [
+      "<agents_md_update>",
+      "",
+      "The previous AGENTS.md content has been superseded and is no longer valid.",
+      "",
+      "The current AGENTS.md is reproduced in full below.",
+      "",
+      "Use pnpm.\r\nRun tests before committing.\r\n",
+      "",
+      "</agents_md_update>",
+    ].join("\n")
+    assert.equal(updates[0].content, expectedAgentsUpdate)
+    assert.deepEqual(updates[0].source, {
+      type: "agents_md",
+      path: baseline.agentsmd.path,
+      hash: baseline.agentsmd.hash,
+      fullContent: baseline.agentsmd.content,
+    })
+    assert.deepEqual(content[2], { role: "user", content: expectedAgentsUpdate })
     assert.deepEqual(updates[1].source, {
       type: "skill",
       changes: [
@@ -915,19 +934,63 @@ async function testConcreteRuntimeBindings(): Promise<void> {
       baseline: { agentsmd: baseline.agentsmd, skills: baseline.skills, mcp: [] },
     })
     assert.deepEqual(await runtime.buildContent(2), [
-      { role: "system", content: "system\n\nworkspace\n\nUse npm.\n\nskills-1" },
+      { role: "system", content: "system\n\nworkspace\n\nUse npm.\nRun tests before committing.\n\nskills-1" },
       { role: "user", content: "Earlier context summary." },
     ])
     const state = (runtime as unknown as { sessionState: FileSessionState }).sessionState
     await state.repairDerivedState(await runtime.readEvents() as SessionEvent[])
     assert.deepEqual(await runtime.buildContent(2), [
-      { role: "system", content: "system\n\nworkspace\n\nUse pnpm.\n\nskills-2" },
+      { role: "system", content: "system\n\nworkspace\n\nUse pnpm.\r\nRun tests before committing.\r\n\n\nskills-2" },
       { role: "user", content: "Earlier context summary." },
     ])
     await assert.rejects(
       runtime.createLoopOptions({ ...MODEL, modelId: "missing" }),
       /model missing/,
     )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * 验证磁盘上的非空、删除、空文件和纯空白规则经基线读取后如何触发增量。
+ * @returns 空态正文和未变更快照的断言完成后解析。
+ * @throws Error 规则读取或断言失败时向测试入口传播。
+ */
+async function testEmptyAndUnchangedAgentsMdUpdates(): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "minou-agents-md-updates-"))
+  try {
+    const path = join(root, "AGENTS.md")
+    const previousContent = "Use npm."
+    const skills = { content: "", entries: [], descriptions: {} }
+    const comparison = { agentsSnapshot: previousContent, skills: { id: null, entries: [] } }
+    await writeFile(path, previousContent)
+    const current = { agentsmd: await readAgentsBaseline(path), skills, mcp: [] }
+    assert.deepEqual(contextUpdates(2, current, comparison), [])
+    await rm(path)
+
+    const expectedEmptyUpdate = [
+      "<agents_md_update>",
+      "",
+      "The previous AGENTS.md content has been superseded and is no longer valid.",
+      "",
+      "The current AGENTS.md has been deleted or is empty.",
+      "",
+      "</agents_md_update>",
+    ].join("\n")
+    for (const fileContent of [undefined, "", " \t\r\n"]) {
+      if (fileContent !== undefined) await writeFile(path, fileContent)
+      const agentsmd = await readAgentsBaseline(path)
+      const baseline = { agentsmd, skills, mcp: [] }
+      assert.equal(agentsmd.content, fileContent ?? "")
+      assert.deepEqual(contextUpdates(2, baseline, comparison), [{
+        type: "context_update",
+        turn: 2,
+        source: { type: "agents_md", path, hash: agentsmd.hash, fullContent: agentsmd.content },
+        content: expectedEmptyUpdate,
+      }])
+      assert.deepEqual(contextUpdates(2, baseline, { ...comparison, agentsSnapshot: agentsmd.content }), [])
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -1112,6 +1175,7 @@ async function main(): Promise<void> {
   await testRepairPreservesContextAndUncommittedSummary()
   await testCorruptedLogIsRejectedBeforeWrites()
   await testConcreteRuntimeBindings()
+  await testEmptyAndUnchangedAgentsMdUpdates()
   await testRuntimeScopedCancellation()
   await testInterruptedThinkingCanContinue("stop")
   await testInterruptedThinkingCanContinue("crash")

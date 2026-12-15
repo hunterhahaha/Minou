@@ -190,7 +190,7 @@ export function contextUpdates(
         hash: baseline.agentsmd.hash,
         fullContent: baseline.agentsmd.content,
       },
-      content: formatAgentsMdUpdate(comparison.agentsSnapshot, baseline.agentsmd.content),
+      content: formatAgentsMdUpdate(baseline.agentsmd.content),
     })
   }
 
@@ -229,107 +229,24 @@ function collectSkillChanges(current: readonly SessionSkillContextEntry[], previ
 }
 
 /**
- * 把 AGENTS.md 的零上下文行差异格式化为模型可见增量。
+ * 声明先前的 AGENTS.md 已失效，并呈现当前正文或空态说明。
  *
- * @param oldContent Session 比较快照。
- * @param newContent 当前 AGENTS.md 完整内容。
- * @returns 按连续差异 hunk 组织的 `<agents_md_update>` 文本。
+ * @param newContent 当前 AGENTS.md 的完整内容；文件缺失时基线使用空字符串。
+ * @returns 模型可见的 `<agents_md_update>` 文本，非空正文保留原始格式。
  */
-function formatAgentsMdUpdate(oldContent: string, newContent: string): string {
-  const changes = diffLineHunks(splitLines(oldContent), splitLines(newContent))
-  const hunks = changes.map((change) => {
-    const sections: string[] = []
-    if (change.removed.length > 0) sections.push(`Removed:\n${change.removed.join("\n")}`)
-    if (change.added.length > 0) sections.push(`Added:\n${change.added.join("\n")}`)
-    return `<change>\n${sections.join("\n\n")}\n</change>`
-  })
+function formatAgentsMdUpdate(newContent: string): string {
+  const currentRules = newContent.trim() === ""
+    ? "The current AGENTS.md has been deleted or is empty."
+    : `The current AGENTS.md is reproduced in full below.\n\n${newContent}`
   return [
     "<agents_md_update>",
     "",
-    "The project's AGENTS.md has changed.",
+    "The previous AGENTS.md content has been superseded and is no longer valid.",
     "",
-    hunks.join("\n\n"),
+    currentRules,
     "",
     "</agents_md_update>",
   ].join("\n")
-}
-
-/**
- * 将文本拆为行，统一 CRLF 并去掉末尾换行产生的空项。
- * @param content 待按行比较的文本。
- * @returns 用于行差异比较的文本行；空文本返回空数组。
- */
-function splitLines(content: string): string[] {
-  if (content === "") return []
-  const normalized = content.replace(/\r\n/g, "\n")
-  return normalized.endsWith("\n")
-    ? normalized.slice(0, -1).split("\n")
-    : normalized.split("\n")
-}
-
-/**
- * 使用最长公共子序列生成零上下文的连续行差异 hunk。
- *
- * @param oldLines 旧文本行。
- * @param newLines 新文本行。
- * @returns 每个连续差异区域的删除行与新增行。
- */
-function diffLineHunks(
-  oldLines: readonly string[],
-  newLines: readonly string[],
-): Array<{ removed: string[]; added: string[] }> {
-  const columns = newLines.length + 1
-  const table = new Uint32Array((oldLines.length + 1) * columns)
-  for (let oldIndex = oldLines.length - 1; oldIndex >= 0; oldIndex -= 1) {
-    for (let newIndex = newLines.length - 1; newIndex >= 0; newIndex -= 1) {
-      const offset = oldIndex * columns + newIndex
-      table[offset] = oldLines[oldIndex] === newLines[newIndex]
-        ? table[(oldIndex + 1) * columns + newIndex + 1] + 1
-        : Math.max(table[(oldIndex + 1) * columns + newIndex], table[offset + 1])
-    }
-  }
-
-  const operations: Array<{ type: "equal" | "remove" | "add"; line: string }> = []
-  let oldIndex = 0
-  let newIndex = 0
-  while (oldIndex < oldLines.length || newIndex < newLines.length) {
-    if (
-      oldIndex < oldLines.length
-      && newIndex < newLines.length
-      && oldLines[oldIndex] === newLines[newIndex]
-    ) {
-      operations.push({ type: "equal", line: oldLines[oldIndex] })
-      oldIndex += 1
-      newIndex += 1
-    } else if (
-      oldIndex < oldLines.length
-      && (
-        newIndex >= newLines.length
-        || table[(oldIndex + 1) * columns + newIndex] >= table[oldIndex * columns + newIndex + 1]
-      )
-    ) {
-      operations.push({ type: "remove", line: oldLines[oldIndex] })
-      oldIndex += 1
-    } else {
-      operations.push({ type: "add", line: newLines[newIndex] })
-      newIndex += 1
-    }
-  }
-
-  const hunks: Array<{ removed: string[]; added: string[] }> = []
-  let current: { removed: string[]; added: string[] } | undefined
-  for (const operation of operations) {
-    if (operation.type === "equal") {
-      if (current !== undefined) hunks.push(current)
-      current = undefined
-      continue
-    }
-    current ??= { removed: [], added: [] }
-    if (operation.type === "remove") current.removed.push(operation.line)
-    else current.added.push(operation.line)
-  }
-  if (current !== undefined) hunks.push(current)
-  return hunks
 }
 
 /**
