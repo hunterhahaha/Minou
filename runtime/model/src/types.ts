@@ -80,7 +80,7 @@ export interface BlockReplay extends ReplaySource {
   payloadJson: string
 }
 
-/** Assistant 内容块，也是 `assistant/message.content` 的元素类型。 */
+/** Assistant 内容块，用于模型消息、回放及会话 BlockEnd。 */
 export type AssistantContentBlock = (
   | { type: "thinking"; text: string }
   | { type: "text"; text: string }

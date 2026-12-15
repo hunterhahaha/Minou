@@ -104,7 +104,7 @@ flowchart LR
 
 共享 `stream()` 在每次逻辑请求开始时构造协议请求，并通过同一重试逻辑执行协议请求。每次网络尝试分别转换响应流，使用独立的分片状态。原生历史的启用条件由各 Adapter 根据模型、Provider 名称和请求上下文判断。SDK 自身重试保持关闭。
 
-[loop.ts](../runtime/agent/src/loop.ts) 处理 `step/start`、模型块事件、`assistant/message`、`tool/result`、`step/end`，不承担宿主的 Turn 首尾。模型块包括 thinking、text 和 tool_call。工具结果通过 `toolCallId` 和对应块事件的 `toolCallEventId` 关联，不能只依据日志排列顺序配对。
+[loop.ts](../runtime/agent/src/loop.ts) 处理 `step/start`、模型块事件、`assistant/message`、`tool/result`、`step/end`，Turn 首尾由宿主负责。模型响应结束时，完整的 thinking、text 和 tool_call 块与消息元数据一并提交。内容只保存在 `assistant/block_end.block`，模型历史在 `assistant/message` 的序号处按同一 Turn 和 Step 的块索引组装消息。工具结果通过 `toolCallId` 和对应块事件的 `toolCallEventId` 关联。
 
 模型类型见 [types.ts](../runtime/model/src/types.ts)，Adapter 将各协议转成同一事件与内容结构。Usage 的 `inputTokens` 排除缓存读取与缓存写入，`reasoningTokens` 是 `outputTokens` 的一部分。总量按 `inputTokens + outputTokens + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)` 校验。厂商总量缺失时填入分项和，上报值与分项和不同时省略 `totalTokens`。缓存字段缺失仍保持缺失。具体映射见 [usage.ts](../runtime/model/src/usage.ts)。
 
@@ -166,7 +166,7 @@ Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 nod
 - Memory 不默认把正文注入系统消息；模型通过三件记忆工具按需访问当前 Project/default 的共享 Markdown。
 - Event Log 是已执行事实的恢复依据，SessionState 据此修复 Meta、`contextstate.json` 与 `agents_md.snapshot`，不能把页面缓存作为持久化事实。
 
-事件日志的 `appendEvent` 在原写入事务中只读取并校验当前会话的尾部事件，再分配下一个序号。MCP 增量批量写入、Turn 首批写入和完整读取仍检查全量历史。尾部之前的记录损坏由下一次全量校验报告。桌面重启后，恢复流程用已提交的 `assistant/block_end` 重建缺失的 Assistant 消息，再收尾中断的 Step 和 Turn。崩溃时尚未提交的块随内存片段丢弃。
+事件日志的 `appendEvent` 在原写入事务中只读取并校验当前会话的尾部事件，再分配下一个序号。MCP 增量批量写入、Turn 首批写入和完整读取仍检查全量历史。尾部之前的记录损坏由下一次全量校验报告。恢复流程根据已提交的 `assistant/block_end` 补写缺失的 Assistant 消息元数据，再收尾中断的 Step 和 Turn。崩溃时尚未提交的块随内存片段丢弃。
 
 ## 桌面 Summary
 

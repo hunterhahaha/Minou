@@ -1,5 +1,6 @@
 import type { AssistantContentBlock, ModelHistory, ModelHistoryEvent, ModelTextBlock } from "../../model/src/types.ts"
 import type { McpToolChangeInput, SessionEvent } from "../../session/src/events.ts"
+import { indexAssistantBlocks, stepKey } from "../../session/src/events.ts"
 import type { MCPLoadResult } from "../../mcp/src/manager.ts"
 
 /**
@@ -20,7 +21,7 @@ export function modelHistory(system: string, events: readonly SessionEvent[]): M
     history.push({ seq, type: summary.type, summary: summary.summary })
   }
   const callsByEventId = new Map<string, Extract<AssistantContentBlock, { type: "tool_call" }>>()
-  const searchIdsByStep = new Map<string, string>()
+  const blocksByStep = indexAssistantBlocks(tail)
   for (const event of tail) {
     const { seq } = event
     switch (event.type) {
@@ -35,16 +36,14 @@ export function modelHistory(system: string, events: readonly SessionEvent[]): M
         const { block } = event
         if (block.type !== "tool_call") break
         if (block.replay) callsByEventId.set(event.eventId, block)
-        if (block.name === "tool_search") searchIdsByStep.set(`${event.turn}/${event.step}/${block.toolCallId}`, event.eventId)
         break
       }
       case "assistant/message": {
-        const content = event.message.content
+        const blocks = blocksByStep.get(stepKey(event.turn, event.step)) ?? []
+        const content = blocks.map((end) => end.block)
         const toolCallEventIds: Record<number, string> = {}
-        for (const [index, block] of content.entries()) {
-          if (block.type !== "tool_call" || block.name !== "tool_search") continue
-          const id = searchIdsByStep.get(`${event.turn}/${event.step}/${block.toolCallId}`)
-          if (id !== undefined) toolCallEventIds[index] = id
+        for (const [index, { block, eventId }] of blocks.entries()) {
+          if (block.type === "tool_call" && block.name === "tool_search") toolCallEventIds[index] = eventId
         }
         history.push({ seq, type: event.type, content, finishReason: event.finishReason,
           ...(Object.keys(toolCallEventIds).length > 0 ? { toolCallEventIds } : {}),

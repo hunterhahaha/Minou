@@ -181,7 +181,8 @@ async function main(): Promise<void> {
       inputTokens: 7, cacheHitTokens: 3, cacheMissTokens: 0, cacheHitRate: 3 / 10,
       latestContextTokens: 12, contextUsageRate: 12 / 128000,
     })
-    assert.ok(messages[0].message.content.some((block) => block.type === "text" && block.text === "answer"))
+    assert.equal("content" in messages[0].message, false)
+    assert.ok(normal.events.some((event) => event.type === "assistant/block_end" && event.block.type === "text" && event.block.text === "answer"))
     assert.ok(normal.stdout.includes("top-secret-thinking"))
     assert.deepEqual(normal.events.slice(0, 2).map((event) => event.type), ["turn/start", "user/message"])
     assert.equal(normal.events.at(-1)?.type, "turn/end")

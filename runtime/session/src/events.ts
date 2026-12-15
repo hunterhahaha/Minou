@@ -166,7 +166,7 @@ export interface AssistantBlockEndEvent extends EventBase {
   block: AssistantContentBlock
 }
 
-/** 本 Step 的权威 Assistant Message。 */
+/** 本 Step 的消息身份与结束元数据，内容块由同一 Step 的 BlockEnd 保存。 */
 export interface AssistantMessageEvent extends EventBase {
   type: "assistant/message"
   /** 运行层分配的 Turn 编号。 */
@@ -176,7 +176,6 @@ export interface AssistantMessageEvent extends EventBase {
   message: {
     id: string
     role: "assistant"
-    content: AssistantContentBlock[]
   }
   /** 本次输入选定的完整模型引用。 */
   model: ModelRef
@@ -467,3 +466,31 @@ export type SessionEventInput =
  * @throws Error 校验或持久化失败时拒绝，调用方应停止依赖该事件的后续写入。
  */
 export type AppendSessionEvent = (event: SessionEventInput) => Promise<SessionEvent>
+
+/**
+ * 构造会话内的 Step 索引键。
+ * @param turn Turn 编号。
+ * @param step Step 编号。
+ * @returns Turn 和 Step 的组合键。
+ */
+export function stepKey(turn: number, step: number): string {
+  return `${turn}:${step}`
+}
+
+/**
+ * 按 Step 归集已提交的完整块，保留块身份与原生回放数据。
+ * @param events 单个会话的已提交事件。
+ * @returns 按 Step 键索引的块事件，每组按块 index 排序。
+ */
+export function indexAssistantBlocks(events: readonly SessionEvent[]): Map<string, AssistantBlockEndEvent[]> {
+  const steps = new Map<string, AssistantBlockEndEvent[]>()
+  for (const event of events) {
+    if (event.type !== "assistant/block_end") continue
+    const key = stepKey(event.turn, event.step)
+    const blocks = steps.get(key) ?? []
+    blocks.push(event)
+    steps.set(key, blocks)
+  }
+  for (const blocks of steps.values()) blocks.sort((left, right) => left.index - right.index)
+  return steps
+}

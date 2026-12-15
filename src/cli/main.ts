@@ -18,6 +18,7 @@ import { initNetworkDispatcher } from "../../runtime/network/src/dispatcher.ts"
 import { createFileSessionEventLog, initializeSessionEventDatabase } from "../../runtime/session/src/event-log.ts"
 import type { FileSessionEventLog } from "../../runtime/session/src/event-log.ts"
 import type { ApprovalDecision, SessionEvent, SessionEventInput } from "../../runtime/session/src/events.ts"
+import { indexAssistantBlocks, stepKey } from "../../runtime/session/src/events.ts"
 import { createFileSessionState } from "../../runtime/session/src/session-state.ts"
 import type { CurrentSessionBaseline } from "../../runtime/session/src/session-state.ts"
 import { buildSkillContext } from "../../runtime/skill/src/context.ts"
@@ -241,12 +242,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   /**
    * 累计运行统计，并按事务返回的顺序输出完整事件。
    * @param events 已提交的事件，按日志序号排列。
+   * @param blocksByStep 消息对应的块。恢复时可来自更早提交的事件。
    * @returns 该批事件的输出全部完成后兑现。
    * @throws Error stdout 写入失败。
    */
-  async function publishCommittedEvents(events: readonly SessionEvent[]): Promise<void> {
+  async function publishCommittedEvents(events: readonly SessionEvent[], blocksByStep = indexAssistantBlocks(events)): Promise<void> {
     await Promise.all(events.map((event) => {
-      observeEvent(statistics, event)
+      observeEvent(statistics, event, event.type === "assistant/message" ? blocksByStep.get(stepKey(event.turn, event.step)) : undefined)
       return emit(event)
     }))
   }
@@ -255,14 +257,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
    * 先提交事件，再同步权威用量，最后更新运行统计并输出完整记录。
    *
    * @param input 未分配身份的现有事件。
+   * @param blocksByStep 恢复时已提交的历史消息块。
    * @returns 已持久化事件。
    * @throws Error 存储或公共输出失败。
    */
-  async function appendEvent(input: SessionEventInput) {
+  async function appendEvent(input: SessionEventInput, blocksByStep?: ReturnType<typeof indexAssistantBlocks>) {
     if (finished || !eventLog) throw new Error("本次事件日志不可写")
     const event = await eventLog.appendEvent(input)
     if (event.type === "assistant/message" && event.usage !== undefined) await synchronizeUsage?.()
-    await publishCommittedEvents([event])
+    await publishCommittedEvents([event], blocksByStep)
     return event
   }
   /** 将进程信号统一映射为用户中断。 */
@@ -401,11 +404,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     })
     synchronizeUsage = sessionState.synchronizeUsage
     if (continuation) {
+      const priorEvents = await log.readEvents()
+      checkStopped()
+      let blocksByStep: ReturnType<typeof indexAssistantBlocks> | undefined
       const recovered = await repairSession(sessionId, {
-        readEvents: log.readEvents,
+        readEvents: () => Promise.resolve(priorEvents),
         initializeSession: sessionState.initializeSession,
         repairDerivedState: sessionState.repairDerivedState,
-        appendEvent,
+        appendEvent: (input) => {
+          if (input.type === "assistant/message") blocksByStep ??= indexAssistantBlocks(priorEvents as SessionEvent[])
+          return appendEvent(input, blocksByStep)
+        },
       })
       turn = recovered.lastTurn + 1
     } else {

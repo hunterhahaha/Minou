@@ -306,7 +306,7 @@ SessionState 基于已校验日志修复派生状态。成功 Summary 的 `summa
 
 MCP 的 `mcp/tools_added` 保存载入记录和当时的工具定义，`mcp/tools_removed` 保存移出的工具名。两类事件都带原始工具调用事件身份。同次载入的移除和新增按序在一笔 SQLite 事务里提交。
 
-支持原生回放的 Adapter 在 `assistant/block_end` 和 `assistant/message` 的内容块上保存可选的 `replay`。其 `name` 和 `protocol` 来自端点规则，`payloadJson` 保存对应协议的原生数据。桌面 IPC 和 CLI 输出通用字段。
+完整内容块只保存在 `assistant/block_end.block`。`assistant/message.message` 保存消息 ID 和角色，事件同时携带模型及可用的 Usage、上下文窗口和结束原因。支持原生回放的 Adapter 在块上保存可选的 `replay`，其中 `name` 和 `protocol` 来自端点规则，`payloadJson` 保存对应协议的原生数据。桌面 IPC 剔除 `replay`，CLI stdout 输出已提交的事件。
 
 Chat Completions Adapter 对名称为 `OpenRouter` 或 `Open Router` 的供应商启用 `openrouter` 回放来源。名称匹配忽略大小写和首尾空白，独立摘要使用通用转换。正常结束或工具调用结束时，Adapter 将整条响应的有序 `reasoning_details` 数组附在最后完成的块上。只有密文时使用空文本的 thinking 块承载回放。签名和密文保存在 `payloadJson` 中，历史重建按来源校验后回传。 [Chat Completions Adapter](../runtime/model/src/gateway/openai-chat-completions-adapter.ts)
 

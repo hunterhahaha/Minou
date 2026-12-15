@@ -447,6 +447,19 @@ async function main() {
   await evaluate("location.hash = " + JSON.stringify(route))
   await until(() => evaluate(`document.querySelectorAll('.turn-process').length === 3`))
   assert.equal(historyQueries, beforeReturn)
+  /**
+   * @param turn Turn 编号。
+   * @param step Step 编号。
+   * @param id 消息 ID。
+   * @param blocks 按索引排列的完整响应块。
+   * @returns 按提交顺序排列的块和消息结束事件。
+   */
+  function assistantReply(turn, step, id, blocks) {
+    return [
+      ...blocks.map((block, index) => ({ type: "assistant/block_end", turn, step, index, blockId: id + "-" + index, block })),
+      { type: "assistant/message", turn, step, model, message: { id, role: "assistant" } },
+    ]
+  }
   for (const reason of ["stopped", "error", "completed"]) {
     const fixtureSession = "turn-display-" + reason
     const content = reason === "completed" ? [{ type: "thinking", text: "只有思考没有正文" }]
@@ -454,7 +467,7 @@ async function main() {
     const fixtures = [
       { type: "turn/start", turn: 1, model },
       { type: "user/message", turn: 1, message: { id: "u", role: "user", content: [{ type: "text", text: "终态页面验证" }] } },
-      { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a", role: "assistant", content } },
+      ...assistantReply(1, 1, "a", content),
       { type: "turn/end", turn: 1, reason },
     ]
     for (const [index, event] of fixtures.entries()) window.webContents.send(channels.update, { kind: "event", projectId: "default",
@@ -485,10 +498,10 @@ async function main() {
     { headers: 1, copies: 0, events: [
       { type: "turn/start", turn: 1, model },
       { type: "user/message", turn: 1, message: { id: "u1", role: "user", content: [{ type: "text", text: "检查项目并汇总结果" }] } },
-      { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a1", role: "assistant", content: [
+      ...assistantReply(1, 1, "a1", [
         { type: "thinking", text: "先确认检查范围" }, { type: "text", text: "我先检查项目中的文件。" },
         { type: "tool_call", toolCallId: "shell1", name: "shell", arguments: { command: "dir" } },
-      ] } },
+      ]),
       { type: "approval/request", turn: 1, step: 1, approvalId: "approval1", toolCallEventId: "call1", toolCallId: "shell1", blockId: "b1", toolName: "shell", arguments: { command: "dir" } },
     ] },
     { headers: 1, copies: 0, events: [
@@ -499,19 +512,19 @@ async function main() {
     ] },
     { headers: 1, copies: 0, events: [
       { type: "assistant/block_end", turn: 1, step: 2, blockId: "b2", index: 0, block: { type: "text", text: "改用文件读取工具继续检查。" } },
-      { type: "assistant/message", turn: 1, step: 2, model, message: { id: "a2", role: "assistant", content: [
-        { type: "text", text: "改用文件读取工具继续检查。" }, { type: "tool_call", toolCallId: "read1", name: "read", arguments: { path: "README.md" } },
-      ] } },
+      { type: "assistant/block_end", turn: 1, step: 2, blockId: "b3", index: 1,
+        block: { type: "tool_call", toolCallId: "read1", name: "read", arguments: { path: "README.md" } } },
+      ...assistantReply(1, 2, "a2", []),
       { type: "tool/result", turn: 1, step: 2, toolCallEventId: "call2", toolCallId: "read1", blockId: "b3", result: { status: "success", content: [{ type: "text", text: "文件检查完成" }] } },
-      { type: "assistant/message", turn: 1, step: 3, model, message: { id: "a3", role: "assistant", content: [
+      ...assistantReply(1, 3, "a3", [
         { type: "text", text: "**检查完成**，这是最终结果。" }, { type: "text", text: "仅复制这两段最终正文。" },
-      ] } },
+      ]),
     ] },
     { headers: 1, copies: 1, events: [{ type: "turn/end", turn: 1, reason: "completed" }] },
     { headers: 2, copies: 1, events: [
       { type: "turn/start", turn: 2, model },
       { type: "user/message", turn: 2, message: { id: "u2", role: "user", content: [{ type: "text", text: "继续检查下一项" }] } },
-      { type: "assistant/message", turn: 2, step: 1, model, message: { id: "a4", role: "assistant", content: [{ type: "text", text: "正在检查下一项。" }] } },
+      ...assistantReply(2, 1, "a4", [{ type: "text", text: "正在检查下一项。" }]),
       { type: "assistant/block_start", turn: 2, step: 2, blockId: "b4", index: 0, blockType: "thinking" },
     ] },
     { headers: 2, copies: 1, events: [{ type: "turn/end", turn: 2, reason: "stopped" }] },
@@ -659,7 +672,8 @@ async function main() {
   await pushToolEvents([
     { type: "assistant/block_end", turn: 1, step: 1, blockId: "thinking", index: 0, block: thinking },
     { type: "assistant/block_end", turn: 1, step: 1, blockId: "block-shared", index: 1, block: toolBlock("shared", "first.ts") },
-    { type: "assistant/message", turn: 1, step: 1, model, contextWindow: 256000, usage: firstUsage, message: { id: "tools1", role: "assistant", content: [thinking, toolBlock("shared", "first.ts"), toolBlock("second", "second.ts")] } },
+    { type: "assistant/block_end", turn: 1, step: 1, blockId: "block-second", index: 2, block: toolBlock("second", "second.ts") },
+    { type: "assistant/message", turn: 1, step: 1, model, contextWindow: 256000, usage: firstUsage, message: { id: "tools1", role: "assistant" } },
     toolResult(1, 1, "second", "第二调用先返回"),
   ])
   assert.equal((await readUsage())[3], "工具调用 2", "权威回复中的调用只统计一次，工具结果不增加次数")
@@ -686,18 +700,18 @@ async function main() {
   await evaluate("document.querySelector('[aria-label=\"切换浅色外观\"]').click()")
   await until(() => evaluate("document.documentElement.dataset.theme === 'light' && innerWidth === 1200"))
   await pushToolEvents([
-    { type: "assistant/message", turn: 1, step: 2, model, message: { id: "tools2", role: "assistant", content: [toolBlock("shared", "next-step.ts")] } },
+    ...assistantReply(1, 2, "tools2", [toolBlock("shared", "next-step.ts")]),
     { ...toolResult(1, 2, "shared", "失败结果正文"), result: { status: "error", content: [{ type: "text", text: "失败结果正文" }], error: { source: "tool", code: "TEST", message: "失败错误信息" } } },
-    { type: "assistant/message", turn: 1, step: 3, model, message: { id: "tools3", role: "assistant", content: [toolBlock("missing", "missing.ts")] } },
+    ...assistantReply(1, 3, "tools3", [toolBlock("missing", "missing.ts")]),
     toolResult(1, 3, "orphan", "无法配对的结果"),
-    { type: "assistant/message", turn: 1, step: 4, model, message: { id: "empty-thinking", role: "assistant", content: [{ type: "thinking", text: "" }] } },
+    ...assistantReply(1, 4, "empty-thinking", [{ type: "thinking", text: "" }]),
     { type: "turn/end", turn: 1, reason: "stopped" },
     { type: "turn/start", turn: 2, model },
-    { type: "assistant/message", turn: 2, step: 1, model, message: { id: "tools4", role: "assistant", content: [toolBlock("shared", "next-turn.ts")] } },
+    ...assistantReply(2, 1, "tools4", [toolBlock("shared", "next-turn.ts")]),
     toolResult(2, 1, "shared", "第二轮独立结果"),
     { type: "turn/end", turn: 2, reason: "error" },
     { type: "turn/start", turn: 3, model },
-    { type: "assistant/message", turn: 3, step: 1, model, message: { id: "tools5", role: "assistant", content: [toolBlock("done", "done.ts")] } },
+    ...assistantReply(3, 1, "tools5", [toolBlock("done", "done.ts")]),
     toolResult(3, 1, "done", "完成轮次结果"),
     { type: "turn/end", turn: 3, reason: "completed" },
   ])
@@ -727,7 +741,7 @@ async function main() {
   await until(() => evaluate("document.querySelector('.chat-page')?.dataset.sessionId === 'merged-tool-display'"))
   await pushToolEvents([
     { type: "turn/start", turn: 4, model },
-    { type: "assistant/message", turn: 4, step: 1, model, message: { id: "ambiguous", role: "assistant", content: [toolBlock("duplicate", "a.ts"), toolBlock("duplicate", "b.ts"), toolBlock("duplicate-result", "c.ts")] } },
+    ...assistantReply(4, 1, "ambiguous", [toolBlock("duplicate", "a.ts"), toolBlock("duplicate", "b.ts"), toolBlock("duplicate-result", "c.ts")]),
     toolResult(4, 1, "duplicate", "调用身份歧义"),
     toolResult(4, 1, "duplicate-result", "结果身份歧义一"),
     toolResult(4, 1, "duplicate-result", "结果身份歧义二"),
@@ -739,7 +753,7 @@ async function main() {
   const finalOnlyEvents = [
     { type: "turn/start", turn: 1, model },
     { type: "user/message", turn: 1, message: { id: "u", role: "user", content: [{ type: "text", text: "直接回答" }] } },
-    { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a", role: "assistant", content: [{ type: "text", text: "只有最终正文" }] } },
+    ...assistantReply(1, 1, "a", [{ type: "text", text: "只有最终正文" }]),
     { type: "turn/end", turn: 1, reason: "completed" },
   ]
   for (const [index, event] of finalOnlyEvents.entries()) window.webContents.send(channels.update, { kind: "event", projectId: "default", sessionId: finalOnlySession,
@@ -759,7 +773,7 @@ async function main() {
       hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 0, lines: ["-old fixture text"] }] },
   ]
   window.webContents.send(channels.update, { kind: "event", projectId: "default", sessionId: finalOnlySession,
-    event: { type: "turn/file_changes", turn: 1, files: changes, eventId: "browser-file-event", sessionId: finalOnlySession, seq: 5, createdAt: "2026-10-24T00:00:00.000Z" } })
+    event: { type: "turn/file_changes", turn: 1, files: changes, eventId: "browser-file-event", sessionId: finalOnlySession, seq: finalOnlyEvents.length + 1, createdAt: "2026-10-24T00:00:00.000Z" } })
   await until(() => evaluate("document.querySelectorAll('.turn-file-changes button').length === 4"))
   assert.equal(await evaluate("document.querySelector('.final-answer').nextElementSibling.querySelector('.turn-file-changes') !== null"), true)
   await evaluate("document.querySelector('.turn-file-changes button').click()")
@@ -788,14 +802,14 @@ async function main() {
     const views = () => window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents)
     const linkedReply = [
       { type: "turn/start", turn: 2, model },
-      { type: "assistant/message", turn: 2, step: 1, model, message: { id: "links", role: "assistant", content: [
+      ...assistantReply(2, 1, "links", [
         { type: "text", text: `[**网页**](${base}/from-chat)\n\n${base}/auto-link` },
-      ] } },
+      ]),
       { type: "turn/end", turn: 2, reason: "completed" },
     ]
     for (const [index, event] of linkedReply.entries()) window.webContents.send(channels.update, {
       kind: "event", projectId: "default", sessionId: finalOnlySession,
-      event: { ...event, eventId: "browser-link-" + index, sessionId: finalOnlySession, seq: index + 6, createdAt: "2026-10-24T00:00:00.000Z" },
+      event: { ...event, eventId: "browser-link-" + index, sessionId: finalOnlySession, seq: finalOnlyEvents.length + 2 + index, createdAt: "2026-10-24T00:00:00.000Z" },
     })
     await until(() => evaluate("document.querySelectorAll('.final-answer .markdown-content a').length === 2"))
     const mainUrl = window.webContents.getURL()
@@ -934,9 +948,7 @@ async function main() {
     { type: "assistant/block_delta", turn: 1, step: 1, blockId: "text", delta: { type: "text", text: finalMarkdown.slice("**流式**".length) } },
     { type: "assistant/block_end", turn: 1, step: 1, blockId: "text", index: 1, block: { type: "text", text: finalMarkdown } },
     { type: "assistant/block_end", turn: 1, step: 1, blockId: "thinking", index: 0, block: { type: "thinking", text: thinkingMarkdown } },
-    { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a", role: "assistant", content: [
-      { type: "thinking", text: thinkingMarkdown }, { type: "text", text: finalMarkdown },
-    ] } },
+    ...assistantReply(1, 1, "a", []),
     { type: "turn/end", turn: 1, reason: "completed" },
   ]
   /**

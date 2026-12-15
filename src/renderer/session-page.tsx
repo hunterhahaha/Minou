@@ -4,6 +4,7 @@ import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconCode, IconCopy, I
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { FileChange, FileReference, SessionEvent, UserMessageContent } from "../../runtime/session/src/events.ts"
+import { stepKey } from "../../runtime/session/src/events.ts"
 import type { ProviderSummary, SandboxMode, SessionSettingsPatch } from "../preload/session-api.ts"
 import { errorMessage, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
 import { MarkdownContent } from "./markdown-content.tsx"
@@ -289,14 +290,19 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   const usage = useMemo(() => {
     let turns = 0
     let toolCalls = 0
+    const callsByStep = new Map<string, number>()
     let latest: Extract<SessionEvent, { type: "assistant/message" }> | undefined
     let cacheRead = 0
     let cacheWrite = 0
     let uncachedInput = 0
     for (const event of events) {
       if (event.type === "turn/start") turns++
+      if (event.type === "assistant/block_end" && event.block.type === "tool_call") {
+        const key = stepKey(event.turn, event.step)
+        callsByStep.set(key, (callsByStep.get(key) ?? 0) + 1)
+      }
       if (event.type !== "assistant/message") continue
-      for (const block of event.message.content) if (block.type === "tool_call") toolCalls++
+      toolCalls += callsByStep.get(stepKey(event.turn, event.step)) ?? 0
       if (!event.usage) continue
       latest = event
       cacheRead += event.usage.cacheReadTokens ?? 0

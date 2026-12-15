@@ -3,6 +3,7 @@ import { addAbortListener } from "node:events"
 import { lowReasoningLevel } from "../../model/src/reasoning.ts"
 import type { ModelAdapter, ModelRef, UnifiedModelRequest } from "../../model/src/types.ts"
 import type { ApprovalDecision, SessionEvent } from "../../session/src/events.ts"
+import { indexAssistantBlocks, stepKey } from "../../session/src/events.ts"
 import type { ToolCallContext } from "../../tools/src/types.ts"
 
 const REVIEW_TIMEOUT_MS = 30_000
@@ -126,16 +127,15 @@ function reviewContext(events: readonly SessionEvent[], turn: number, candidateI
   const turnEvents = events.filter((event) => "turn" in event && event.turn === turn)
   const completed = new Set(turnEvents.flatMap((event) =>
     event.type === "tool/result" && event.toolCallEventId !== candidateId ? [event.toolCallEventId] : []))
-  const completedCalls = new Set(turnEvents.flatMap((event) =>
-    event.type === "assistant/block_end" && event.block.type === "tool_call" && completed.has(event.eventId)
-      ? [`${event.step}:${event.block.toolCallId}`] : []))
+  const blocksByStep = indexAssistantBlocks(turnEvents)
   const context: object[] = []
   for (const event of turnEvents) {
     if (event.type === "user/message") {
       context.push({ role: teamMember || event.origin === "team_issue" ? "team_context" : "user", content: event.message.content })
     } else if (event.type === "assistant/message") {
-      const content = event.message.content.filter((block) => block.type === "text" ||
-        (block.type === "tool_call" && completedCalls.has(`${event.step}:${block.toolCallId}`)))
+      const content = (blocksByStep.get(stepKey(event.turn, event.step)) ?? [])
+        .filter(({ block, eventId }) => block.type === "text" || (block.type === "tool_call" && completed.has(eventId)))
+        .map(({ block }) => block)
       if (content.length > 0) context.push({ role: "assistant", step: event.step, content })
     } else if (event.type === "tool/result" && completed.has(event.toolCallEventId)) {
       context.push({

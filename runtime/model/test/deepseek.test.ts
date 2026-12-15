@@ -308,7 +308,8 @@ async function verifyDeferredTools(model: ModelConfig): Promise<void> {
     calls[4].replay = { ...invalidReplay, payloadJson: "invalid JSON" }
     const ids = calls.map((block, index) => append({ ...scope, type: "assistant/block_end", block, index: index + 1, blockId: `block_${index}` }))
     const thinking: AssistantContentBlock = { type: "thinking", text: THINKING }
-    append({ ...scope, type: "assistant/message", message: { id: "message_1", role: "assistant", content: [thinking, ...calls] }, model: request.model })
+    append({ ...scope, type: "assistant/block_end", block: thinking, index: 0, blockId: "thinking" })
+    append({ ...scope, type: "assistant/message", message: { id: "message_1", role: "assistant" }, model: request.model })
 
     /**
      * 保存某次搜索载入的 Schema 快照。
@@ -330,10 +331,11 @@ async function verifyDeferredTools(model: ModelConfig): Promise<void> {
       append({ ...scope, type: "tool/result", toolCallEventId: ids[index], toolCallId: calls[index].toolCallId,
         blockId: `block_${index}`, result: { status: "success", content: [{ type: "text", text: "internal search result" }] } })
     }
-    append({ turn: 2, step: 1, type: "assistant/message", model: { ...request.model, name: "deepseek-v4-pro" }, message: {
-      id: "message_2", role: "assistant", content: [{ type: "tool_call", toolCallId: "call_mcp", name: first.name, arguments: { first: 1 } }],
-    } })
-    append({ turn: 2, step: 1, type: "tool/result", toolCallEventId: "mcp_event", toolCallId: "call_mcp", blockId: "mcp_block",
+    const mcpEventId = append({ turn: 2, step: 1, type: "assistant/block_end", blockId: "mcp_block", index: 0,
+      block: { type: "tool_call", toolCallId: "call_mcp", name: first.name, arguments: { first: 1 } } })
+    append({ turn: 2, step: 1, type: "assistant/message", model: { ...request.model, name: "deepseek-v4-pro" },
+      message: { id: "message_2", role: "assistant" } })
+    append({ turn: 2, step: 1, type: "tool/result", toolCallEventId: mcpEventId, toolCallId: "call_mcp", blockId: "mcp_block",
       result: { status: "success", content: [{ type: "text", text: "MCP result" }] } })
 
     const history = modelHistory("system", log)

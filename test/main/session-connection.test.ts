@@ -164,8 +164,8 @@ async function testHistoryQueueSettings(profile: string): Promise<void> {
   assert.equal(final.control.phase, "idle")
   assert.ok(item.repairs.length >= 1)
   assert.deepEqual(final.events.filter((event) => event.type === "user/message").map((event) => event.message.id).slice(1), [firstQueue.messageId, secondQueue.messageId])
-  assert.deepEqual(final.events.filter((event) => event.type === "assistant/message").map((event) => event.message.content), [
-    [{ type: "text", text: "First" }], [{ type: "text", text: "Second" }], [{ type: "text", text: "Second" }],
+  assert.deepEqual(final.events.filter((event) => event.type === "assistant/block_end").map((event) => event.block), [
+    { type: "text", text: "First" }, { type: "text", text: "Second" }, { type: "text", text: "Second" },
   ])
   const beforeExport = item.repairs.length
   assert.equal(await item.ipc.invoke(channels.exportSessionMarkdown, "default", started.sessionId),

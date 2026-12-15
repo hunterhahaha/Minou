@@ -3,7 +3,7 @@
  *
  * 宿主注入本 Turn 固定的模型、Adapter、初始上下文、工具执行入口和事件出口。
  * 每个 Step 可先通过 beforeStep 检查并压缩上下文，再消费 Adapter 的统一事件流，
- * 写入块事件和完整 assistant/message。已结束的工具调用交给 runToolCalls 调度，
+ * 写入完整块事件和 assistant/message 元数据。已结束的工具调用交给 runToolCalls 调度，
  * 每个结果完成后立即写 tool/result 并追加工具消息，然后进入下一 Step。
  *
  * 块身份由 Turn、Step 和响应索引确定，工具结果同时携带原调用的块身份与事件身份。
@@ -353,7 +353,7 @@ async function runModelStep(params: ModelStepParams): Promise<ModelStepOutcome> 
     if (!failure || blocks.length > 0) {
       const written = await appendAssistantResponse(blocks, {
         type: "assistant/message", turn, step,
-        message: { id: randomUUID(), role: "assistant", content: blockList },
+        message: { id: randomUUID(), role: "assistant" },
         model,
         ...(usage === undefined ? {} : { usage }),
         ...(usage === undefined || contextWindow === undefined ? {} : { contextWindow }),

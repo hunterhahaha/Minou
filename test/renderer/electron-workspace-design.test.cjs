@@ -529,10 +529,11 @@ async function main() {
     const fixtures = [
       { type: "turn/start", turn: 1, model },
       { type: "user/message", turn: 1, message: { id: "user-1", role: "user", content: [{ type: "text", text: "帮我梳理一下这个项目的结构，看看核心模块是如何协作的。" }] } },
-      { type: "assistant/message", turn: 1, step: 1, model, message: { id: "assistant-1", role: "assistant", content: [
+      ...[
         { type: "thinking", text: "先阅读项目入口，沿着调用关系定位状态与持久化边界。" },
         { type: "text", text: "## 一起看看项目的工作方式\n\n我已经梳理了项目的主要模块。整体可以分成三个清晰的部分：\n\n| 模块 | 职责 |\n| --- | --- |\n| 工作台 | 页面导航与用户操作 |\n| Runtime | 模型、工具与任务执行 |\n| Session | 事件记录与状态恢复 |\n\n每个对话在打开时加载历史，后续更新通过事件持续同步。\n\n~~~ts\nconst key = sessionKey(projectId, sessionId)\nif (!state.has(key)) {\n  await state.load(projectId, sessionId)\n}\n~~~\n\n接下来可以从你最关心的模块开始，继续深入。" },
-      ] } },
+      ].map((block, index) => ({ type: "assistant/block_end", turn: 1, step: 1, index, blockId: "block-" + index, block })),
+      { type: "assistant/message", turn: 1, step: 1, model, message: { id: "assistant-1", role: "assistant" } },
       { type: "turn/end", turn: 1, reason: "completed" },
     ].map((event, index) => ({ ...event, eventId: "fixture-" + index, sessionId, createdAt: updatedAt, seq: index + 1 }))
     return { projectId, sessionId, kind: "ordinary", summary: { sessionId, name: sessions[0].name, updatedAt }, events: fixtures, streamEvents: [], latestSeq: fixtures.length,
@@ -540,10 +541,10 @@ async function main() {
   })
   ipcMain.handle(session.decideSessionApproval, (_event, projectId, sessionId, approvalId, decision) => {
     decisions.push({ projectId, sessionId, approvalId, decision })
-    for (const [seq, event] of [[8, { type: "approval/result", turn: 2, step: 1, approvalId, decision }], [9, { type: "turn/end", turn: 2, reason: "completed" }]]) {
+    for (const [seq, event] of [[10, { type: "approval/result", turn: 2, step: 1, approvalId, decision }], [11, { type: "turn/end", turn: 2, reason: "completed" }]]) {
       window.webContents.send(session.update, { kind: "event", projectId, sessionId, event: { ...event, seq, eventId: "approval-" + seq, sessionId, createdAt: updatedAt } })
     }
-    window.webContents.send(session.update, { kind: "state", projectId, sessionId, control: { revision: 3, throughSeq: 9, phase: "idle", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [], discardedMessages: [] } })
+    window.webContents.send(session.update, { kind: "state", projectId, sessionId, control: { revision: 3, throughSeq: 11, phase: "idle", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [], discardedMessages: [] } })
     return { accepted: true }
   })
   await app.whenReady()
@@ -883,11 +884,11 @@ async function main() {
   await click('[aria-label="展开侧栏"]')
   await until(() => evaluate("Boolean(document.querySelector('.sidebar'))"))
   for (const [seq, event] of [
-    [5, { type: "turn/start", turn: 2, model }],
-    [6, { type: "user/message", turn: 2, message: { id: "user-2", role: "user", content: [{ type: "text", text: "继续检查项目目录，并整理下一步建议。" }] } }],
-    [7, { type: "approval/request", turn: 2, step: 1, approvalId: "approval-fixture", toolCallId: "tool-fixture", toolName: "shell", reason: "本次访问需要你确认后继续。", arguments: { command: "Get-ChildItem -LiteralPath G:/code/Minou" } }],
+    [7, { type: "turn/start", turn: 2, model }],
+    [8, { type: "user/message", turn: 2, message: { id: "user-2", role: "user", content: [{ type: "text", text: "继续检查项目目录，并整理下一步建议。" }] } }],
+    [9, { type: "approval/request", turn: 2, step: 1, approvalId: "approval-fixture", toolCallId: "tool-fixture", toolName: "shell", reason: "本次访问需要你确认后继续。", arguments: { command: "Get-ChildItem -LiteralPath G:/code/Minou" } }],
   ]) window.webContents.send(session.update, { kind: "event", projectId: "default", sessionId: "review", event: { ...event, seq, eventId: "approval-" + seq, sessionId: "review", createdAt: updatedAt } })
-  window.webContents.send(session.update, { kind: "state", projectId: "default", sessionId: "review", control: { revision: 2, throughSeq: 7, phase: "running", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [{ messageId: "queued", status: "queued", content: [{ type: "text", text: "之后再整理一份简短的改进清单。" }] }], discardedMessages: [] } })
+  window.webContents.send(session.update, { kind: "state", projectId: "default", sessionId: "review", control: { revision: 2, throughSeq: 9, phase: "running", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [{ messageId: "queued", status: "queued", content: [{ type: "text", text: "之后再整理一份简短的改进清单。" }] }], discardedMessages: [] } })
   await until(() => evaluate("Boolean(document.querySelector('.approval-actions button:not(:disabled)')) && Boolean(document.querySelector('.queue-list'))"))
   await until(() => evaluate("document.querySelector('[aria-label=\"停止\"]')?.disabled === false"))
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.approval-actions .settings-primary-button')).backgroundColor"), await tokenColor('--accent'), "审批确认使用主操作强调色")
@@ -899,12 +900,12 @@ async function main() {
   await click(".approval-actions .settings-primary-button")
   await until(() => evaluate("document.querySelector('.session-phase')?.textContent === '准备就绪'"))
   assert.deepEqual(decisions, [{ projectId: "default", sessionId: "review", approvalId: "approval-fixture", decision: "approved" }], "审批按钮沿用原有 IPC 参数")
-  window.webContents.send(session.update, { kind: "state", projectId: "default", sessionId: "review", control: { revision: 4, throughSeq: 9, phase: "stopping", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [], discardedMessages: [] } })
+  window.webContents.send(session.update, { kind: "state", projectId: "default", sessionId: "review", control: { revision: 4, throughSeq: 11, phase: "stopping", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [], discardedMessages: [] } })
   await until(() => evaluate("document.querySelector('[aria-label=\"正在停止\"]')?.disabled === true"))
   await input('[aria-label="消息内容"]', "停止期间的草稿")
   assert.equal(await evaluate("document.querySelector('[aria-label=\"正在停止\"]')?.disabled === true && !document.querySelector('[aria-label=\"加入队列\"]')"), true, "停止中即使有草稿也不能发送或重复停止")
   await input('[aria-label="消息内容"]', "")
-  window.webContents.send(session.update, { kind: "state", projectId: "default", sessionId: "review", control: { revision: 5, throughSeq: 9, phase: "idle", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [], discardedMessages: [] } })
+  window.webContents.send(session.update, { kind: "state", projectId: "default", sessionId: "review", control: { revision: 5, throughSeq: 11, phase: "idle", currentTurn: 2, currentModel: model, sandboxMode: "sandbox-full-access", pendingMessages: [], discardedMessages: [] } })
   await until(() => evaluate("document.querySelector('[aria-label=\"发送消息\"]')?.disabled === true"))
   await click(".new-chat")
   await until(() => evaluate("Boolean(document.querySelector('[aria-label=\"任务描述\"]'))"))

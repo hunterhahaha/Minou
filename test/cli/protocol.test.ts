@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Writable } from "node:stream"
 import { createStatistics, observeEvent, readCliInput, readContinueInput, writeOutputFile } from "../../src/cli/protocol.ts"
 import { toolGroup, writeOutput } from "../../src/cli/main.ts"
-import type { SessionEvent } from "../../runtime/session/src/events.ts"
+import type { AssistantBlockEndEvent, SessionEvent } from "../../runtime/session/src/events.ts"
 import type { ToolRegistry } from "../../runtime/tools/src/tool-registry.ts"
 import { initializeConfigFilesSnapshot } from "../../src/main/config-files.ts"
 
@@ -103,17 +103,22 @@ async function main(): Promise<void> {
     const state = createStatistics()
     /** @param event 本测试的内部载荷。 @returns 带身份的事件。 */
     const event = (event: object) => ({ eventId: "e", sessionId: "s", seq: 1, createdAt: "now", turn: 1, step: 1, ...event }) as SessionEvent
+    /** @param block 已提交的内容块。 @returns CLI 统计使用的块事件。 */
+    const end = (block: AssistantBlockEndEvent["block"]) =>
+      event({ type: "assistant/block_end", blockId: "block", index: 0, block }) as AssistantBlockEndEvent
     assert.equal(state.turns, 0)
     observeEvent(state, event({ type: "turn/start" }))
     observeEvent(state, event({ type: "step/start" }))
     observeEvent(state, event({ type: "assistant/block_end", block: { type: "tool_call" } }))
-    observeEvent(state, event({ type: "assistant/message", message: { content: [{ type: "thinking", text: "private" }, { type: "text", text: "first" }] }, usage: { inputTokens: 4, outputTokens: 2, cacheReadTokens: 3 } }))
-    observeEvent(state, event({ type: "assistant/message", message: { content: [{ type: "text", text: "last" }] }, usage: { inputTokens: 6, outputTokens: 5 } }))
+    const message = event({ type: "assistant/message", message: { id: "a", role: "assistant" } })
+    observeEvent(state, message, [end({ type: "thinking", text: "private" }), end({ type: "text", text: "first" })])
+    assert.equal(state.answer, "first")
+    observeEvent(state, message, [end({ type: "text", text: "last" })])
     assert.equal(state.steps, 1)
     assert.equal(state.turns, 1)
     assert.equal(state.toolCalls, 1)
     assert.equal(state.answer, "last")
-    observeEvent(state, event({ type: "assistant/message", message: { content: [{ type: "text", text: "without usage" }] } }))
+    observeEvent(state, message, [end({ type: "text", text: "without usage" })])
     assert.deepEqual(state, { turns: 1, steps: 1, toolCalls: 1, messages: 3, answer: "without usage" })
     assert.equal(toolGroup("mcp_fake", { get: () => ({ kind: "builtin" }) } as unknown as ToolRegistry), undefined)
     assert.equal(toolGroup("mcp_remote", { get: () => ({ kind: "mcp" }) } as unknown as ToolRegistry), "mcp")

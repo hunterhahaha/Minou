@@ -6,6 +6,7 @@ import { requireProjectId } from "../../runtime/session/src/project-id.ts"
 import type { ProjectId } from "../../runtime/session/src/project-id.ts"
 import type { AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import type { AssistantBlockStreamEvent, SessionEvent, UserMessageContent } from "../../runtime/session/src/events.ts"
+import { indexAssistantBlocks, stepKey } from "../../runtime/session/src/events.ts"
 import { DEFAULT_SESSION_SANDBOX_MODE, SANDBOX_MODES, type SandboxMode, type SessionSettingsPatch } from "../../runtime/session/src/session-state.ts"
 import { listRunnableQueues, SessionMessageQueue } from "../../runtime/session/src/message-queue.ts"
 import { insertTeamWorkspace, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
@@ -31,9 +32,6 @@ const STREAM_BATCH_INTERVAL_MS = 50
 function publicSessionEvent(event: SessionEvent): SessionEvent {
   const project = ({ replay: _replay, ...block }: AssistantContentBlock): AssistantContentBlock => block
   if (event.type === "assistant/block_end") return { ...event, block: project(event.block) }
-  if (event.type === "assistant/message") {
-    return { ...event, message: { ...event.message, content: event.message.content.map(project) } }
-  }
   return event
 }
 
@@ -685,10 +683,13 @@ export function registerSessionIpcHandlers(
       try {
         if (runtime.sessionId !== sessionId) throw new Error("SessionRuntime 工厂返回了错误实例")
         const { events } = await runtime.readSnapshot()
+        const blocksByStep = indexAssistantBlocks(events)
         const messages: string[] = []
         for (const event of events) {
           if (event.type !== "user/message" && event.type !== "assistant/message") continue
-          const body = event.message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n\n")
+          const content = event.type === "user/message" ? event.message.content
+            : (blocksByStep.get(stepKey(event.turn, event.step)) ?? []).map(({ block }) => block)
+          const body = content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n\n")
           if (body.trim()) messages.push(`## ${event.type === "user/message" ? "用户" : "助手"}\n\n${body}`)
         }
         if (messages.length === 0) throw new Error("对话没有可复制的正文")

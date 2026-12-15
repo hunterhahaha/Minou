@@ -192,8 +192,9 @@ function testProjection(): void {
   ]
   const projected = projectSessionEvents(stream).find((item) => item.kind === "assistant")
   assert.deepEqual(projected?.kind === "assistant" ? projected.blocks : [], [{ type: "thinking", text: "思考" }, { type: "text", text: "正文" }])
-  const authoritative = event(7, { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a", role: "assistant", content: [{ type: "text", text: "完整正文" }] } })
-  const completed = projectSessionEvents([...stream, authoritative, event(8, { type: "assistant/block_delta", turn: 1, step: 1, blockId: "b1", delta: { type: "text", text: "迟到" } })])
+  const committed = event(7, { type: "assistant/block_end", turn: 1, step: 1, blockId: "b1", index: 1, block: { type: "text", text: "完整正文" } })
+  const authoritative = event(8, { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a", role: "assistant" } })
+  const completed = projectSessionEvents([...stream, committed, authoritative, event(9, { type: "assistant/block_delta", turn: 1, step: 1, blockId: "b1", delta: { type: "text", text: "迟到" } })])
   assert.deepEqual(completed.filter((item) => item.kind === "assistant").map((item) => item.blocks), [[{ type: "text", text: "完整正文" }]])
   assert.deepEqual(mergeSessionEvents([third, first], [second, third]), [first, second, third])
   assert.throws(() => mergeSessionEvents([first], [{ ...first, eventId: "other" }]), /身份冲突/)
@@ -225,13 +226,16 @@ function testEmptyThinking(): void {
   assert.deepEqual(projectSessionEvents([...start, blockEnd]), projectSessionEvents(start), "历史仅有空 block_end 时也不生成助手行")
   assert.deepEqual(projectSessionEvents([...start, stream[0], { ...stream[3], streamSeq: 2 }, blockEnd]), projectSessionEvents(start), "空 block_end 覆盖同块的实时临时文本")
   const emptyMessage = event(5, { type: "assistant/message", turn: 1, step: 1, model,
-    message: { id: "empty", role: "assistant", content: [empty] } })
+    message: { id: "empty", role: "assistant" } })
   const answer = { type: "text", text: "最终正文" } as const
   const whitespace = { type: "thinking", text: " \n" } as const
-  const message = event(6, { type: "assistant/message", turn: 1, step: 2, model,
-    message: { id: "answer", role: "assistant", content: [empty, whitespace, answer] } })
-  const end = event(7, { type: "turn/end", turn: 1, reason: "completed" })
-  const history = [...start, blockEnd, emptyMessage, message, end]
+  const blocks = [empty, whitespace, answer].map((block, index) => event(6 + index, {
+    type: "assistant/block_end", turn: 1, step: 2, blockId: `b${index}`, index, block,
+  }))
+  const message = event(9, { type: "assistant/message", turn: 1, step: 2, model,
+    message: { id: "answer", role: "assistant" } })
+  const end = event(10, { type: "turn/end", turn: 1, reason: "completed" })
+  const history = [...start, blockEnd, emptyMessage, ...blocks, message, end]
   const snapshot = structuredClone(history)
   const turn = projectSessionEvents(history).find((item) => item.kind === "completed-turn")
   assert.deepEqual(turn?.finalAnswer, [answer])
@@ -245,18 +249,20 @@ function testCompletedTurns(): void {
     first,
     event(2, { type: "context_update", turn: 1, source: { type: "agents_md", path: "AGENTS.md", hash: "test", fullContent: "规则" }, content: "上下文" }),
     { ...second, seq: 3, eventId: "s3" },
-    event(4, { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a1", role: "assistant", content: [
-      { type: "text", text: "早期正文" }, { type: "tool_call", toolCallId: "t1", name: "read", arguments: { path: "a.ts" } },
-    ] } }),
-    event(5, { type: "tool/result", turn: 1, step: 1, toolCallId: "t1", toolCallEventId: "call", blockId: "b1",
+    event(4, { type: "assistant/block_end", turn: 1, step: 1, index: 0, blockId: "b0", block: { type: "text", text: "早期正文" } }),
+    event(5, { type: "assistant/block_end", turn: 1, step: 1, index: 1, blockId: "b1", block: { type: "tool_call", toolCallId: "t1", name: "read", arguments: { path: "a.ts" } } }),
+    event(6, { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a1", role: "assistant" } }),
+    event(7, { type: "tool/result", turn: 1, step: 1, toolCallId: "t1", toolCallEventId: "s5", blockId: "b1",
       result: { status: "success", content: [{ type: "text", text: "工具结果" }] } }),
-    event(6, { type: "assistant/block_end", turn: 1, step: 2, blockId: "b2", index: 0, block: { type: "text", text: "流式旧正文" } }),
-    event(7, { type: "assistant/message", turn: 1, step: 2, model, message: { id: "a2", role: "assistant", content: [
+    ...([
       { type: "thinking", text: "最终思考" }, { type: "text", text: "最终第一段" },
       { type: "tool_call", toolCallId: "t2", name: "read", arguments: {} }, { type: "text", text: "最终第二段" },
-    ] } }),
-    event(8, { type: "turn/file_changes", turn: 1, files: [] }),
-    event(9, { type: "turn/end", turn: 1, reason: "completed" }),
+    ] as const).map((block, index) => event(8 + index, {
+      type: "assistant/block_end", turn: 1, step: 2, blockId: `b${index}`, index, block,
+    })),
+    event(12, { type: "assistant/message", turn: 1, step: 2, model, message: { id: "a2", role: "assistant" } }),
+    event(13, { type: "turn/file_changes", turn: 1, files: [] }),
+    event(14, { type: "turn/end", turn: 1, reason: "completed" }),
   ]
   const snapshot = structuredClone(history)
   assert.equal(projectSessionEvents(history.slice(0, -1)).some((item) => item.kind === "completed-turn"), false)
@@ -272,7 +278,7 @@ function testCompletedTurns(): void {
   assert.deepEqual(history, snapshot, "完成态投影不能改写原始事件")
 
   for (const reason of ["stopped", "error"] as const) {
-    const ended = projectSessionEvents([...history.slice(0, -1), event(9, { type: "turn/end", turn: 1, reason })]).find((item) => item.kind === "completed-turn")
+    const ended = projectSessionEvents([...history.slice(0, -1), event(14, { type: "turn/end", turn: 1, reason })]).find((item) => item.kind === "completed-turn")
     assert.ok(ended?.kind === "completed-turn")
     assert.equal(ended.reason, reason)
     assert.deepEqual(ended.finalAnswer, [])
@@ -280,8 +286,11 @@ function testCompletedTurns(): void {
       projectSessionEvents(history.slice(0, -1)).filter((item) => item.kind === "assistant").map((item) => item.blocks))
   }
   for (const content of [[{ type: "thinking" as const, text: "没有最终正文" }], [{ type: "thinking" as const, text: "" }], []]) {
-    const ended = projectSessionEvents([...history.slice(0, 7), event(8, { type: "assistant/message", turn: 1, step: 3, model,
-      message: { id: "a3", role: "assistant", content } }), history[8]]).find((item) => item.kind === "completed-turn")
+    const blocks = content.map((block, index) => event(13 + index,
+      { type: "assistant/block_end", turn: 1, step: 3, blockId: `b${index}`, index, block }))
+    const ended = projectSessionEvents([...history.slice(0, -2), ...blocks, event(13 + blocks.length, {
+      type: "assistant/message", turn: 1, step: 3, model, message: { id: "a3", role: "assistant" },
+    }), event(14 + blocks.length, { type: "turn/end", turn: 1, reason: "completed" })]).find((item) => item.kind === "completed-turn")
     assert.ok(ended?.kind === "completed-turn")
     assert.deepEqual(ended.finalAnswer, [], "最后消息无正文时不能向前寻找回答")
     assert.ok(ended.process.some((item) => item.kind === "assistant" && item.step === 2 && item.blocks.some((block) => block.type === "text")))
@@ -296,14 +305,14 @@ function testCompletedTurns(): void {
   }
 
   const mixed = [...history,
-    event(10, { type: "app/error", error: { source: "runtime", code: "TEST", message: "独立错误" } }),
-    event(11, { type: "turn/start", turn: 2, model }),
-    event(12, { type: "user/message", turn: 2, message: { id: "u2", role: "user", content: [{ type: "text", text: "第二轮" }] } }),
-    event(13, { type: "assistant/block_end", turn: 2, step: 1, blockId: "b3", index: 0, block: { type: "text", text: "进行中" } }),
+    event(15, { type: "app/error", error: { source: "runtime", code: "TEST", message: "独立错误" } }),
+    event(16, { type: "turn/start", turn: 2, model }),
+    event(17, { type: "user/message", turn: 2, message: { id: "u2", role: "user", content: [{ type: "text", text: "第二轮" }] } }),
+    event(18, { type: "assistant/block_end", turn: 2, step: 1, blockId: "b3", index: 0, block: { type: "text", text: "进行中" } }),
   ]
   const mixedView = projectSessionEvents(mixed)
   assert.deepEqual(mixedView.map((item) => item.kind), ["event", "completed-turn", "event", "event", "assistant"])
-  const twoEnded = projectSessionEvents([...mixed, event(14, { type: "turn/end", turn: 2, reason: "completed" })])
+  const twoEnded = projectSessionEvents([...mixed, event(19, { type: "turn/end", turn: 2, reason: "completed" })])
   assert.deepEqual(twoEnded.filter((item) => item.kind === "completed-turn").map((item) => item.turn), [1, 2])
   assert.deepEqual(twoEnded[1], projected[1], "结束其它 Turn 不改变既有 Turn 的内容或身份")
 
@@ -311,7 +320,7 @@ function testCompletedTurns(): void {
   const loaded = new WorkspaceSessionState({ getSessionData: async () => { throw new Error("unexpected query") } }, () => {})
   loaded.applyData(data(history))
   for (const entry of history) incremental.receive({ kind: "event", projectId: "default", sessionId: "s", event: entry })
-  incremental.receive({ kind: "event", projectId: "default", sessionId: "s", event: history[8] })
+  incremental.receive({ kind: "event", projectId: "default", sessionId: "s", event: history.at(-1)! })
   const key = sessionKey("default", "s")
   assert.deepEqual(projectSessionEvents(incremental.sessionEventsByKey[key]), projectSessionEvents(loaded.sessionEventsByKey[key]), "历史、逐条推送及重复结束事件得到相同投影")
 }

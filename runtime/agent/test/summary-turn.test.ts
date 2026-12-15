@@ -611,7 +611,7 @@ async function testStoppedStreamReplay(root: string): Promise<void> {
     assert.equal((await turn.completion).stopped, true)
     const { events } = await h.runtime.readSnapshot()
     assert.deepEqual(events.filter((event) => event.type === "assistant/block_end").map((event) => event.block), expected)
-    assert.deepEqual(events.filter((event) => event.type === "assistant/message").map((event) => event.message.content), [expected])
+    assert.ok(events.filter((event) => event.type === "assistant/message").every(({ message }) => !("content" in message)))
   } finally { h.runtime.close() }
 
   const restored = h.create()

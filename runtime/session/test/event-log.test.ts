@@ -432,12 +432,19 @@ async function testResponseBatch(root: string): Promise<void> {
   const blocks = [{ type: "assistant/block_end" as const, turn: 1, step: 1, index: 0, blockId: "block", block }]
   const message = {
     type: "assistant/message" as const, turn: 1, step: 1, model: turn.model,
-    message: { id: "response", role: "assistant" as const, content: [block] },
+    message: { id: "response", role: "assistant" as const },
   }
   await assert.rejects(log.appendAssistantResponse(blocks, message))
   assert.deepEqual(await log.readEvents(), [turn, user, step])
   const written = await log.appendAssistantResponse(blocks, message)
   assert.deepEqual(written.map((entry) => [entry.seq, entry.type]), [[4, "assistant/block_end"], [5, "assistant/message"]])
+  const db = new DatabaseSync(options.databasePath, { readOnly: true })
+  try {
+    const rows = db.prepare("SELECT event_json FROM session_events WHERE session_id = ? AND seq >= 4 ORDER BY seq").all(options.sessionId)
+    assert.deepEqual(rows.map(({ event_json }) => JSON.parse(String(event_json))), written)
+    assert.equal("content" in JSON.parse(String(rows[1].event_json)).message, false)
+    assert.deepEqual(JSON.parse(String(rows[0].event_json)).block, block)
+  } finally { db.close() }
 }
 
 async function main(): Promise<void> {

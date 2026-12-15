@@ -163,7 +163,7 @@ async function testDerivedRepair(root: string): Promise<void> {
     },
     {
       type: "assistant/message", turn: 2, step: 1,
-      message: { id: "assistant-1", role: "assistant", content: [{ type: "text", text: "answer" }] },
+      message: { id: "assistant-1", role: "assistant" },
       model: MODEL, contextWindow: 200, usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 5, cacheWriteTokens: 2 },
     },
   ]

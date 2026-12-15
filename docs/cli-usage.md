@@ -239,7 +239,7 @@ node ".\dist\src\cli\main.js" run `
   2> "G:\results\diagnostics.log"
 ```
 
-事件行保留日志中的类型和字段，例如 `turn/start`、`user/message`、`assistant/block_end`、`assistant/message`、`tool/result` 和 `turn/end`。`eventId`、`sessionId`、`seq` 及事件载荷与 SQLite 记录一致。内存里的块开始和增量不会输出。已持久化的思考块、工具参数和结果也会随事件原样输出。
+事件行保留日志中的类型和字段，例如 `turn/start`、`user/message`、`assistant/block_end`、`assistant/message`、`tool/result` 和 `turn/end`。`eventId`、`sessionId`、`seq` 及事件载荷与 SQLite 记录一致。完整正文、思考块和工具参数位于 `assistant/block_end.block`。收到 `assistant/message` 时，可将相同 `turn` 和 `step` 的块按 `index` 组装为本 Step 的回复。工具结果随 `tool/result` 输出，流式开始和增量仅存于内存。
 
 调用方应持续读取 stdout 和 stderr，或将其重定向到文件。CLI 等待写入回调处理背压；stdout 管道关闭或写入 5 秒内无法完成时按输出异常结束，不无限缓存事件。管道写入失败时，退出码和日志可用于判断运行状态。
 

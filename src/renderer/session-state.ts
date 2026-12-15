@@ -320,7 +320,11 @@ export type ChatDisplay = ChatItem | CompletedTurnDisplay
  */
 export function projectSessionEvents(events: readonly SessionLiveEvent[]): ChatDisplay[] {
   const result: ChatItem[] = []
-  const steps = new Map<string, { display: AssistantDisplay; blocks: Map<string, { index: number; block: AssistantContentBlock }>; authoritative: boolean }>()
+  const steps = new Map<string, {
+    display: AssistantDisplay
+    blocks: Map<string, { index: number; block: AssistantContentBlock; committed?: true }>
+    authoritative: boolean
+  }>()
   const endings = new Map<number, Extract<SessionEvent, { type: "turn/end" }>>()
   const lastMessageSteps = new Map<number, number>()
   for (const event of events) {
@@ -342,21 +346,26 @@ export function projectSessionEvents(events: readonly SessionLiveEvent[]): ChatD
         steps.set(key, state); result.push(display)
       }
       if (event.type === "assistant/message") {
-        state.display.blocks = structuredClone(event.message.content)
+        state.display.blocks = [...state.blocks.values()].filter(({ committed }) => committed)
+          .sort((left, right) => left.index - right.index).map(({ block }) => block)
         state.authoritative = true
         lastMessageSteps.set(event.turn, event.step)
         continue
       }
       if (state.authoritative) continue
-      if (event.type === "assistant/block_start") state.blocks.set(event.blockId, {
-        index: event.index, block: event.blockType === "tool_call"
+      if (event.type === "assistant/block_start") {
+        if (state.blocks.get(event.blockId)?.committed) continue
+        state.blocks.set(event.blockId, { index: event.index, block: event.blockType === "tool_call"
           ? { type: "tool_call", toolCallId: "", name: "", arguments: "" }
           : { type: event.blockType, text: "" },
+        })
+      }
+      else if (event.type === "assistant/block_end") state.blocks.set(event.blockId, {
+        index: event.index, block: structuredClone(event.block), committed: true,
       })
-      else if (event.type === "assistant/block_end") state.blocks.set(event.blockId, { index: event.index, block: structuredClone(event.block) })
       else {
         const current = state.blocks.get(event.blockId)
-        if (current && current.block.type === event.delta.type) {
+        if (current && !current.committed && current.block.type === event.delta.type) {
           if (current.block.type === "tool_call" && event.delta.type === "tool_call") {
             current.block.toolCallId = event.delta.toolCallId
             current.block.name += event.delta.nameDelta ?? ""

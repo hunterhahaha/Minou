@@ -391,13 +391,14 @@ async function testCompletedStep(): Promise<void> {
   assert.deepEqual(starts.map((event) => event.index), [0, 1])
 
   /**
-   * assistant/message：只收录已结束的块，按 index 排序，携带权威 Usage 与结束原因
+   * 块事件按 index 排序，assistant/message 保存权威 Usage 和结束原因。
    */
   const message = only(events, "assistant/message") as AssistantMessageEventInput
   assert.equal(typeof message.message.id, "string")
   assert.equal(message.message.id.length > 0, true)
   assert.equal(message.message.role, "assistant")
-  assert.deepEqual(message.message.content, [
+  assert.equal("content" in message.message, false)
+  assert.deepEqual(events.filter((event) => event.type === "assistant/block_end").map(({ block }) => block), [
     { type: "thinking", text: "想" },
     { type: "text", text: "你好" },
   ])
@@ -731,7 +732,7 @@ async function testUnfinishedToolCall(): Promise<void> {
   /**
    * 没有 block_end 的块不进 assistant/message，也不被当作待执行调用
    */
-  assert.deepEqual(only(events, "assistant/message").message.content, [])
+  assert.equal("content" in only(events, "assistant/message").message, false)
   assert.deepEqual(eventTypes(events), ["step/start", "assistant/message", "step/end"])
   assert.equal(calls.length, 0)
   assert.equal(result.completion, "unknown")
@@ -794,7 +795,7 @@ async function testUserStopDuringModelStream(): Promise<void> {
     "step/end",
   ])
   assert.deepEqual(only(events, "assistant/block_end").block, { type: "text", text: "很久" })
-  assert.deepEqual(only(events, "assistant/message").message.content, [{ type: "text", text: "很久" }])
+  assert.equal("content" in only(events, "assistant/message").message, false)
   assert.equal(only(events, "assistant/message").usage, undefined)
   assert.equal(only(events, "assistant/message").finishReason, undefined)
   assert.equal(only(events, "step/end").reason, "stopped")
@@ -838,7 +839,7 @@ async function testStopClosesOnlyTextBlocks(): Promise<void> {
     const ends = events.filter((event) => event.type === "assistant/block_end")
     assert.deepEqual(ends.map((event) => event.index).sort(), [0, 1, 2])
     assert.ok(ends.every((event) => event.blockId === `b-1-1-${event.index}`))
-    assert.deepEqual(only(events, "assistant/message").message.content, [
+    assert.deepEqual(ends.map(({ block }) => block), [
       { type: "thinking", text: "思考中" }, { type: "text", text: "已结束" }, { type: "text", text: "回答" },
     ])
     assert.deepEqual(eventTypes(events).slice(-2), ["assistant/message", "step/end"])

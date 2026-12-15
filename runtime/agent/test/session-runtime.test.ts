@@ -540,7 +540,7 @@ async function testRepairInterruptedTextStep(): Promise<void> {
   const message = state.events[4]
   assert.equal(message.type, "assistant/message")
   if (message.type === "assistant/message") {
-    assert.deepEqual(message.message.content, [{ type: "text", text: "完整文本" }])
+    assert.equal("content" in message.message, false)
     assert.deepEqual(message.model, MODEL)
     assert.equal(message.usage, undefined)
     assert.equal(message.finishReason, undefined)
@@ -598,15 +598,7 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
     type: "assistant/message",
     turn: 1,
     step: 1,
-    message: {
-      id: "assistant-tools",
-      role: "assistant",
-      content: toolEnds.map((event) => {
-        assert.equal(event.type, "assistant/block_end")
-        if (event.type !== "assistant/block_end") throw new Error("unreachable")
-        return event.block
-      }),
-    },
+    message: { id: "assistant-tools", role: "assistant" },
     model: MODEL,
   })
 
@@ -718,7 +710,7 @@ async function testRepairPreservesContextAndUncommittedSummary(): Promise<void> 
       type: "assistant/message",
       turn: 1,
       step: 1,
-      message: { id: "empty-assistant", role: "assistant", content: [] },
+      message: { id: "empty-assistant", role: "assistant" },
       model: MODEL,
     }),
     persistedEvent(sessionId, 5, { type: "step/end", turn: 1, step: 1, reason: "completed" }),
@@ -1139,8 +1131,8 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
     const repaired = await active.readSnapshot()
     assert.deepEqual(repaired.streamEvents, [])
     assert.doesNotMatch(JSON.stringify(repaired.events), /崩溃前未完成的正文|不应落库/)
-    assert.deepEqual(repaired.events.filter((event) => event.type === "assistant/message").map((event) => event.message.content),
-      interruption === "stop" ? [[{ type: "thinking", text: "停止前的思考" }]] : [])
+    assert.deepEqual(repaired.events.filter((event) => event.type === "assistant/block_end").map((event) => event.block),
+      interruption === "stop" ? [{ type: "thinking", text: "停止前的思考" }] : [])
     assert.deepEqual(await active.repairSession(), { lastTurn: 1 })
     assert.deepEqual(await active.readEvents(), repaired.events, "第二次恢复不再补写")
     if (stoppedEvents) assert.deepEqual(repaired.events, stoppedEvents, "主动停止已完成收尾")

@@ -4,7 +4,7 @@ import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import type { ModelRef } from "../../runtime/model/src/types.ts"
 import type { MCPConfig } from "../../runtime/mcp/src/types.ts"
-import type { SessionEvent } from "../../runtime/session/src/events.ts"
+import type { AssistantBlockEndEvent, SessionEvent } from "../../runtime/session/src/events.ts"
 import { SANDBOX_MODES } from "../../runtime/session/src/session-state.ts"
 import type { RealUsage, SandboxMode } from "../../runtime/session/src/session-state.ts"
 import { checkConfig } from "../main/config-schema.ts"
@@ -289,14 +289,15 @@ export function createStatistics(): RunStatistics { return { turns: 0, steps: 0,
  * 从已持久化的事件更新运行计数和最后一条回答，每条事件调用一次。
  * @param state 本次 Run 的统计状态。
  * @param event 已提交内部事件。
+ * @param blocks 当前消息对应的已提交块，按 index 排序。
  */
-export function observeEvent(state: RunStatistics, event: SessionEvent): void {
+export function observeEvent(state: RunStatistics, event: SessionEvent, blocks: readonly AssistantBlockEndEvent[] = []): void {
   if (event.type === "turn/start") state.turns++
   if (event.type === "step/start") state.steps++
   if (event.type === "assistant/block_end" && event.block.type === "tool_call") state.toolCalls++
   if (event.type === "assistant/message") {
     state.messages++
-    state.answer = event.message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n\n")
+    state.answer = blocks.flatMap(({ block }) => block.type === "text" ? [block.text] : []).join("\n\n")
   }
 }
 

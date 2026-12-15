@@ -35,7 +35,6 @@ import type {
   AssistantBlockEndEvent,
   AssistantBlockStreamEvent,
   AssistantBlockStreamInput,
-  AssistantMessageEvent,
   SessionEvent,
   SessionEventInput,
   SessionLiveEvent,
@@ -50,6 +49,7 @@ import type {
   UserMessageContent,
   UserMessageEventInput,
 } from "../../session/src/events.ts"
+import { indexAssistantBlocks, stepKey } from "../../session/src/events.ts"
 import { createFileSessionEventLog } from "../../session/src/event-log.ts"
 import type { FileSessionEventLog } from "../../session/src/event-log.ts"
 import { SessionMessageQueue, type QueuedMessage } from "../../session/src/message-queue.ts"
@@ -1687,12 +1687,10 @@ interface LifecycleState {
 }
 
 /**
- * 完整 Assistant 消息中确认的工具调用及其唯一匹配的块结束事件。
+ * 已由 Assistant 消息结束事件确认的工具调用块。
  */
 interface AuthoritativeToolCall {
-  /** 包含该工具调用的权威 `assistant/message` 事件。 */
-  message: AssistantMessageEvent
-  /** 与消息中的工具调用匹配的权威 `assistant/block_end` 事件。 */
+  /** 保存工具调用参数及其关联身份的 `assistant/block_end` 事件。 */
   end: AssistantBlockEndEvent & {
     block: Extract<AssistantBlockEndEvent["block"], { type: "tool_call" }>
   }
@@ -2113,13 +2111,13 @@ function validateSummaries(sessionId: string, events: readonly SessionEvent[]): 
 }
 
 /**
- * 校验现有 `assistant/message`，并为缺失的消息补写由 BlockEnd 重建的内容。
+ * 校验已有消息结束事件，并根据已提交的块补写缺失的消息元数据。
  *
  * @param sessionId 被修复的 Session ID。
  * @param events 当前已校验且可能随恢复事件增长的事件数组。
  * @param append 追加并校验恢复事件的函数。
  * @returns 所有可由权威 BlockEnd 确定的 Assistant 消息均已校验或补写完成。
- * @throws SessionLogCorruptedError 当消息与 BlockEnd、Turn 模型或内容不一致时抛出。
+ * @throws SessionLogCorruptedError 当消息重复或无法匹配 Turn 模型时抛出。
  */
 async function repairAssistantMessages(
   sessionId: string,
@@ -2127,37 +2125,24 @@ async function repairAssistantMessages(
   append: AppendRecoveryEvent,
 ): Promise<void> {
   const turnModels = new Map<number, ModelRef>()
-  const messages = new Map<string, AssistantMessageEvent>()
-  const blockEnds = new Map<string, AssistantBlockEndEvent[]>()
+  const messages = new Set<string>()
+  const blockEnds = indexAssistantBlocks(events)
 
   for (const event of events) {
     if (event.type === "turn/start") turnModels.set(event.turn, event.model)
     if (event.type === "assistant/message") {
       const key = stepKey(event.turn, event.step)
       if (messages.has(key)) corrupted(sessionId, `assistant/message 重复：${key}`)
-      messages.set(key, event)
-    }
-    if (event.type === "assistant/block_end") {
-      const key = stepKey(event.turn, event.step)
-      const group = blockEnds.get(key) ?? []
-      group.push(event)
-      blockEnds.set(key, group)
+      const turnModel = turnModels.get(event.turn)
+      if (turnModel === undefined || !isDeepStrictEqual(event.model, turnModel)) {
+        corrupted(sessionId, `assistant/message.model 与 turn/start.model 不一致：${key}`)
+      }
+      messages.add(key)
     }
   }
 
   for (const [key, ends] of blockEnds) {
-    const existing = messages.get(key)
-    const expectedContent = [...ends].sort((left, right) => left.index - right.index).map((end) => end.block)
-    if (existing !== undefined) {
-      const turnModel = turnModels.get(existing.turn)
-      if (turnModel === undefined || !isDeepStrictEqual(existing.model, turnModel)) {
-        corrupted(sessionId, `assistant/message.model 与 turn/start.model 不一致：${key}`)
-      }
-      if (!isDeepStrictEqual(existing.message.content, expectedContent)) {
-        corrupted(sessionId, `assistant/message.content 与 BlockEnd 不一致：${key}`)
-      }
-      continue
-    }
+    if (messages.has(key)) continue
 
     const [first] = ends
     const model = turnModels.get(first.turn)
@@ -2166,24 +2151,9 @@ async function repairAssistantMessages(
       type: "assistant/message",
       turn: first.turn,
       step: first.step,
-      message: {
-        id: randomUUID(),
-        role: "assistant",
-        content: expectedContent,
-      },
+      message: { id: randomUUID(), role: "assistant" },
       model,
     })
-  }
-
-  for (const [key, message] of messages) {
-    if (blockEnds.has(key)) continue
-    const turnModel = turnModels.get(message.turn)
-    if (turnModel === undefined || !isDeepStrictEqual(message.model, turnModel)) {
-      corrupted(sessionId, `assistant/message.model 与 turn/start.model 不一致：${key}`)
-    }
-    if (message.message.content.length > 0) {
-      corrupted(sessionId, `assistant/message 有内容但没有可用 BlockEnd：${key}`)
-    }
   }
 }
 
@@ -2289,7 +2259,7 @@ async function repairApprovalsAndToolResults(
 }
 
 /**
- * 从权威 Assistant 消息中收集并校验唯一匹配的工具调用 BlockEnd。
+ * 收集已由消息结束事件确认的工具调用块，并校验同一 Step 的调用 ID 唯一。
  *
  * @param sessionId 被校验的 Session ID。
  * @param events 已通过基础结构校验的事件序列。
@@ -2300,34 +2270,17 @@ function collectAuthoritativeToolCalls(
   sessionId: string,
   events: readonly SessionEvent[],
 ): AuthoritativeToolCall[] {
-  const blockEnds = events.filter(
-    (event): event is AuthoritativeToolCall["end"] =>
-      event.type === "assistant/block_end" && event.block.type === "tool_call",
-  )
+  const blocksByStep = indexAssistantBlocks(events)
   const calls: AuthoritativeToolCall[] = []
-  const seenEventIds = new Set<string>()
-
   for (const message of events) {
     if (message.type !== "assistant/message") continue
-    for (const block of message.message.content) {
+    const ids = new Set<string>()
+    for (const end of blocksByStep.get(stepKey(message.turn, message.step)) ?? []) {
+      const { block } = end
       if (block.type !== "tool_call") continue
-      const matching = blockEnds.filter(
-        (end) => end.turn === message.turn &&
-          end.step === message.step &&
-          end.block.toolCallId === block.toolCallId,
-      )
-      if (matching.length !== 1) {
-        corrupted(sessionId, `权威 assistant/message 的 tool_call 无唯一 BlockEnd：${block.toolCallId}`)
-      }
-      const end = matching[0]
-      if (end.block.name !== block.name || !isDeepStrictEqual(end.block.arguments, block.arguments)) {
-        corrupted(sessionId, `assistant/message 与 tool_call BlockEnd 内容不一致：${block.toolCallId}`)
-      }
-      if (seenEventIds.has(end.eventId)) {
-        corrupted(sessionId, `权威 tool_call 重复：${block.toolCallId}`)
-      }
-      seenEventIds.add(end.eventId)
-      calls.push({ message, end })
+      if (ids.has(block.toolCallId)) corrupted(sessionId, `权威 tool_call 重复：${block.toolCallId}`)
+      ids.add(block.toolCallId)
+      calls.push({ end: { ...end, block } })
     }
   }
 
@@ -2488,21 +2441,17 @@ function requireUserMessage(sessionId: string, message: unknown, index: number):
 }
 
 /**
- * 校验 Assistant 消息的身份、角色和全部内容块。
+ * 校验 Assistant 消息的身份和角色。
  *
  * @param sessionId 被校验的 Session ID。
  * @param message 待校验的 Assistant 消息值。
  * @param index 事件在日志中的零基索引。
- * @throws SessionLogCorruptedError 当消息或任一内容块结构无效时抛出。
+ * @throws SessionLogCorruptedError 当消息身份或角色无效时抛出。
  */
 function requireAssistantMessage(sessionId: string, message: unknown, index: number): void {
   if (!isRecord(message) || !isNonEmptyString(message.id) || message.role !== "assistant") {
     corrupted(sessionId, `第 ${index + 1} 条事件的 assistant message 无效`)
   }
-  if (!Array.isArray(message.content)) {
-    corrupted(sessionId, `第 ${index + 1} 条事件的 assistant content 无效`)
-  }
-  for (const block of message.content) requireAssistantBlock(sessionId, block, index)
 }
 
 /**
@@ -2628,17 +2577,6 @@ function isStepScopedEvent(
  */
 function blockKey(turn: number, step: number, blockId: string): string {
   return `${turn}:${step}:${blockId}`
-}
-
-/**
- * 构造 Step 索引键。
- *
- * @param turn Step 所属的 Turn 编号。
- * @param step Step 编号。
- * @returns 用于索引 Step 状态的复合键。
- */
-function stepKey(turn: number, step: number): string {
-  return `${turn}:${step}`
 }
 
 /**
