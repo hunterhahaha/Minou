@@ -33,6 +33,11 @@ export interface ToolCallContext {
   toolCallId: string
   /** 已持久化工具调用块的事件身份；审批事件需要引用它。 */
   toolCallEventId?: string
+  /**
+   * Records the result already committed by an atomic tool so the loop does not append it again.
+   * @param result Authoritative result from the committed transaction.
+   */
+  onResultCommitted?(result: ToolResult): void
   /** 当前 AgentLoop 的取消信号。 */
   signal: AbortSignal
   /** 由 SessionRuntime 注入的当前 Session 文件工具资源。 */
@@ -59,11 +64,11 @@ export interface MCPToolRuntimeContext {
   /**
    * 更新 Session 的 MCP 状态。载入操作带变更批次，普通调用只刷新 Meta。
    * @param tools 完整新状态。
-   * @param change 本次载入结果。
+   * @param batch 一起提交的载入增量与工具结果；普通 Meta 刷新时省略。
    * @throws Error 持久化失败，由执行边界归一化。
    * @returns 载入状态与定义保存完成后解析。
    */
-  writeLoadedTools(tools: SessionLoadedMCPTool[], change?: MCPLoadResult): Promise<void>
+  writeLoadedTools(tools: SessionLoadedMCPTool[], batch?: { change: MCPLoadResult; result: ToolResult }): Promise<void>
   /**
    * 重新读取当前 Session 的持久化权限模式。
    * @returns 本次检查时当前权限。

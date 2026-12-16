@@ -8,7 +8,7 @@ import type { Writable } from "node:stream"
 import { performance } from "node:perf_hooks"
 import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { composeSystemMessage, contextUpdates, repairSession } from "../../runtime/agent/src/session-runtime.ts"
-import { runAgentLoop } from "../../runtime/agent/src/loop.ts"
+import { runAgentLoop, toolResultEvent } from "../../runtime/agent/src/loop.ts"
 import { reviewToolCall } from "../../runtime/agent/src/tool-approval.ts"
 import { createAbortError } from "../../runtime/error/src/abort.ts"
 import { MCPManager } from "../../runtime/mcp/src/index.ts"
@@ -498,11 +498,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           ...(mcp ? { mcpRuntime: {
             projectId: "default", sessionId, contextWindow: adapter.contextWindow,
             readLoadedTools: sessionState.readLoadedMCPTools,
-            writeLoadedTools: async (entries, change) => {
-              const inputs = change ? mcpToolChanges(change, context.turn, context.step, context.toolCallEventId) : []
+            writeLoadedTools: async (entries, batch) => {
+              const inputs = batch ? mcpToolChanges(batch.change, context.turn, context.step, context.toolCallEventId) : []
               if (finished) throw createAbortError()
-              const committed = await log.appendMcpToolChanges(inputs)
-              try { await sessionState.writeLoadedMCPTools(entries, committed.at(-1)?.seq) }
+              const committed = batch ? await log.appendToolResult(() => {
+                context.signal.throwIfAborted()
+                if (finished) throw createAbortError()
+                return toolResultEvent(context, batch.result)
+              }, inputs) : []
+              if (batch) context.onResultCommitted?.(batch.result)
+              try { await sessionState.writeLoadedMCPTools(entries, inputs.length ? committed[inputs.length - 1].seq : undefined) }
               catch (error) {
                 if (committed.length > 0) synchronizationFailure = { error }
                 throw error

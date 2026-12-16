@@ -326,10 +326,11 @@ export class TeamStore {
    * @param identity 创建者的可信 Router 身份。
    * @param input 名称、描述和已校验 token 预算的身份提示词。
    * @param settings 创建时从 Router 读取的有效设置。
+   * @param db 可选的事件事务连接，由调用方与工具结果一同提交。
    * @returns 新成员的持久会话 ID。
    * @throws TeamStoreError 身份、名称或描述无效时抛出，数据库错误回滚全部写入。
    */
-  createMember(identity: TeamIdentity, input: TeamMemberInput, settings: TeamMemberSettings): string {
+  createMember(identity: TeamIdentity, input: TeamMemberInput, settings: TeamMemberSettings, db?: DatabaseSync): string {
     return this.transaction((db) => {
       const router = requireIdentity(db, identity, "router")
       const name = requireText(input.name, "成员名称").trim()
@@ -355,7 +356,7 @@ export class TeamStore {
           (i.type = 'notification' AND (json_array_length(i.mentions) = 0 OR EXISTS (SELECT 1 FROM json_each(i.mentions) WHERE value = ?)))
         )`).run(id, id, id, this.now(), router.workspace_id, id, id)
       return id
-    })
+    }, undefined, db)
   }
 
   /**
@@ -377,10 +378,11 @@ export class TeamStore {
    * 关闭一名空闲或中断成员，保留其持久身份及未读。
    * @param identity 可信 Router 身份。
    * @param name 同 Workspace 内的成员名称。
+   * @param db 可选的事件事务连接，由调用方与工具结果一同提交。
    * @returns 已关闭成员的宿主摘要。
    * @throws TeamStoreError 身份不足、成员不存在或状态不允许关闭。
    */
-  closeMember(identity: TeamIdentity, name: string): TeamMemberSummary {
+  closeMember(identity: TeamIdentity, name: string, db?: DatabaseSync): TeamMemberSummary {
     return this.transaction((db) => {
       const router = requireIdentity(db, identity, "router")
       const member = requireMember(db, router.workspace_id, name)
@@ -389,7 +391,7 @@ export class TeamStore {
       }
       db.prepare("UPDATE team_members SET status = 'closed' WHERE session_id = ?").run(member.session_id)
       return toMemberSummary({ ...member, status: "closed" })
-    })
+    }, undefined, db)
   }
 
   /**
@@ -481,10 +483,11 @@ export class TeamStore {
    * 原子发布任务或普通通知并按目标生成未读项。
    * @param identity 可信发布人。
    * @param input 宿主已校验 token 预算的标题、正文及发布参数。
-   * @returns 新编号及已提交的定向接收人。
+   * @param db 可选的事件事务连接，由调用方与工具结果一同提交。
+   * @returns 新编号与需在事务提交后唤醒的定向接收人。
    * @throws TeamStoreError 身份、文本、类型或目标无效时抛出。
    */
-  publishIssue(identity: TeamIdentity, input: PublishIssueInput): IssueWriteResult {
+  publishIssue(identity: TeamIdentity, input: PublishIssueInput, db?: DatabaseSync): IssueWriteResult {
     return this.transaction((db) => {
       const author = requireIdentity(db, identity)
       requireIssueWriter(author)
@@ -510,7 +513,7 @@ export class TeamStore {
       } else throw new TeamStoreError("invalid_argument", "发布仅支持任务和普通通知")
       deliverIssue(db, author.workspace_id, id, now, directedRecipientIds, author.session_id)
       return { id, directedRecipientIds }
-    })
+    }, undefined, db)
   }
 
   /**
@@ -518,10 +521,11 @@ export class TeamStore {
    * @param identity 可信 member 身份。
    * @param taskId 任务编号。
    * @param status 合法的成员可请求状态。
+   * @param db 可选的事件事务连接，由调用方与工具结果一同提交。
    * @returns 写入后的任务详情。
    * @throws TeamStoreError 当前身份、任务类型、归属或状态不允许操作时抛出。
    */
-  updateTaskStatus(identity: TeamIdentity, taskId: number, status: "todo" | "in_progress"): Extract<TeamIssue, { type: "task" }> {
+  updateTaskStatus(identity: TeamIdentity, taskId: number, status: "todo" | "in_progress", db?: DatabaseSync): Extract<TeamIssue, { type: "task" }> {
     return this.transaction((db) => {
       const member = requireIdentity(db, identity, "member")
       requireIssueWriter(member)
@@ -537,17 +541,18 @@ export class TeamStore {
       db.prepare(`UPDATE team_issues SET task_status = ?, assignee_id = ?, updated_at = ?
         WHERE workspace_id = ? AND issue_id = ?`).run(status, member.session_id, updated.updated_at, member.workspace_id, taskId)
       return toTask(updated)
-    })
+    }, undefined, db)
   }
 
   /**
    * 创建交付、打回或通过记录，原子更新父任务及对应未读。
    * @param identity 可信负责人或任务作者身份。
    * @param input 结果类型、父任务、验收关联编号及通过 token 预算校验的文本。
-   * @returns 新结果编号和已提交的定向接收人。
+   * @param db 可选的事件事务连接，由调用方与工具结果一同提交。
+   * @returns 新结果编号和需在事务提交后唤醒的定向接收人。
    * @throws TeamStoreError 身份、类型、当前归属、提交或打回次数不满足约束时抛出。
    */
-  createIssueResult(identity: TeamIdentity, input: CreateIssueResultInput): IssueWriteResult {
+  createIssueResult(identity: TeamIdentity, input: CreateIssueResultInput, db?: DatabaseSync): IssueWriteResult {
     return this.transaction((db) => {
       const actor = requireIdentity(db, identity)
       requireIssueWriter(actor)
@@ -597,7 +602,7 @@ export class TeamStore {
       const directedRecipientIds = [recipientId]
       deliverIssue(db, actor.workspace_id, id, now, directedRecipientIds)
       return { id, directedRecipientIds }
-    })
+    }, undefined, db)
   }
 
   /**
@@ -605,10 +610,11 @@ export class TeamStore {
    * @param identity 可信 Router 身份。
    * @param taskId 父任务编号。
    * @param input 指定改派目标或设置状态。
-   * @returns 任务编号与改派后已提交的定向接收人。
+   * @param db 可选的事件事务连接，由调用方与工具结果一同提交。
+   * @returns 任务编号与需在事务提交后唤醒的定向接收人。
    * @throws TeamStoreError 角色、任务状态、当前负责人或新目标不满足规则时抛出。
    */
-  manageTask(identity: TeamIdentity, taskId: number, input: ManageTaskInput): IssueWriteResult {
+  manageTask(identity: TeamIdentity, taskId: number, input: ManageTaskInput, db?: DatabaseSync): IssueWriteResult {
     return this.transaction((db) => {
       const router = requireIdentity(db, identity, "router")
       const workspaceId = router.workspace_id
@@ -646,7 +652,7 @@ export class TeamStore {
         )
       } else throw new TeamStoreError("invalid_argument", "任务管理操作或目标状态无效")
       return { id: taskId, directedRecipientIds }
-    })
+    }, undefined, db)
   }
 
   /**
@@ -694,10 +700,15 @@ export class TeamStore {
    * 以现有事务工具串行保存业务写入和读快照。
    * @param operation 使用本次打开的 SQLite 连接的同步命令。
    * @param recovery 最终恢复 CAS 的剩余锁等待预算和超时错误。
-   * @returns 成功提交后的结果。
-   * @throws Error 命令或写入失败时回滚。
+   * @param existingDb 已由事件日志开启事务的连接；使用它时由调用方负责提交或回滚。
+   * @returns 命令返回值；提供事务连接时，外层事务仍待提交。
+   * @throws Error 命令或写入失败。使用外层事务时，由调用方回滚。
    */
-  private transaction<T>(operation: (db: DatabaseSync) => T, recovery?: { deadline: number; timeout: Error }): T {
+  private transaction<T>(operation: (db: DatabaseSync) => T, recovery?: { deadline: number; timeout: Error }, existingDb?: DatabaseSync): T {
+    if (existingDb) {
+      if (!existingDb.isTransaction) throw new TeamStoreError("invalid_argument", "Team 写入需要已开始的事件事务")
+      return operation(existingDb)
+    }
     return withSessionDatabase(this.path, (db) => {
       if (!recovery) {
         db.exec("PRAGMA busy_timeout = 2000")

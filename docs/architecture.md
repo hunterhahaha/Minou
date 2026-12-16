@@ -87,6 +87,8 @@ Router 的系统提示词要求划分写入范围，派发后依靠通知跟进�
 
 [TeamMode](../src/main/team-mode.ts) 在 Issue 事务提交后尝试立即唤醒定向接收人，非定向未读由转为空闲或定时检查处理。会话 IPC 和持久状态校验共同防止重复启动。空闲唤醒在一个事务创建 Turn、写入首批通知及消费未读。忙中会话在正常 Step 前按每步至多 10 条注入，首批计入首步限额。通知通过 `origin: "team_issue"` 持久化到 `user/message`，模型历史带有宿主协作消息标识。轮询间隔保存后应用于空闲 Router 和成员。
 
+Issue 写工具和 `team_member_manage` 使用调用方的 Event Log 事务保存业务变更与 `tool/result`。结果事件提交后才发布，定向唤醒与关闭成员后的运行时清理也在提交后执行。接收方的通知投递使用自己的未读消费事务。
+
 启动先将持久忙中的 Router 和成员标记为异常中断，再恢复调度。所属 Router 页面可以恢复单个成员，真实发送会在首个 Step 前并行尝试恢复同 Workspace 的中断成员。两个入口共享每会话修复，单次等待上限为 5 秒，失败和超时保留中断，晚到结果无法重启会话。中断的 Router 在用户从该页面发送消息时修复自身。
 
 成员继承创建时 Router 的沙箱，触发审批后由本轮模型审核，仅明确批准的低风险结果允许继续。成员消息和 Router 收到的协作通知在审核材料中标为 `team_context`。Router 和普通会话按各自权限设置处理审批。
@@ -166,7 +168,9 @@ Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 nod
 - Memory 不默认把正文注入系统消息；模型通过三件记忆工具按需访问当前 Project/default 的共享 Markdown。
 - Event Log 是已执行事实的恢复依据，SessionState 据此修复 Meta、`contextstate.json` 与 `agents_md.snapshot`，不能把页面缓存作为持久化事实。
 
-事件日志的 `appendEvent` 在原写入事务中只读取并校验当前会话的尾部事件，再分配下一个序号。MCP 增量批量写入、Turn 首批写入和完整读取仍检查全量历史。尾部之前的记录损坏由下一次全量校验报告。恢复流程根据已提交的 `assistant/block_end` 补写缺失的 Assistant 消息元数据，再收尾中断的 Step 和 Turn。崩溃时尚未提交的块随内存片段丢弃。
+事件日志的 `appendEvent` 在原写入事务中只读取并校验当前会话的尾部事件，再分配下一个序号。MCP 载入把增量和 `tool/result` 放进同一个事务，提交后同步可从日志重建的 Session Meta。带 MCP 增量的写入、Turn 首批写入和完整读取检查全量历史。尾部之前的记录损坏由下一次全量校验报告。
+
+恢复流程根据已提交的 `assistant/block_end` 补写缺失的 Assistant 消息元数据，再处理审批与缺失的工具结果，最后收尾中断的 Step 和 Turn。缺失结果使用英文错误正文，区分可能已产生副作用、原子事务未提交及可重新读取三种情况。逐项审批的 `request_permissions` 可能已经保存了部分权限，使用可能已产生副作用的提示。恢复只补写日志，不执行原工具。崩溃时尚未提交的块随内存片段丢弃。
 
 ## 桌面 Summary
 

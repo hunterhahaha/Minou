@@ -159,7 +159,7 @@ export function registerTeamTools(tools: ToolRegistry, renders: RenderRegistry):
       definition: { name, description, inputSchema },
       validateArguments: validate,
       execute,
-      render,
+      render: renderTeamResult,
     })
   }
 }
@@ -333,7 +333,7 @@ async function execute(input: TeamToolInput, context: ToolCallContext): Promise<
  * @param output 端口输出、参数错误或执行异常。
  * @returns 带模型可读文本的结果。
  */
-function render(output: TeamToolOutput | AppError): ToolResult {
+export function renderTeamResult(output: TeamToolOutput | AppError): ToolResult {
   if ("code" in output) return renderCommonError(output)
   if ("error" in output) return renderCommonError(output.error)
   const { data } = output

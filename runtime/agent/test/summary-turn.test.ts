@@ -91,7 +91,8 @@ function harness(root: string, name: string, respond: (request: UnifiedModelRequ
       if (name === "mcp_load_tools") {
         try {
           await context.mcpRuntime!.writeLoadedTools(LOADED, {
-            loaded: LOADED, loadedCount: 1, added: [{ entry: LOADED[0], definition: MCP }], removed: [],
+            change: { loaded: LOADED, loadedCount: 1, added: [{ entry: LOADED[0], definition: MCP }], removed: [] },
+            result: { status: "success", content: [{ type: "text", text: "tool result" }] },
           })
         } catch {
           const error = { source: "mcp", code: "MCP_LOAD_FAILED", message: "MCP 工具状态保存失败" }
@@ -533,12 +534,16 @@ async function testMcpMetaFailure(root: string): Promise<void> {
   assert.ok(added)
   assert.equal(h.meta().loadedMcpToolsSeq, 0)
   assert.deepEqual((await h.context()).mcp, [])
-  assert.ok(before.some((event) => event.type === "tool/result" && event.result.status === "error"))
+  const results = before.filter((event) => event.type === "tool/result")
+  assert.equal(results.length, 1)
+  assert.equal(results[0].seq, added.seq + 1)
+  assert.equal(results[0].result.status, "success")
   assert.ok(before.some((event) => event.type === "turn/end" && event.reason === "error"))
   h.runtime.close()
   const restored = h.create()
   try {
     await (await restored.continueSession({ content: MESSAGE })).completion
+    assert.deepEqual((await restored.readEvents() as SessionEvent[]).filter((event) => event.type === "tool/result"), results)
     assert.equal(requests, 2)
     assert.equal(h.meta().loadedMcpToolsSeq, added.seq)
     assert.deepEqual(h.meta().loadedMcpTools, LOADED)

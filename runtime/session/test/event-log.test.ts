@@ -414,6 +414,19 @@ async function testMcpBatch(root: string): Promise<void> {
   const committed = await log.appendMcpToolChanges(changes)
   assert.deepEqual(committed.map((event) => [event.seq, event.type]), [[3, "mcp/tools_removed"], [4, "mcp/tools_added"]])
   assert.deepEqual(await log.readEvents(), [...first, ...committed])
+
+  ids.push("atomic-removed-rollback", "atomic-added-rollback", "user", "atomic-removed", "atomic-added", "atomic-result")
+  const result = () => ({
+    ...source, type: "tool/result" as const, toolCallId: "model-call-1", blockId: "1:1:0",
+    result: { status: "success" as const, content: [{ type: "text" as const, text: "Loaded 1 tools." }] },
+  })
+  await assert.rejects(log.appendToolResult(result, changes), /无法追加/)
+  assert.deepEqual(await log.readEvents(), [...first, ...committed])
+  const atomic = await log.appendToolResult(result, changes)
+  assert.deepEqual(atomic.map(({ seq, type }) => [seq, type]), [
+    [5, "mcp/tools_removed"], [6, "mcp/tools_added"], [7, "tool/result"],
+  ])
+  assert.deepEqual(await log.readEvents(), [...first, ...committed, ...atomic])
 }
 
 /**

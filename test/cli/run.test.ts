@@ -532,6 +532,11 @@ router.MODEL_ADAPTER_REGISTRY = {
       const mcpAllowed = await run(["--isolate", "skill,memory", "--mcp-config", mcpFile, "--use-configured-mcp", "false",
         "--restrict-system-tools", "true", "--system-tools", "mcp_list_tools,mcp_load_tools", ...(allow ? ["--auto-approve-groups", "mcp"] : [])], mcpScript)
       assert.equal(mcpAllowed.code, 0, mcpAllowed.stderr)
+      const added = mcpAllowed.events.find((event) => event.type === "mcp/tools_added")
+      assert.ok(added)
+      const loadResults = mcpAllowed.events.filter((event) => event.type === "tool/result" && event.toolCallEventId === added.toolCallEventId)
+      assert.equal(loadResults.length, 1)
+      assert.equal(loadResults[0].seq, added.seq + 1)
       assert.equal(fixture.state.calls.length, allow ? 1 : 0)
       assert.ok(mcpAllowed.stdout.includes("remote-private-value"))
       assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")).mcpServers, [], "本次 MCP 覆盖不得写回全局配置")

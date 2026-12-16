@@ -69,7 +69,10 @@ import type { ToolCallContext, ToolExecutionContext, ToolResult } from "../../to
 import { teamAllowsTool } from "../../tools/src/team/index.ts"
 import { foldHistoryTools, historyMessages } from "../../model/src/shared.ts"
 import { mcpToolChanges, modelHistory } from "./model-history.ts"
-import { runAgentLoop } from "./loop.ts"
+import { runAgentLoop, toolResultEvent } from "./loop.ts"
+import { renderTeamResult } from "../../tools/src/team/index.ts"
+import type { TeamToolOutput } from "../../tools/src/team/types.ts"
+import { toolRecoveryEffect } from "../../tools/src/tool-registry.ts"
 import type { AgentLoopOptions, AgentLoopResult } from "./loop.ts"
 import type { SessionRuntimeGlobal } from "../../../src/main/session-runtime-global.ts"
 
@@ -733,17 +736,34 @@ export class SessionRuntime implements SessionRepairPorts {
         return this.global.executeTool(name, args, {
           ...context,
           projectId: this.projectGroupId,
-          ...(team && { teamRuntime: team }),
+          ...(team && { teamRuntime: {
+            ...team,
+            execute: (input, signal) => team.execute(input, signal, async (write) => {
+              let output!: TeamToolOutput
+              const events = await this.eventLog.appendToolResult((db) => {
+                output = write(db)
+                return toolResultEvent(context, renderTeamResult(output))
+              })
+              const event = events[0] as ToolResultEvent
+              context.onResultCommitted?.(event.result)
+              this.publishPersistedEvent(event, event.type)
+              return output
+            }),
+          } }),
           mcpRuntime: {
             projectId: this.projectGroupId,
             sessionId: this.sessionId,
             contextWindow: adapter.contextWindow,
             readLoadedTools: () => this.sessionState.readLoadedMCPTools(),
-            writeLoadedTools: async (tools, change) => {
-              const inputs = change ? mcpToolChanges(change, context.turn, context.step, context.toolCallEventId) : []
-              const committed = inputs.length > 0 ? await this.eventLog.appendMcpToolChanges(inputs) : []
+            writeLoadedTools: async (tools, batch) => {
+              const inputs = batch ? mcpToolChanges(batch.change, context.turn, context.step, context.toolCallEventId) : []
+              const committed = batch ? await this.eventLog.appendToolResult(() => {
+                context.signal.throwIfAborted()
+                return toolResultEvent(context, batch.result)
+              }, inputs) : []
+              if (batch) context.onResultCommitted?.(batch.result)
               try {
-                await this.sessionState.writeLoadedMCPTools(tools, committed.at(-1)?.seq)
+                await this.sessionState.writeLoadedMCPTools(tools, inputs.length ? committed[inputs.length - 1].seq : undefined)
               } catch (error) {
                 if (committed.length > 0) synchronizationFailure = { error }
                 throw error
@@ -1698,6 +1718,8 @@ interface AuthoritativeToolCall {
 
 const APPROVAL_DENIED = "APPROVAL_DENIED"
 const EXECUTION_STATE_UNKNOWN = "EXECUTION_STATE_UNKNOWN"
+const TOOL_EFFECTS_NOT_COMMITTED = "TOOL_EFFECTS_NOT_COMMITTED"
+const TOOL_RESULT_UNAVAILABLE = "TOOL_RESULT_UNAVAILABLE"
 
 /**
  * 恢复时用于区分审批拒绝、取消和执行状态未知的工具错误码。
@@ -1706,6 +1728,8 @@ type RecoveryToolErrorCode =
   | typeof CANCELLED
   | typeof APPROVAL_DENIED
   | typeof EXECUTION_STATE_UNKNOWN
+  | typeof TOOL_EFFECTS_NOT_COMMITTED
+  | typeof TOOL_RESULT_UNAVAILABLE
 
 /**
  * 校验 Event Log 的最小结构、事件身份、序号以及首个 Turn 的提交顺序。
@@ -2243,7 +2267,7 @@ async function repairApprovalsAndToolResults(
     if (toolResults.has(call.end.eventId)) continue
     const request = requestsByCall.get(call.end.eventId)
     const decision = request === undefined ? undefined : decisions.get(request.approvalId)?.decision
-    const code = recoveryToolErrorCode(decision)
+    const code = recoveryToolErrorCode(call.end.block.name, decision)
     const written = await append({
       type: "tool/result",
       turn: call.end.turn,
@@ -2316,17 +2340,24 @@ function validateMcpChanges(sessionId: string, events: SessionEvent[]): void {
 }
 
 /**
- * 根据审批决定选择 Session 恢复时应使用的工具错误码。
+ * 根据整次调用的审批决定与工具副作用选择恢复错误码。
+ * @param name 已持久化的工具名；批量授权的审批决定仅对应其中一项权限。
  *
  * @param decision 关联审批的决定；缺失表示执行状态未知。
  * @returns 用于恢复 ToolResult 的错误码。
  */
 function recoveryToolErrorCode(
+  name: string,
   decision: ApprovalResultEvent["decision"] | undefined,
 ): RecoveryToolErrorCode {
+  if (name === "request_permissions") return EXECUTION_STATE_UNKNOWN
   if (decision === "denied") return APPROVAL_DENIED
   if (decision === "cancelled") return CANCELLED
-  return EXECUTION_STATE_UNKNOWN
+  switch (toolRecoveryEffect(name)) {
+    case "atomic": return TOOL_EFFECTS_NOT_COMMITTED
+    case "read-only": return TOOL_RESULT_UNAVAILABLE
+    case "unknown": return EXECUTION_STATE_UNKNOWN
+  }
 }
 
 /**
@@ -2336,14 +2367,17 @@ function recoveryToolErrorCode(
  * @returns 描述恢复结果的统一错误工具结果。
  */
 function recoveryToolResult(code: RecoveryToolErrorCode): ToolResult {
-  const message = code === CANCELLED
-    ? "工具调用已在 Session 恢复期间取消"
-    : code === APPROVAL_DENIED
-      ? "工具调用未获批准"
-      : "工具调用的执行状态未知，未自动重试"
+  const messages: Record<RecoveryToolErrorCode, string> = {
+    CANCELLED: "The tool call was cancelled during session recovery.",
+    APPROVAL_DENIED: "The tool call was not approved.",
+    EXECUTION_STATE_UNKNOWN: "The runtime was interrupted during tool execution, and the result could not be saved. The operation may have had side effects. Check the actual state before deciding whether to retry.",
+    TOOL_EFFECTS_NOT_COMMITTED: "The runtime was interrupted during tool execution, and the result could not be saved. The operation's changes and its result are committed in the same transaction, so this call's changes were not committed. Check the current state before deciding whether to retry.",
+    TOOL_RESULT_UNAVAILABLE: "The runtime was interrupted during tool execution, and the result could not be saved. This tool has no side effects. You can call it again to obtain the result.",
+  }
+  const message = messages[code]
   return {
     status: "error",
-    content: [{ type: "text", text: `${code}: ${message}` }],
+    content: [{ type: "text", text: message }],
     error: { source: "tool", code, message },
   }
 }

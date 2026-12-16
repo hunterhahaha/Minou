@@ -11,6 +11,7 @@ import { sessionTransaction, withSessionDatabase } from "../../runtime/session/s
 import { insertTeamWorkspace, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
 import { DEFAULT_TEAM_WAKEUP_CONFIG } from "../../runtime/session/src/team-wakeup-config.ts"
 import type { ModelRef } from "../../runtime/model/src/types.ts"
+import type { CommitTeamToolResult, TeamToolInput } from "../../runtime/tools/src/team/types.ts"
 import type { SessionCompletionFailure } from "../../src/main/session-ipc.ts"
 import { TeamMode } from "../../src/main/team-mode.ts"
 import { estimateLocalTokens } from "../../src/main/token-estimator.ts"
@@ -49,7 +50,16 @@ async function main(): Promise<void> {
       insertTeamWorkspace(db, router, "idle")
       insertTeamWorkspace(db, crash)
     }))
-    const tools = (actor: TeamIdentity) => mode.runtime(actor).tools(async () => settings)
+    let failWrite = false
+    const commit: CommitTeamToolResult = async (write) => withSessionDatabase(database, (db) => sessionTransaction(db, () => {
+      const result = write(db)
+      if (failWrite) throw new Error("Tool result write failed")
+      return result
+    }))
+    const tools = (actor: TeamIdentity) => {
+      const team = mode.runtime(actor).tools(async () => settings)
+      return { ...team, execute: (input: TeamToolInput, signal: AbortSignal) => team.execute(input, signal, commit) }
+    }
     const create = async (name: string) => {
       assert.deepEqual(await tools(router).execute({ tool: "team_member_manage", action: "create", name, description: "验证任务", identityPrompt: "支持测试。" }, active),
         { data: { name, status: "idle" } })
@@ -79,6 +89,11 @@ async function main(): Promise<void> {
       source: "storage", code: "TEAM_NOT_FOUND", message: "当前 Workspace 中不存在名为「不存在」的成员",
     } })
     assert.equal(wakes.length, 0)
+    failWrite = true
+    const rolledBack = await notify(router, ["小甲"])
+    assert.ok("error" in rolledBack && rolledBack.error.code === "TEAM_STORAGE_FAILED")
+    assert.equal(wakes.length, 0)
+    failWrite = false
     assert.deepEqual(await notify(router, ["小甲"]), { data: { id: 0 } })
     assert.deepEqual(wakes, [alice.sessionId])
     assert.equal(mode.acquire(alice, true), false)

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import { Worker } from "node:worker_threads"
 import { createFileSessionEventLog, initializeSessionEventDatabase } from "../src/event-log.ts"
-import type { UserMessageContent, UserMessageEventInput } from "../src/events.ts"
+import type { ToolResultEventInput, UserMessageContent, UserMessageEventInput } from "../src/events.ts"
+import type { DatabaseSync } from "node:sqlite"
 import { listRunnableQueues, SessionMessageQueue, sessionTransaction, withSessionDatabase } from "../src/message-queue.ts"
 import {
   insertTeamWorkspace, TeamStore, TeamStoreError,
@@ -149,6 +150,55 @@ async function main(): Promise<void> {
         names: db.prepare("SELECT * FROM team_member_names WHERE workspace_id = ? ORDER BY name").all(identity.workspaceId),
       }))
     }
+
+    const atomicRouter = router("atomic-results")
+    const atomicMember = member(atomicRouter, "Atomic owner")
+    const atomicDirectory = join(root, atomicRouter.sessionId)
+    await mkdir(atomicDirectory)
+    let failResult = false
+    let eventId = 0
+    const atomicLog = createFileSessionEventLog({
+      databasePath: path, projectGroupId: "default", sessionId: atomicRouter.sessionId, sessionDirectory: atomicDirectory,
+      createEventId: () => failResult ? "atomic-event-1" : `atomic-event-${++eventId}`,
+    })
+    await atomicLog.appendTurnStartAndUserMessage([
+      { type: "turn/start", turn: 1, model: MODEL },
+      { type: "user/message", turn: 1, message: { role: "user", id: "atomic-user", ...MESSAGE } },
+    ])
+
+    /**
+     * Inject a result insert failure after the business SQL, then retry the same operation successfully.
+     * @param name Unique call label in this event log.
+     * @param write Team business operation using the supplied event transaction.
+     * @returns Rollback and successful commit assertions.
+     */
+    async function verifyAtomicWrite(name: string, write: (db: DatabaseSync) => unknown): Promise<void> {
+      const before = snapshot(atomicRouter)
+      const events = await atomicLog.readEvents()
+      const input = (db: DatabaseSync): ToolResultEventInput => ({
+        type: "tool/result", turn: 1, step: 1, toolCallEventId: `source-${name}`, toolCallId: name, blockId: `block-${name}`,
+        result: { status: "success", content: [{ type: "text", text: JSON.stringify(write(db)) }] },
+      })
+      failResult = true
+      await assert.rejects(atomicLog.appendToolResult(input), /无法追加/)
+      assert.deepEqual(snapshot(atomicRouter), before)
+      assert.deepEqual(await atomicLog.readEvents(), events)
+      failResult = false
+      const committed = await atomicLog.appendToolResult(input)
+      assert.notDeepEqual(snapshot(atomicRouter), before)
+      assert.deepEqual(await atomicLog.readEvents(), [...events, ...committed])
+    }
+
+    await verifyAtomicWrite("member-create", (db) => store.createMember(atomicRouter, {
+      name: "Atomic reviewer", description: "Review", identityPrompt: "Review tasks",
+    }, SETTINGS, db))
+    await verifyAtomicWrite("issue-create", (db) => store.publishIssue(atomicRouter, {
+      ...TEXT, type: "task", assignee: "Atomic owner",
+    }, db))
+    await verifyAtomicWrite("issue-update", (db) => store.updateTaskStatus(atomicMember, 0, "in_progress", db))
+    await verifyAtomicWrite("issue-submit", (db) => store.createIssueResult(atomicMember, { ...TEXT, type: "submission", taskId: 0 }, db))
+    await verifyAtomicWrite("issue-manage", (db) => store.manageTask(atomicRouter, 0, { action: "reassign", assignee: "Atomic reviewer" }, db))
+    await verifyAtomicWrite("member-close", (db) => store.closeMember(atomicRouter, "Atomic owner", db))
 
     // T01 发布、收件人、同名成员及身份隔离。
     const r1 = router("delivery")

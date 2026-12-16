@@ -130,6 +130,14 @@ export type TeamToolOutput =
     }
   | { error: AppError }
 
+/**
+ * Commits a synchronous Team write and its rendered result in one event-log transaction.
+ * @param write Business operation executed against the event-log connection.
+ * @returns Business output after the transaction commits.
+ * @throws Error If the operation or the result write fails and the transaction rolls back.
+ */
+export type CommitTeamToolResult = (write: (db: import("node:sqlite").DatabaseSync) => TeamToolOutput) => Promise<TeamToolOutput>
+
 /** 宿主为当前会话绑定的 Team 能力。工具层只依赖此端口。 */
 export interface TeamToolRuntime {
   /** 用于模型暴露和执行鉴权的可信角色。 */
@@ -144,8 +152,9 @@ export interface TeamToolRuntime {
    * 以当前会话身份发起操作。名称解析、记录可见性及状态转换由宿主检查。
    * @param input 通过角色、结构和文本预算检查的业务请求。
    * @param signal 当前工具调用的取消信号。
+   * @param commit 调用方会话的业务写入和结果事务入口。
    * @returns 模型可见的操作结果或业务错误。
    * @throws Error 宿主执行失败时由统一工具入口归一化。
    */
-  execute: (input: TeamToolInput, signal: AbortSignal) => Promise<TeamToolOutput>
+  execute: (input: TeamToolInput, signal: AbortSignal, commit?: CommitTeamToolResult) => Promise<TeamToolOutput>
 }

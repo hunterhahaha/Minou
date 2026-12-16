@@ -66,11 +66,15 @@ async function main(): Promise<void> {
       else if (turn === 1 && step === 2) {
         assert.equal(names.includes(name), false)
         assert.match(JSON.stringify(requestMessages(request).at(-1)), /Loaded 0 tools/)
-        call = { name: "mcp_list_tools", arguments: {} }
+        call = { name: "tool_search", arguments: { query: "calendar schedule event" } }
       } else if (turn === 1 && step === 3) {
+        assert.ok(names.includes(name))
+        assert.match(JSON.stringify(requestMessages(request).at(-1)), /Loaded 1 tools/)
+        call = { name: "mcp_list_tools", arguments: {} }
+      } else if (turn === 1 && step === 4) {
         assert.match(JSON.stringify(requestMessages(request).at(-1)), /Server ID: calendar/)
         call = { name: "mcp_load_tools", arguments: { names: [name] } }
-      } else if ((turn === 1 && step === 4) || (turn > 1 && step === 1)) {
+      } else if ((turn === 1 && step === 5) || (turn > 1 && step === 1)) {
         assert.equal(names.includes(name), true, "下一 Step、Queue 和 Continue 均应看到已载入工具")
         assert.ok(splitSystemMessage(request).tools.find((tool) => tool.name === name)?.inputSchema.properties)
         call = { name, arguments: { value: `turn-${turn}` } }
@@ -135,11 +139,15 @@ async function main(): Promise<void> {
     const events = await resumed.readEvents() as readonly SessionEvent[]
     assert.equal(events.filter((event) => event.type === "approval/request").length, 3)
     const changes = events.filter((event) => event.type === "mcp/tools_added" || event.type === "mcp/tools_removed")
-    assert.equal(changes.length, 1)
-    assert.equal(meta.loadedMcpToolsSeq, changes[0].seq)
-    assert.ok(events.some((event) => event.type === "tool/result" && event.toolCallEventId === changes[0].toolCallEventId && event.seq > changes[0].seq))
+    assert.equal(changes.length, 2)
+    assert.equal(meta.loadedMcpToolsSeq, changes[1].seq)
+    for (const change of changes) {
+      const matching = events.filter((event) => event.type === "tool/result" && event.toolCallEventId === change.toolCallEventId)
+      assert.equal(matching.length, 1)
+      assert.equal(matching[0].seq, change.seq + 1)
+    }
     const results = events.filter((event) => event.type === "tool/result")
-    assert.equal(results.length, 6)
+    assert.equal(results.length, 7)
     for (const result of results) {
       assert.equal(result.result.status, "success")
       const call = events.find((event) => event.eventId === result.toolCallEventId)
@@ -150,7 +158,7 @@ async function main(): Promise<void> {
     assert.equal(fixture.state.calls.every((call) => !Object.hasOwn(call.arguments!, "callDescription")), true)
     assert.deepEqual((JSON.parse(await readFile(statePath, "utf8")) as { mcp: UnifiedToolDefinition[] }).mcp, [])
     assert.equal(global.listToolDefinitions().some((tool) => tool.name === name), false, "全局基础工具列表不能泄露其他 Session 的载入工具")
-    assert.equal(visible.length, 9)
+    assert.equal(visible.length, 10)
     await resumed.updateSettings({ sandboxMode: "auto" })
     const automatic = await resumed.continueSession({ content: MESSAGE })
     await automatic.completion

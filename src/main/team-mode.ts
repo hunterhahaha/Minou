@@ -1,5 +1,6 @@
 /** 桌面 Team 工具宿主与进程级会话调度。 */
 import { randomUUID } from "node:crypto"
+import type { DatabaseSync } from "node:sqlite"
 import type { TeamRuntimeOptions } from "../../runtime/agent/src/session-runtime.ts"
 import { createAbortError, isAbortError } from "../../runtime/error/src/abort.ts"
 import { normalizeError } from "../../runtime/error/src/normalizer.ts"
@@ -8,7 +9,7 @@ import { TeamStore, TeamStoreError, type TeamIdentity } from "../../runtime/sess
 import type { TeamIssue, UnreadIssue } from "../../runtime/session/src/team-issue-types.ts"
 import type { TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 import type { SandboxMode } from "../../runtime/session/src/session-state.ts"
-import type { TeamIssueDetail, TeamToolInput, TeamToolOutput } from "../../runtime/tools/src/team/types.ts"
+import type { CommitTeamToolResult, TeamIssueDetail, TeamToolInput, TeamToolOutput } from "../../runtime/tools/src/team/types.ts"
 import type { HandleSessionCompletionFailure, SessionDispatch } from "./session-ipc.ts"
 import { writeTeamWakeupConfig } from "./config-files.ts"
 import { estimateLocalTokens } from "./token-estimator.ts"
@@ -107,7 +108,7 @@ export class TeamMode {
       tools: (readSettings) => ({
         role: identity.role,
         estimateTokens: estimateLocalTokens,
-        execute: (input, signal) => this.execute(identity, readSettings, input, signal),
+        execute: (input, signal, commit) => this.execute(identity, readSettings, input, signal, commit),
       }),
       readNotifications: (db, limit) => formatNotifications(this.store.consumeUnread(db, identity, limit)),
       ...(identity.role === "router" && { beforeUserTurn: (signal: AbortSignal) => this.recoverMembers(identity, signal) }),
@@ -260,14 +261,25 @@ export class TeamMode {
    * @param readSettings 成员创建所继承的最新模型和权限设置。
    * @param input 已校验的工具请求。
    * @param signal 本次调用的取消信号。
+   * @param commit 调用方会话的原子提交入口。
    * @returns 可供模型显示的结果或业务错误。
    * @throws AbortError 取消时交由统一执行入口处理。
    */
   private async execute(identity: TeamIdentity, readSettings: Parameters<TeamRuntimeOptions["tools"]>[0],
-    input: TeamToolInput, signal: AbortSignal): Promise<TeamToolOutput> {
+    input: TeamToolInput, signal: AbortSignal, commit?: CommitTeamToolResult): Promise<TeamToolOutput> {
     const unavailable = { error: { source: "tool" as const, code: "TEAM_UNAVAILABLE", message: "应用正在退出" } }
     signal.throwIfAborted()
     if (this.exiting) return unavailable
+    const write = async (operation: (db: DatabaseSync) => TeamToolOutput, afterCommit?: () => void | Promise<void>) => {
+      if (!commit) throw new Error("Team tool writes require a session result transaction")
+      const result = await commit((db) => {
+        signal.throwIfAborted()
+        if (this.exiting) return unavailable
+        return operation(db)
+      })
+      if ("data" in result) await afterCommit?.()
+      return result
+    }
     try {
       switch (input.tool) {
         case "issue_list": {
@@ -289,40 +301,51 @@ export class TeamMode {
             : item) } }
         }
         case "issue_create": {
-          const result = input.type === "task" || input.type === "notification"
-            ? this.store.publishIssue(identity, input)
-            : this.store.createIssueResult(identity, input)
-          this.notifyRecipients(identity, result.directedRecipientIds)
-          return { data: { id: result.id } }
+          let recipients: readonly string[] = []
+          return await write((db) => {
+            const result = input.type === "task" || input.type === "notification"
+              ? this.store.publishIssue(identity, input, db)
+              : this.store.createIssueResult(identity, input, db)
+            recipients = result.directedRecipientIds
+            return { data: { id: result.id } }
+          }, () => this.notifyRecipients(identity, recipients))
         }
-        case "issue_update_task": {
-          const task = this.store.updateTaskStatus(identity, input.taskId, input.status)
+        case "issue_update_task": return await write((db) => {
+          const task = this.store.updateTaskStatus(identity, input.taskId, input.status, db)
           return { data: { id: task.id, status: task.status } }
-        }
+        })
         case "issue_manage_task": {
-          const result = this.store.manageTask(identity, input.taskId, input)
-          this.notifyRecipients(identity, result.directedRecipientIds)
-          return { data: { id: result.id, status: input.action === "reassign" ? "todo" : input.status } }
+          let recipients: readonly string[] = []
+          return await write((db) => {
+            const result = this.store.manageTask(identity, input.taskId, input, db)
+            recipients = result.directedRecipientIds
+            return { data: { id: result.id, status: input.action === "reassign" ? "todo" : input.status } }
+          }, () => this.notifyRecipients(identity, recipients))
         }
         case "team_member_list":
           return { data: { members: this.store.listMembers(identity).map(({ name, description, status }) => ({ name, description, status })) } }
         case "team_member_manage": {
           if (input.action === "create") {
             const settings = await readSettings()
-            signal.throwIfAborted()
-            if (this.exiting) return unavailable
-            const id = this.store.createMember(identity, input, settings)
-            this.notifyRecipients(identity, [id])
-            return { data: { name: input.name, status: "idle" } }
+            let id: string
+            return await write((db) => {
+              id = this.store.createMember(identity, input, settings, db)
+              return { data: { name: input.name, status: "idle" } }
+            }, () => this.notifyRecipients(identity, [id]))
           }
-          const member = this.store.closeMember(identity, input.name)
-          const key = sessionKey({ projectId: identity.projectId, sessionId: member.sessionId })
-          this.clearTimer(key)
-          this.pending.delete(key)
-          this.recoveries.get(key)?.controller.abort(new Error("成员已关闭，恢复终止"))
-          try { await this.closeTerminals?.(identity.projectId, member.sessionId) }
-          catch (error) { this.reportFailure({ sessionId: member.sessionId, turn: 0, error }) }
-          return { data: { name: member.name, status: member.status } }
+          let memberId: string
+          return await write((db) => {
+            const member = this.store.closeMember(identity, input.name, db)
+            memberId = member.sessionId
+            return { data: { name: member.name, status: member.status } }
+          }, async () => {
+            const key = sessionKey({ projectId: identity.projectId, sessionId: memberId })
+            this.clearTimer(key)
+            this.pending.delete(key)
+            this.recoveries.get(key)?.controller.abort(new Error("成员已关闭，恢复终止"))
+            try { await this.closeTerminals?.(identity.projectId, memberId) }
+            catch (error) { this.reportFailure({ sessionId: memberId, turn: 0, error }) }
+          })
         }
       }
     } catch (error) {

@@ -582,6 +582,10 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
     ["call-denied", "shell"],
     ["call-cancelled", "edit"],
     ["call-without-approval", "grep"],
+    ["call-atomic", "issue_create"],
+    ["call-dynamic", "mcp_offline_remote"],
+    ["call-permissions", "request_permissions"],
+    ["call-with-existing-result", "read"],
   ].map(([toolCallId, name], index) => {
     const blockId = `1:1:${index}`
     return add({
@@ -611,6 +615,7 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
   const request = (
     approvalId: string,
     end: SessionEvent,
+    permissionScope?: "persistent",
   ): void => {
     assert.equal(end.type, "assistant/block_end")
     if (end.type !== "assistant/block_end" || end.block.type !== "tool_call") throw new Error("unreachable")
@@ -624,6 +629,7 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
       blockId: end.blockId,
       toolName: end.block.name,
       arguments: end.block.arguments,
+      ...(permissionScope && { permissionScope }),
     })
   }
   request("approval-pending", toolEnds[0])
@@ -651,6 +657,16 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
     approvalId: "approval-cancelled",
     decision: "cancelled",
   })
+  request("permission-granted", toolEnds[7], "persistent")
+  add({ type: "approval/result", turn: 1, step: 1, approvalId: "permission-granted", decision: "approved" })
+  request("permission-pending", toolEnds[7], "persistent")
+  const prior = toolEnds[8]
+  assert.equal(prior.type, "assistant/block_end")
+  add({
+    type: "tool/result", turn: 1, step: 1, toolCallEventId: prior.eventId,
+    toolCallId: "call-with-existing-result", blockId: prior.blockId,
+    result: { status: "success", content: [{ type: "text", text: "already saved" }] },
+  })
 
   const state = repairFixture(initial)
   await state.repair()
@@ -659,6 +675,10 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
     appended.map((event) => event.type),
     [
       "approval/result",
+      "approval/result",
+      "tool/result",
+      "tool/result",
+      "tool/result",
       "tool/result",
       "tool/result",
       "tool/result",
@@ -668,16 +688,30 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
       "turn/end",
     ],
   )
-  const recoveryCodes = appended
-    .filter((event): event is Extract<SessionEvent, { type: "tool/result" }> => event.type === "tool/result")
-    .map((event) => event.result.status === "error" ? event.result.error.code : "success")
-  assert.deepEqual(recoveryCodes, [
-    "CANCELLED",
-    "EXECUTION_STATE_UNKNOWN",
-    "APPROVAL_DENIED",
-    "CANCELLED",
-    "EXECUTION_STATE_UNKNOWN",
-  ])
+  const unknown = "The runtime was interrupted during tool execution, and the result could not be saved. The operation may have had side effects. Check the actual state before deciding whether to retry."
+  const cancelled = "The tool call was cancelled during session recovery."
+  const expected = [
+    ["CANCELLED", cancelled],
+    ["EXECUTION_STATE_UNKNOWN", unknown],
+    ["APPROVAL_DENIED", "The tool call was not approved."],
+    ["CANCELLED", cancelled],
+    ["TOOL_RESULT_UNAVAILABLE", "The runtime was interrupted during tool execution, and the result could not be saved. This tool has no side effects. You can call it again to obtain the result."],
+    ["TOOL_EFFECTS_NOT_COMMITTED", "The runtime was interrupted during tool execution, and the result could not be saved. The operation's changes and its result are committed in the same transaction, so this call's changes were not committed. Check the current state before deciding whether to retry."],
+    ["EXECUTION_STATE_UNKNOWN", unknown],
+    ["EXECUTION_STATE_UNKNOWN", unknown],
+  ]
+  const results = appended.filter((event) => event.type === "tool/result")
+  assert.equal(results.length, expected.length)
+  for (const [index, event] of results.entries()) {
+    const [code, message] = expected[index]
+    assert.equal(event.toolCallEventId, toolEnds[index].eventId)
+    assert.deepEqual(event.result, {
+      status: "error", content: [{ type: "text", text: message }], error: { source: "tool", code, message },
+    })
+  }
+  const recovered = [...state.events]
+  await state.repair()
+  assert.deepEqual(state.events, recovered)
 }
 
 /**

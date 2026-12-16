@@ -31,7 +31,7 @@ import type {
 } from "../../model/src/types.ts"
 import { isAppError, RetryableModelStreamError } from "../../model/src/shared.ts"
 import { computeBackoffDelay, RETRY_BASE_DELAY_MS, sleep } from "../../network/src/retry.ts"
-import type { AppendAssistantResponse, AppendSessionEvent, AssistantBlockEndEventInput, AssistantBlockStreamInput } from "../../session/src/events.ts"
+import type { AppendAssistantResponse, AppendSessionEvent, AssistantBlockEndEventInput, AssistantBlockStreamInput, ToolResultEventInput } from "../../session/src/events.ts"
 import { runToolCalls } from "../../tools/src/tool-scheduler.ts"
 import type {
   ExecuteToolCall as ToolRuntimeExecuteToolCall,
@@ -412,6 +412,7 @@ interface ToolRoundParams {
  */
 async function runToolRound(params: ToolRoundParams): Promise<void> {
   const { turn, step, toolCalls, executeTool, content, signal, appendEvent } = params
+  const committedResults = new Set<string>()
 
   /**
    * 工具名决定调度分组，所以交给调度器的每一项都带上它；
@@ -419,15 +420,22 @@ async function runToolRound(params: ToolRoundParams): Promise<void> {
    */
   const stream = runToolCalls(
     toolCalls.map((call) => ({ toolName: call.block.name, call })),
-    ({ call }) =>
-      executeTool(call.block.name, call.block.arguments, {
+    async ({ call }) => {
+      let committed: ToolResult | undefined
+      const result = await executeTool(call.block.name, call.block.arguments, {
         turn,
         step,
         blockId: call.blockId,
         toolCallId: call.block.toolCallId,
         toolCallEventId: call.toolCallEventId,
         signal,
-      }),
+        onResultCommitted: (result) => {
+          committed = result
+          committedResults.add(call.toolCallEventId)
+        },
+      })
+      return committed ?? result
+    },
   )
 
   for await (const { call: scheduled, result } of stream) {
@@ -436,18 +444,27 @@ async function runToolRound(params: ToolRoundParams): Promise<void> {
     /**
      * 关联原调用身份：日志身份由 Agent Loop 写入事件。
      */
-    await appendEvent({
-      type: "tool/result",
-      turn,
-      step,
-      toolCallEventId: call.toolCallEventId,
-      toolCallId: call.block.toolCallId,
-      blockId: call.blockId,
-      result,
-    })
+    if (!committedResults.has(call.toolCallEventId)) {
+      await appendEvent(toolResultEvent({ ...call, toolCallId: call.block.toolCallId }, result))
+    }
 
     content?.push(toToolMessage(call.block.toolCallId, result))
   }
+}
+
+/**
+ * Build the persisted result event for an authoritative tool call.
+ * @param call Original call identity.
+ * @param result Result to persist and return to the model.
+ * @returns Event input with the original call references.
+ * @throws Error If the call has no persisted event identity.
+ */
+export function toolResultEvent(
+  { turn, step, toolCallEventId, toolCallId, blockId }: Pick<ToolCallContext, "turn" | "step" | "toolCallEventId" | "toolCallId" | "blockId">,
+  result: ToolResult,
+): ToolResultEventInput {
+  if (!toolCallEventId) throw new Error("Tool result requires a persisted call event")
+  return { type: "tool/result", turn, step, toolCallEventId, toolCallId, blockId, result }
 }
 
 /**

@@ -46,14 +46,14 @@ export function registerMCPTools(tools: ToolRegistry, renders: RenderRegistry, m
   registerTool<MCPLoadToolsInput, MCPLoadToolsResult>(tools, renders, {
     kind: "builtin", definition: { name: "mcp_load_tools", description: `Load or refresh selected MCP tools by the exact names returned by mcp_list_tools. Already-loaded tools receive current schemas; the returned count includes only newly loaded tools. ${MCP_DISCOVERY_GUIDANCE}`, inputSchema: { type: "object", properties: { names: { type: "array", items: { type: "string" } } }, required: ["names"], additionalProperties: false } },
     validateArguments: (input) => isPlainRecord(input) && Object.keys(input).every((key) => key === "names") && Array.isArray(input.names) && input.names.every((name) => typeof name === "string") ? { success: true, data: { names: input.names as string[] } } : invalid("names 必须是字符串数组。"),
-    execute: (input, context) => load(manager, input.names, context),
-    render: (result) => isError(result) ? renderCommonError(result) : success(`Loaded ${result.loadedCount} MCP tools.`),
+    execute: (input, context) => load(manager, input.names, context, renderLoadedTools),
+    render: renderLoadedTools,
   })
   registerTool<ToolSearchInput, ToolSearchResult>(tools, renders, {
     kind: "builtin", definition: { name: "tool_search", description: `Search MCP tools by Server name, tool name and description using BM25, and automatically load up to eight matches. ${MCP_DISCOVERY_GUIDANCE}`, inputSchema: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"], additionalProperties: false } },
     validateArguments: (input) => isPlainRecord(input) && Object.keys(input).every((key) => key === "query") && typeof input.query === "string" && input.query.trim().length > 0 ? { success: true, data: { query: input.query } } : invalid("query 必须是非空白字符串。"),
-    execute: (input, context) => load(manager, manager.searchTools(input.query), context),
-    render: (result) => isError(result) ? renderCommonError(result) : success(`Loaded ${result.loadedCount} tools.`),
+    execute: (input, context) => load(manager, manager.searchTools(input.query), context, renderSearchResults),
+    render: renderSearchResults,
   })
   const registered = new Set<string>()
   /** Catalog 已完整发布后同步两个表，不直接加入 Session 暴露列表。 */
@@ -84,18 +84,31 @@ export function registerMCPTools(tools: ToolRegistry, renders: RenderRegistry, m
  * @param manager 全局目录和预算计算器。
  * @param names 本批候选。
  * @param context Session 边界。
+ * @param render 与该工具注册时相同的结果整理器，用于构造事务内的结果。
  * @returns 持久化后的新载入数量或错误。
  */
-async function load(manager: MCPManager, names: string[], context: ToolExecutionContext<object>): Promise<MCPLoadToolsResult | AppError> {
+async function load(manager: MCPManager, names: string[], context: ToolExecutionContext<object>,
+  render: (result: MCPLoadToolsResult) => ToolResult): Promise<MCPLoadToolsResult | AppError> {
   if (!context.mcpRuntime) return mcpError("MCP_RUNTIME_MISSING", "当前 Session 缺少 MCP 上下文。")
   if (!context.mcpRuntime.contextWindow) return mcpError("MCP_CONTEXT_WINDOW_MISSING", "当前模型缺少 MCP 预算上下文窗口。")
   try {
     const previous = await context.mcpRuntime.readLoadedTools()
     if (context.signal.aborted) return mcpError("CANCELLED", "MCP 工具载入已取消。")
     const result = manager.loadTools(names, previous, context.mcpRuntime.contextWindow)
-    await context.mcpRuntime.writeLoadedTools(result.loaded, result)
-    return { loadedCount: result.loadedCount }
+    const output = { loadedCount: result.loadedCount }
+    await context.mcpRuntime.writeLoadedTools(result.loaded, { change: result, result: render(output) })
+    return output
   } catch { return mcpError("MCP_LOAD_FAILED", "MCP 工具状态读取或保存失败。") }
+}
+
+/** @param result Explicit load output or error. @returns The model-visible result. */
+function renderLoadedTools(result: MCPLoadToolsResult | AppError): ToolResult {
+  return isError(result) ? renderCommonError(result) : success(`Loaded ${result.loadedCount} MCP tools.`)
+}
+
+/** @param result Search and load output or error. @returns The model-visible result. */
+function renderSearchResults(result: ToolSearchResult | AppError): ToolResult {
+  return isError(result) ? renderCommonError(result) : success(`Loaded ${result.loadedCount} tools.`)
 }
 
 /**

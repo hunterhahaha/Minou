@@ -16,7 +16,7 @@ import { requireProjectId } from "./project-id.ts"
 
 import type {
   AppendAssistantResponse, ContextUpdateEventInput, McpToolChangeInput, SessionEvent, SessionEventInput, TurnStartEvent, TurnStartEventInput,
-  UserMessageEvent, UserMessageEventInput,
+  ToolResultEventInput, UserMessageEvent, UserMessageEventInput,
 } from "./events.ts"
 
 /** 单个 Session 的存储位置和事件身份来源。 */
@@ -64,6 +64,15 @@ export interface FileSessionEventLog {
    * @throws Error 日志不可写或事务失败时抛出。
    */
   appendMcpToolChanges(events: readonly McpToolChangeInput[]): Promise<SessionEvent[]>
+  /**
+   * Commit one tool result together with its database changes or authoritative MCP events.
+   * @param createResult Synchronously applies business changes and returns the result event in the same transaction.
+   * @param changes Ordered MCP changes belonging to this call.
+   * @returns Committed events in order, ending with the tool result.
+   * @throws Error If validation, business writes, or event persistence fail. The transaction rolls back.
+   */
+  appendToolResult(createResult: (db: DatabaseSync) => ToolResultEventInput,
+    changes?: readonly McpToolChangeInput[]): Promise<SessionEvent[]>
   /**
    * 在一个事务内提交新 Turn 的两条首批事件，并按需出队或写入 Team 身份。
    * @param events 按 turn/start、user/message 排列的事件对。
@@ -120,7 +129,7 @@ export interface FileSessionEventLog {
 /** 同一进程、同一 Session 的共享写入队列。 */
 const WRITE_TAILS = new Map<string, Promise<void>>()
 /** 通知消费与其他连接的 Issue 写事务竞争时，等待短暂的数据库写锁。 */
-const TEAM_NOTIFICATION_LOCK_TIMEOUT_MS = 2000
+const SHARED_WRITE_LOCK_TIMEOUT_MS = 2000
 const CREATE_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS session_events (
   project_group_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
@@ -308,7 +317,7 @@ export function createFileSessionEventLog(options: FileSessionEventLogOptions): 
       const input = read(db)
       if (input === undefined) throw emptyNotification
       return write(db, { ...input, origin: "team_issue" })
-    }, TEAM_NOTIFICATION_LOCK_TIMEOUT_MS).catch((error: unknown) => {
+    }, SHARED_WRITE_LOCK_TIMEOUT_MS).catch((error: unknown) => {
       if (error !== emptyNotification) throw error
       return undefined
     })
@@ -333,6 +342,10 @@ export function createFileSessionEventLog(options: FileSessionEventLogOptions): 
       return writeExistingLog((db) => writeEvents(db, inputs, "tail"))
     },
     appendMcpToolChanges: (inputs) => inputs.length === 0 ? Promise.resolve([]) : writeExistingLog((db) => writeEvents(db, inputs, "all")),
+    appendToolResult: (createResult, changes = []) => writeExistingLog((db) => {
+      const result = createResult(db)
+      return writeEvents(db, [...changes, result], changes.length > 0 ? "all" : "tail")
+    }, SHARED_WRITE_LOCK_TIMEOUT_MS),
     appendTurnStartAndUserMessage,
     appendTeamNotification: (turn, read) => writeTeamNotification(read, (db, input) => {
       if (input.type !== "user/message" || !isPositiveSafeInteger(turn) || input.turn !== turn) {

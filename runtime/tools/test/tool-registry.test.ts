@@ -9,9 +9,11 @@ import assert from "node:assert/strict"
 
 import type { AppError } from "../../error/src/types.ts"
 import {
+  BUILTIN_TOOL_NAMES,
   RenderRegistry,
   ToolRegistry,
   registerTool,
+  toolRecoveryEffect,
   type ToolRegistration,
 } from "../src/tool-registry.ts"
 import type { ToolResult } from "../src/types.ts"
@@ -177,6 +179,13 @@ function main(): void {
   testPairedRegistrationAndDefinitions()
   testDuplicatePreflightLeavesBothRegistriesConsistent()
   testNameAndSourceValidation()
+  const atomic = ["mcp_load_tools", "tool_search", "issue_create", "issue_update_task", "issue_manage_task", "team_member_manage"]
+  const readOnly = ["glob", "grep", "read", "skill_load", "memory_list", "memory_read", "mcp_list_tools", "issue_list", "issue_read", "team_member_list"]
+  const unknown = ["write", "edit", "shell", "shell_input", "request_permissions", "memory_write", "web_search", "web_fetch"]
+  assert.deepEqual([...atomic, ...readOnly, ...unknown].sort(), [...BUILTIN_TOOL_NAMES].sort())
+  for (const name of atomic) assert.equal(toolRecoveryEffect(name), "atomic", name)
+  for (const name of readOnly) assert.equal(toolRecoveryEffect(name), "read-only", name)
+  for (const name of [...unknown, "mcp_remote", "unrecognized", "constructor"]) assert.equal(toolRecoveryEffect(name), "unknown", name)
   console.log("tool-registry.test.ts: 注册表断言通过")
 }
 

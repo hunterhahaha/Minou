@@ -39,6 +39,28 @@ export const BUILTIN_TOOL_NAMES = [
 /** Minou 自带工具的稳定名称。 */
 export type BuiltinToolName = (typeof BUILTIN_TOOL_NAMES)[number]
 
+/** Recovery guarantee for a tool call whose result is missing from the event log. */
+type ToolRecoveryEffect = "atomic" | "read-only" | "unknown"
+
+const BUILTIN_RECOVERY_EFFECT = {
+  glob: "read-only", grep: "read-only", read: "read-only", write: "unknown", edit: "unknown",
+  shell: "unknown", shell_input: "unknown", request_permissions: "unknown",
+  skill_load: "read-only", memory_list: "read-only", memory_read: "read-only", memory_write: "unknown",
+  mcp_list_tools: "read-only", mcp_load_tools: "atomic", tool_search: "atomic",
+  web_search: "unknown", web_fetch: "unknown",
+  issue_list: "read-only", issue_read: "read-only", issue_create: "atomic", issue_update_task: "atomic",
+  issue_manage_task: "atomic", team_member_manage: "atomic", team_member_list: "read-only",
+} satisfies Record<BuiltinToolName, ToolRecoveryEffect>
+
+/**
+ * Classify a historical call without depending on the currently connected tool catalog.
+ * @param name Persisted model-facing tool name.
+ * @returns The built-in guarantee, or unknown for dynamic and unrecognized tools.
+ */
+export function toolRecoveryEffect(name: string): ToolRecoveryEffect {
+  return Object.hasOwn(BUILTIN_RECOVERY_EFFECT, name) ? BUILTIN_RECOVERY_EFFECT[name as BuiltinToolName] : "unknown"
+}
+
 /** 动态 MCP 工具在模型侧使用的名称。 */
 export type MCPToolName = `mcp_${string}`
 
