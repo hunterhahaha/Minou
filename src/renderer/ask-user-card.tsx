@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from "react"
+import { IconMessageCircleQuestion } from "@tabler/icons-react"
 import type { AskUserResult, PendingAskUser } from "../../runtime/tools/src/ask-user/types.ts"
 import { errorMessage } from "./session-state.ts"
 
@@ -50,24 +51,29 @@ export function AskUserCard({ request, onAnswer }: AskUserCardProps) {
 
   return <form className="ask-user-card" aria-labelledby={titleId} data-request-id={request.requestId}
     onSubmit={(event) => { event.preventDefault(); void submit("answered") }}>
-    <h3 id={titleId}>{request.question}</h3>
-    {request.options && <fieldset aria-labelledby={titleId} disabled={busy}>
-      {request.options.map(({ label, description }) => <label key={label} className="ask-user-option">
-        <input type={request.multiple ? "checkbox" : "radio"} name={optionsName} checked={selected.includes(label)}
-          onChange={(event) => {
-            const checked = event.currentTarget.checked
-            setSelected((previous) => request.multiple
-              ? checked ? [...previous, label] : previous.filter((item) => item !== label)
-              : [label])
-          }} />
-        <span>{label}{description && <small>{description}</small>}</span>
-      </label>)}
-      {!request.multiple && selected.length > 0 && <button type="button" className="settings-secondary-button" onClick={() => setSelected([])}>清除选择</button>}
-    </fieldset>}
-    <label className="ask-user-input">{request.options ? "补充说明" : "回答"}
-      <textarea rows={2} disabled={busy} value={customInput} onChange={(event) => setCustomInput(event.currentTarget.value)} />
-    </label>
-    {error && <p className="chat-error" role="alert">{error}</p>}
+    <div className="ask-user-body">
+      <h3 className="ask-user-heading" id={titleId}>
+        <span className="ask-user-icon"><IconMessageCircleQuestion size={17} stroke={1.6} aria-hidden="true" /></span>
+        <span>{request.question}</span>
+      </h3>
+      {request.options && <fieldset aria-labelledby={titleId} disabled={busy}>
+        {request.options.map(({ label, description }) => <label key={label} className="ask-user-option">
+          <input type={request.multiple ? "checkbox" : "radio"} name={optionsName} checked={selected.includes(label)}
+            onChange={(event) => {
+              const checked = event.currentTarget.checked
+              setSelected((previous) => request.multiple
+                ? checked ? [...previous, label] : previous.filter((item) => item !== label)
+                : [label])
+            }} />
+          <span>{label}{description && <small>{description}</small>}</span>
+        </label>)}
+        {!request.multiple && selected.length > 0 && <button type="button" className="settings-secondary-button ask-user-clear" onClick={() => setSelected([])}>清除选择</button>}
+      </fieldset>}
+      <label className="ask-user-input">{request.options ? "补充说明" : "回答"}
+        <textarea rows={2} disabled={busy} value={customInput} onChange={(event) => setCustomInput(event.currentTarget.value)} />
+      </label>
+      {error && <p className="chat-error" role="alert">{error}</p>}
+    </div>
     <div className="ask-user-actions">
       <button type="button" className="settings-secondary-button" disabled={busy} onClick={() => void submit("cancelled")}>取消</button>
       <button type="submit" className="settings-primary-button" disabled={busy || (!selected.length && !customInput.trim())}>{busy ? "正在提交…" : "提交回答"}</button>
