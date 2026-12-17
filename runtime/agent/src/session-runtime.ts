@@ -717,15 +717,20 @@ export class SessionRuntime implements SessionRepairPorts {
     const adapter = await this.global.createTurnModelAdapter(structuredClone(model))
     let synchronizationFailure: { error: unknown } | undefined
     const team = this.team?.tools(() => this.sessionState.readSettings())
-    const definitions = this.global.listToolDefinitions()
-      .filter(({ name }) => teamAllowsTool(name, team?.role))
+    /**
+     * 控制同一工具在请求和执行入口中的可用性。
+     * @param name 模型工具名。
+     * @returns 当前会话能否看到并执行该工具。
+     */
+    const allowsTool = (name: string) => name === "update_plan" ? this.team === undefined : teamAllowsTool(name, team?.role)
+    const definitions = this.global.listToolDefinitions().filter(({ name }) => allowsTool(name))
     const requestApproval = (name: string, reason: string, context: ToolExecutionContext<object>) =>
       this.requestToolApproval(name, reason, context, adapter, model)
     return {
       adapter,
       tools: definitions,
       executeTool: async (name, args, context) => {
-        if (!context.signal.aborted && !teamAllowsTool(name, team?.role)) {
+        if (!context.signal.aborted && !allowsTool(name)) {
           const error: AppError = { source: "tool", code: "TEAM_TOOL_FORBIDDEN", message: "当前会话角色不能执行此工具" }
           return { status: "error", error, content: [{ type: "text", text: error.message }] }
         }

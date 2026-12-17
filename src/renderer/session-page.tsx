@@ -1,12 +1,12 @@
 /** 从工作区事件字典派生聊天页面；输入操作仅走 preload 的固定 Session API。 */
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
-import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronRight, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { FileChange, FileReference, SessionEvent, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { stepKey } from "../../runtime/session/src/events.ts"
 import type { ProviderSummary, SandboxMode, SessionSettingsPatch } from "../preload/session-api.ts"
-import { errorMessage, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
+import { errorMessage, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
 import { MarkdownContent } from "./markdown-content.tsx"
 import { ComposerInput } from "./composer-input.tsx"
 import { serializeComposerMessage } from "./composer-message.ts"
@@ -14,6 +14,8 @@ import { ComposerModelPicker } from "./composer-model-picker.tsx"
 
 const usageCountFormat = new Intl.NumberFormat("zh-CN")
 const usagePercentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 })
+/** 计划步骤的状态标签，用于同时提供文字和视觉反馈。 */
+const planStatusLabels = { pending: "待处理", in_progress: "进行中", completed: "已完成" } as const
 /** 文字与链接回调相同的正文复用已渲染的 Markdown。 */
 const TranscriptMarkdown = memo(MarkdownContent)
 
@@ -287,6 +289,8 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   const hasHistory = state.has(key)
   const view = state.view(key)
   const control = view.control
+  const plan = useMemo(() => latestSessionPlan(events), [events])
+  const completedSteps = plan?.filter((item) => item.status === "completed").length
   const usage = useMemo(() => {
     let turns = 0
     let toolCalls = 0
@@ -424,6 +428,19 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
       {control && control.discardedMessages.length > 0 && <section className="queue-list" aria-label="未发送消息">{control.discardedMessages.map((message) =>
         <div key={message.messageId}><span>未发送</span><p>{messageBody(message, projectId, onOpenFile)}</p><button disabled={view.busy || control.phase === "stopping"} onClick={() => void send(message)}>重试发送</button></div>)}</section>}
       {!pendingApproval && view.operationError && <p className="chat-error" role="alert">{view.operationError}</p>}
+      {plan && plan.length > 0 && <details className="session-plan" key={key}>
+        <summary aria-label={`任务，已完成 ${completedSteps} 项，共 ${plan.length} 项`}>
+          <IconChevronRight size={14} aria-hidden="true" />
+          <span>任务</span>
+          <span className="session-plan-count">{completedSteps}/{plan.length}</span>
+        </summary>
+        <ol className="session-plan-steps" role="list">
+          {plan.map(({ step, status }, index) => <li key={index} data-status={status}>
+            <span>{step}</span>
+            <span className="session-plan-status">{planStatusLabels[status]}</span>
+          </li>)}
+        </ol>
+      </details>}
       <div className="composer-anchor" ref={composerRef}>
       {pendingApproval && <section className="approval-popover" role="dialog" aria-modal="false" aria-labelledby="approval-title" tabIndex={-1} ref={approvalRef} key={pendingApproval.approvalId} data-approval-id={pendingApproval.approvalId}>
         <div className="approval-heading"><IconShieldCheck size={19} /><div><span>需要你的确认</span><strong id="approval-title">工具访问需要批准：{pendingApproval.toolName}</strong></div></div>

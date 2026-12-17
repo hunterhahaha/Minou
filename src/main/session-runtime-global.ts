@@ -16,6 +16,7 @@ import { resolveProjectContext } from "./project-context.ts"
 import { estimateLocalTokens } from "./token-estimator.ts"
 import { loadFileAccessState } from "./file-access.ts"
 import { registerTeamTools } from "../../runtime/tools/src/team/index.ts"
+import { registerUpdatePlanTool } from "../../runtime/tools/src/plan/index.ts"
 
 /**
  * 持有应用启动时确定的配置路径、工具注册表和共享进程路由。
@@ -73,6 +74,7 @@ export class SessionRuntimeGlobal {
     registerMCPTools(toolRegistry, renderRegistry, this.mcpManager)
     registerSkillTools(toolRegistry, renderRegistry, this.skillManager)
     registerTeamTools(toolRegistry, renderRegistry)
+    registerUpdatePlanTool(toolRegistry, renderRegistry)
     this.toolExecutor = createExecuteToolCall(toolRegistry, renderRegistry)
   }
 

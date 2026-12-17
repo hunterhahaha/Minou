@@ -134,6 +134,18 @@ async function testMxcEnvironment(): Promise<void> {
 async function main(): Promise<void> {
   testToolDefinitions()
   testRelativeRootDirectory()
+  const runtime = new SessionRuntimeGlobal(paths, new ToolRegistry(), new RenderRegistry())
+  const context = { turn: 1, step: 1, blockId: "block", toolCallId: "call", signal: new AbortController().signal }
+  const activeStep = { step: "Review implementation", status: "in_progress" }
+  const update = (plan: unknown) => runtime.executeTool("update_plan", { plan }, context)
+  assert.equal((await update([activeStep, { step: "Verify", status: "pending" }])).status, "success")
+  assert.equal((await update([])).status, "success")
+  for (const input of [[activeStep, activeStep], [{ ...activeStep, step: " " }], [{ ...activeStep, status: "done" }], null]) {
+    const result = await update(input)
+    assert.equal(result.status === "error" && result.error.code, "INVALID_TOOL_ARGUMENTS")
+  }
+  const cancelled = await runtime.executeTool("update_plan", { plan: [] }, { ...context, signal: AbortSignal.abort() })
+  assert.equal(cancelled.status, "error")
   await testMxcEnvironment()
   console.log("SessionRuntimeGlobal tests passed")
 }

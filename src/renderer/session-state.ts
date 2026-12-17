@@ -2,10 +2,31 @@
 import type { JSONContent } from "@tiptap/core"
 import type { AssistantContentBlock, ModelTextBlock } from "../../runtime/model/src/types.ts"
 import type { SessionEvent, SessionLiveEvent } from "../../runtime/session/src/events.ts"
+import { isUpdatePlanParams, type PlanStep } from "../../runtime/tools/src/plan/types.ts"
 import type { MinouPreloadApi, SessionControl, SessionData, SessionKind, SessionSummary, SessionUpdate } from "../preload/session-api.ts"
 
 /** 联合身份使用 JSON 数组编码。 */
 export type SessionKey = string
+
+/**
+ * 从同一会话的已提交调用和结果中读取当前计划。
+ * @param events 历史与实时消息合并后的会话事件，按持久化序号排列。
+ * @returns 最近成功更新的完整计划，空数组表示已清空，无成功调用时返回 undefined。
+ */
+export function latestSessionPlan(events: readonly SessionLiveEvent[]): readonly PlanStep[] | undefined {
+  const calls = new Map<string, unknown>()
+  let plan: readonly PlanStep[] | undefined
+  for (const event of events) {
+    if (event.type === "assistant/block_end" && event.block.type === "tool_call" && event.block.name === "update_plan") {
+      calls.set(event.eventId, event.block.arguments)
+    } else if (event.type === "tool/result" && event.result.status === "success") {
+      const args = calls.get(event.toolCallEventId)
+      if (isUpdatePlanParams(args)) plan = args.plan
+    }
+  }
+  return plan
+}
+
 /** 摘要、控制快照与操作状态独立于原始历史保存。 */
 export interface SessionView {
   /** 主进程确认的会话角色，用于同步顶部模式。 */

@@ -191,6 +191,9 @@ async function main(): Promise<void> {
         const results = history.events.filter((event) => event.type === "tool/result").filter(({ seq }) => seq > user.seq)
         if (results.length === 0) modelInputs.push(text)
         const names = request.tools.map(({ name }) => name)
+        const usesTeam = history.system.startsWith(ROUTER_PROMPT) || history.system.startsWith(MEMBER_PROMPT)
+        assert.equal(names.includes("update_plan"), !usesTeam)
+        assert.equal(history.system.includes("Use update_plan before starting"), !usesTeam)
         if (history.system.startsWith(ROUTER_PROMPT)) {
           assert.ok(names.includes("issue_create") && names.includes("team_member_manage"))
           assert.match(history.system, /team_member_manage with action "create"/)
@@ -217,7 +220,10 @@ async function main(): Promise<void> {
         }
         let call: { name: string; arguments: object } | undefined
         const create = { name: "team_member_manage", arguments: { action: "create", name: MEMBER_NAME, description: "审查提交", identityPrompt: IDENTITY } }
-        if (text === "start a team") {
+        if (text === "after restart") {
+          if (results.length === 0) call = { name: "update_plan", arguments: { plan: [{ step: "Continue queued work", status: "in_progress" }] } }
+          if (results.length === 1) assert.equal(results[0].isError, false)
+        } else if (text === "start a team") {
           if (results.length === 0) call = { name: create.name, arguments: {} }
           if (results.length === 1) { assert.ok(results[0].isError); call = create }
           if (results.length === 2) { assert.equal(results[1].isError, false); call = create }
@@ -237,6 +243,10 @@ async function main(): Promise<void> {
             call = { name: "write", arguments: {} }
           } else if (results.length === 2) {
             assert.match(results[1].content[0].text, /denied/)
+            call = { name: "update_plan", arguments: { plan: [] } }
+          } else if (results.length === 3) {
+            assert.ok(results[2].isError)
+            assert.match(results[2].content[0].text, /当前会话角色不能执行此工具/)
             call = { name: "issue_create", arguments: { type: "notification", title: "授权请求", content: "request decision", mentions: ["Router"] } }
           }
         } else if (text.includes("request decision") && results.length === 0) {
@@ -265,7 +275,14 @@ async function main(): Promise<void> {
         } else if (text === "role boundary") {
           if (results.length === 0) call = { name: "issue_update_task", arguments: { taskId: firstTaskId, status: "in_progress" } }
           if (results.length === 1) { assert.ok(results[0].isError); call = { name: "shell", arguments: { command: "git status --short" } } }
-          if (results.length === 2) assert.equal(results[1].isError, false)
+          if (results.length === 2) {
+            assert.equal(results[1].isError, false)
+            call = { name: "update_plan", arguments: { plan: [] } }
+          }
+          if (results.length === 3) {
+            assert.ok(results[2].isError)
+            assert.match(results[2].content[0].text, /当前会话角色不能执行此工具/)
+          }
         } else if (userCommand === "prepare issue-only router wake" && results.length === 0) {
           call = { name: "issue_create", arguments: { type: "notification", title: "调度验证", content: "notify router after idle", mentions: [MEMBER_NAME] } }
         } else if (text.includes("notify router after idle") && results.length === 0) {
@@ -325,7 +342,13 @@ async function main(): Promise<void> {
     assert.ok(!modelInputs.includes("stale member queue"))
     assert.ok(!modelInputs.includes("must not rerun"))
     assert.equal(modelInputs.filter((text) => text === "after restart").length, 1)
-    assert.ok((await ordinaryLog.readEvents()).some((event) => JSON.stringify(event).includes(resumedMessage)))
+    const { events: resumedEvents } = await invoke<SessionData>(SESSION_IPC_CHANNELS.getSessionData, "default", ordinary.sessionId)
+    assert.ok(resumedEvents.some((event) => JSON.stringify(event).includes(resumedMessage)))
+    const planCall = resumedEvents.find((event) => event.type === "assistant/block_end" &&
+      event.block.type === "tool_call" && event.block.name === "update_plan")
+    assert.ok(planCall)
+    assert.ok(resumedEvents.some((event) => event.type === "tool/result" &&
+      event.toolCallEventId === planCall.eventId && event.result.status === "success"))
     assert.deepEqual(readProjectWorkspace(paths.workspaceDatabasePath, otherProject).sessions, [])
 
     const team = await invoke<{ sessionId: string; workspaceId: string; turn: number }>(

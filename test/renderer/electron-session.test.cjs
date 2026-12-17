@@ -749,6 +749,60 @@ async function main() {
   const ambiguousSnapshot = await toolSnapshot()
   assert.equal(ambiguousSnapshot.standalone.length, 4, "歧义结果全部保留独立展示")
   assert.equal(ambiguousSnapshot.tools.slice(-3).every(tool => tool.content.length === 1), true, "不把歧义结果挂到任一调用")
+  const plan = [{ step: "核对代码", status: "completed" }, { step: "验证计划", status: "in_progress" }, { step: "交付", status: "pending" }]
+  const planCount = () => evaluate("document.querySelector('.session-plan-count')?.textContent ?? null")
+  /**
+   * 向页面提交一次计划调用，保留结果供测试按时序提交。
+   * @param turn 轮次。
+   * @param step 步骤编号。
+   * @param steps 本次完整计划。
+   * @returns 对应调用的成功结果事件。
+   */
+  async function pushPlanCall(turn, step, steps) {
+    const id = `plan-${turn}-${step}`
+    const eventIndex = mergedToolHistory.length
+    await pushToolEvents(assistantReply(turn, step, id, [{ type: "tool_call", toolCallId: id, name: "update_plan", arguments: { plan: steps } }]))
+    const call = mergedToolHistory[eventIndex]
+    return { ...toolResult(turn, step, id, "Plan updated."), toolCallEventId: call.eventId, blockId: call.blockId }
+  }
+  const firstPlan = await pushPlanCall(4, 2, plan)
+  assert.equal(await planCount(), null, "收到计划调用时先等待结果")
+  await pushToolEvents([firstPlan])
+  await until(async () => await planCount() === "1/3")
+  await evaluate("document.querySelector('.session-plan > summary').focus()")
+  for (const type of ["keyDown", "keyUp"]) window.webContents.sendInputEvent({ type, keyCode: "Space" })
+  await until(() => evaluate("document.querySelector('.session-plan').open"))
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.session-plan-steps > li')].map(li => [li.firstElementChild.textContent, li.lastElementChild.textContent])"),
+    [["核对代码", "已完成"], ["验证计划", "进行中"], ["交付", "待处理"]])
+  window.setContentSize(640, 760)
+  await until(() => evaluate("innerWidth === 640"))
+  assert.equal(await evaluate("(() => { const panel = document.querySelector('.session-plan'); return panel.scrollWidth <= panel.clientWidth && panel.getBoundingClientRect().bottom < document.querySelector('.composer').getBoundingClientRect().top })()"),
+    true, "窄窗口任务列表保持在输入框上方且没有横向溢出")
+  window.setContentSize(1200, 800)
+  await until(() => evaluate("innerWidth === 1200"))
+  const failedPlan = await pushPlanCall(4, 3, [])
+  await pushToolEvents([{ ...failedPlan, result: { status: "error", content: [], error: { source: "tool", code: "TEST", message: "失败" } } }])
+  await pushToolEvents([{ type: "turn/end", turn: 4, reason: "stopped" }])
+  assert.equal(await planCount(), "1/3", "失败调用保留旧计划")
+  const planHistorySession = "plan-history"
+  const toolHistoryFixture = historyFixtures.get(historySession)
+  historyFixtures.set(planHistorySession, { ...toolHistoryFixture, sessionId: planHistorySession,
+    summary: { ...toolHistoryFixture.summary, sessionId: planHistorySession },
+    events: mergedToolHistory.map(event => ({ ...event, sessionId: planHistorySession })),
+    latestSeq: mergedToolHistory.length,
+    control: { ...toolHistoryFixture.control, currentTurn: 4, throughSeq: mergedToolHistory.length } })
+  await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, planHistorySession)))
+  await until(async () => await planCount() === "1/3")
+  await evaluate("location.hash = " + JSON.stringify(route))
+  await until(() => evaluate("document.querySelector('.chat-page')?.dataset.sessionId === " + JSON.stringify(originalSession)))
+  assert.equal(await planCount(), null, "计划按会话隔离")
+  await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, mergedToolSession)))
+  await until(async () => await planCount() === "1/3")
+  await pushToolEvents([{ type: "turn/start", turn: 5, model }])
+  await pushToolEvents([await pushPlanCall(5, 1, [plan[0]])])
+  await until(async () => await planCount() === "1/1")
+  await pushToolEvents([await pushPlanCall(5, 2, [])])
+  await until(async () => await planCount() === null)
   const finalOnlySession = "final-only-display"
   const finalOnlyEvents = [
     { type: "turn/start", turn: 1, model },

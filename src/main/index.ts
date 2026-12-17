@@ -7,6 +7,7 @@
 import { join } from "node:path"
 
 import { SessionRuntime } from "../../runtime/agent/src/session-runtime.ts"
+import { UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
 import type { SessionRuntimeGlobal } from "./session-runtime-global.ts"
 import type { ConfigFilePaths, ValidatedStartupConfig } from "./config-files.ts"
 import { registerModelIpcHandlers } from "./provider-ipc.ts"
@@ -137,7 +138,7 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
       metaDatabasePath: identity?.role === "member" ? eventsPath : options.configPaths.metaDatabasePath,
       systemPrompt: identity?.role === "router" ? ROUTER_PROMPT
         : identity?.role === "member" ? [MEMBER_PROMPT, identity.identityPrompt].filter(Boolean).join("\n\n")
-        : options.sessionRuntime.systemPrompt,
+        : [options.sessionRuntime.systemPrompt, UPDATE_PLAN_PROMPT].join("\n\n"),
       global: options.sessionRuntime.global,
       onStateChanged,
       ...(identity && { team: team.runtime(identity) }),
