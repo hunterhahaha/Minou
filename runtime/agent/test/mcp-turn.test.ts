@@ -48,7 +48,7 @@ async function main(): Promise<void> {
     let step = 0
     return { contextWindow: 128000, maxOutputTokens: 4096, stream: async function* (request, _signal, options) {
       if (options?.retry === false) {
-        reviews.push(String(requestMessages(request)[1].content))
+        reviews.push(String(requestMessages(request).at(-1)?.content))
         yield { type: "block_start", index: 0, blockType: "text" }
         yield { type: "block_end", index: 0, block: { type: "text", text: '{"riskLevel":"medium","approved":true}' } }
         yield { type: "stream_end", completion: "finished" }

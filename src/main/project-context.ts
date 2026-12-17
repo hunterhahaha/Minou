@@ -40,7 +40,7 @@ export interface ProjectContextResolverOptions {
  *
  * @param options `.minou` 根目录与共享 SkillManager。
  * @param projectId IPC 已校验的 UUID 或 default。
- * @returns 当前 Project 的模型可见工作区信息与 baseline 解析函数。
+ * @returns 当前 Project 的默认工作目录、模型可见工作区信息与 baseline 解析函数。
  * @throws Error 当根目录不是绝对路径、Project 目录或 workspace 目录不可用，或数据库中缺少对应项目配置时抛出。
  */
 export function resolveProjectContext(
@@ -70,6 +70,7 @@ export function resolveProjectContext(
 
   return {
     allowedRoots,
+    cwd,
     workspaceInfo: formatWorkspaceInfo(
       workspace,
       projectDirectory,

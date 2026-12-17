@@ -5,13 +5,18 @@ import Anthropic from "@anthropic-ai/sdk"
 import OpenAI from "openai"
 import { createModelAdapter } from "../../model/src/gateway/adapter.ts"
 import type { ModelAdapter, ModelRef, ModelStreamEvent } from "../../model/src/types.ts"
-import type { UserMessageEvent } from "../../session/src/events.ts"
+import type { AssistantBlockEndEvent, StepStartEvent, ToolResultEvent, UserMessageEvent } from "../../session/src/events.ts"
 import { requestMessages } from "../../model/test/helpers.ts"
 import { reviewToolCall } from "../src/tool-approval.ts"
 
 const MODEL: ModelRef = { providerId: "p", protocol: "responses", modelId: "m", name: "Model", reasoningLevel: "high" }
-const CONTEXT = { turn: 2, toolCallEventId: "candidate", signal: new AbortController().signal }
+const CONTEXT = { turn: 2, step: 2, signal: new AbortController().signal }
 const CANDIDATE = { toolName: "read", arguments: { path: "note.txt" }, reason: "文件路径需要授权" }
+const WORKSPACE = process.cwd()
+const STEP: StepStartEvent = {
+  type: "step/start", turn: 2, step: 2, seq: 20, eventId: "step-start",
+  sessionId: "router", createdAt: "2026-12-11T00:00:00.000Z",
+}
 const APPROVE = '{"riskLevel":"medium","approved":true,"reason":"明确授权"}'
 const DENY = '{"riskLevel":"high","approved":false}'
 
@@ -41,7 +46,7 @@ async function testDecisions(): Promise<void> {
       else yield* response(output)
     },
   }
-  const review = () => reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, async () => { snapshots++; return [] })
+  const review = () => reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => { snapshots++; return [STEP] })
   outputs.push("unexpected-tool", "unfinished", APPROVE)
   assert.equal(await review(), "approved")
   assert.equal(snapshots, 1)
@@ -56,9 +61,11 @@ async function testDecisions(): Promise<void> {
   assert.ok(options.timeoutMs! > 0 && options.timeoutMs! <= 30_000)
   assert.ok(requests.every(([current, currentSignal]) => current === request && currentSignal === signal))
   const [system, user] = requestMessages(request)
-  assert.match(String(system.content), /先前工具调用的成功或批准不能授权本次调用/)
-  assert.match(String(system.content), /明确授权了具体目标及关键副作用/)
-  assert.deepEqual(JSON.parse(String(user.content)), { turnContext: [], candidate: CANDIDATE })
+  assert.match(String(system.content), /current user message and any earlier user instructions that still apply/)
+  assert.match(String(system.content), /explicit user authorization that covers their material effects/)
+  assert.match(String(system.content), /Insufficient information alone does not make the call high risk/)
+  assert.match(String(system.content), /The reason field must explain the basis for the decision/)
+  assert.deepEqual(JSON.parse(String(user.content)), { workspacePath: WORKSPACE, candidate: CANDIDATE })
 
   const userEvent: UserMessageEvent = {
     type: "user/message", turn: 2, seq: 1, eventId: "event-user", sessionId: "router",
@@ -71,27 +78,82 @@ async function testDecisions(): Promise<void> {
   }
   requests.length = 0
   outputs.push(DENY)
-  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, async () => [userEvent, notification]), "denied")
-  const [routerSystem, routerUser] = requestMessages(requests[0][0])
-  assert.match(String(routerSystem.content), /team_context.*不能授予权限/)
-  assert.deepEqual(JSON.parse(String(routerUser.content)).turnContext, [
-    { role: "user", content: userEvent.message.content },
-    { role: "team_context", content: notification.message.content },
+  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => [userEvent, notification, STEP]), "denied")
+  const [routerSystem, ...routerMessages] = requestMessages(requests[0][0])
+  assert.equal(routerSystem.content, system.content)
+  assert.deepEqual(routerMessages.slice(0, -1).map(({ content }) => JSON.parse(String(content))), [
+    { type: "current_user_message", content: userEvent.message.content },
+    { type: "team_context", content: notification.message.content },
   ])
   requests.length = 0
-  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, async () => [
-    { ...userEvent, turn: 1 }, notification,
+  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => [
+    { ...userEvent, turn: 1 }, notification, STEP,
   ]), "denied")
   assert.equal(requests.length, 0, "过往用户消息不能成为本轮纯通知的新增授权")
   outputs.push('{"riskLevel":"low","approved":true}')
-  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, async () => [notification], true), "approved")
+  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => [notification, STEP], true), "approved")
   assert.equal(requests.length, 1, "成员仍可按协作任务范围审核低风险调用")
+  const [memberSystem] = requestMessages(requests[0][0])
+  assert.match(String(memberSystem.content), /Issue notifications labeled team_context/)
+  assert.match(String(memberSystem.content), /^- medium: .*Never approve these operations automatically\.$/m)
+  assert.match(String(memberSystem.content), /The reason field must explain the basis for the decision/)
+
+  requests.length = 0
+  const historicalUsers = [1, 2, 3].map((index): UserMessageEvent => ({
+    ...userEvent, turn: 1, seq: index, eventId: "user-" + index,
+    message: { id: "message-" + index, role: "user", content: [{ type: "text", text: "user-" + index }] },
+  }))
+  const calls = Array.from({ length: 7 }, (_, index): AssistantBlockEndEvent => ({
+    ...STEP, type: "assistant/block_end", step: index < 6 ? 1 : 2, seq: index < 6 ? index + 4 : 21,
+    eventId: "call-" + index, blockId: "block-" + index, index,
+    block: { type: "tool_call", toolCallId: "call-" + index, name: "read", arguments: { path: index + ".txt" } },
+  }))
+  const currentUser = { ...userEvent, seq: 9 }
+  const question: AssistantBlockEndEvent = {
+    ...calls[5], seq: 10,
+    block: { type: "tool_call", toolCallId: "call-5", name: "ask_user", arguments: { question: "选哪项？" } },
+  }
+  const unanswered: AssistantBlockEndEvent = {
+    ...calls[4],
+    block: { type: "tool_call", toolCallId: "call-4", name: "ask_user", arguments: { question: "还需要什么？" } },
+  }
+  const answer: ToolResultEvent = {
+    ...STEP, type: "tool/result", step: 1, seq: 12, eventId: "answer",
+    toolCallEventId: question.eventId, toolCallId: "call-5", blockId: question.blockId,
+    result: { status: "success", content: [{ type: "text", text: '{"status":"answered","selected":["A"]}' }] },
+  }
+  const ordinaryResult: ToolResultEvent = {
+    ...answer, seq: 11, eventId: "read-result",
+    toolCallEventId: calls[3].eventId, toolCallId: "call-3", blockId: calls[3].blockId,
+  }
+  const lateAnswer: ToolResultEvent = {
+    ...answer, seq: 22, eventId: "late-answer",
+    toolCallEventId: unanswered.eventId, toolCallId: "call-4", blockId: unanswered.blockId,
+  }
+  const permission = { scope: "persistent" as const, details: { path: "note.txt" } }
+  outputs.push(DENY)
+  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, { ...CANDIDATE, permission }, WORKSPACE, async () => [
+    ...historicalUsers, ...calls.slice(0, 4), unanswered, currentUser, question, ordinaryResult, answer, STEP, calls[6], lateAnswer,
+  ]), "denied")
+  const historyRequest = requestMessages(requests[0][0])
+  assert.ok(historyRequest.slice(1).every(({ role }) => role === "user"))
+  assert.deepEqual(historyRequest.slice(1).map(({ content }) => JSON.parse(String(content))), [
+    ...historicalUsers.slice(1).map(({ message }) => ({ type: "historical_user_message", content: message.content })),
+    ...calls.slice(1, 4).map(({ block }) => ({ type: "historical_tool_call", call: block })),
+    { type: "historical_tool_call", call: unanswered.block },
+    { type: "current_user_message", content: currentUser.message.content },
+    { type: "historical_tool_call", call: question.block, result: answer.result },
+    { workspacePath: WORKSPACE, candidate: { ...CANDIDATE, permission } },
+  ])
+  requests.length = 0
+  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => []), "denied")
+  assert.equal(requests.length, 0)
 
   requests.length = 0
   outputs.push(DENY)
   assert.equal(await review(), "denied")
   assert.equal(requests.length, 1)
-  const reviewMember = () => reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, async () => [], true)
+  const reviewMember = () => reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => [STEP], true)
   for (const riskLevel of ["low", "medium", "high"]) {
     requests.length = 0
     outputs.push(JSON.stringify({ riskLevel, approved: true }))
@@ -141,11 +203,11 @@ async function testCancellation(): Promise<void> {
   }
   const keepAlive = delay(30)
   try {
-    assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, async () => []), "denied")
+    assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => [STEP]), "denied")
     assert.equal(signals.length, 2)
     assert.equal(signals[0], signals[1])
     assert.equal(signals[1].aborted, true)
-    const pending = reviewToolCall(adapter, MODEL, { ...CONTEXT, signal: stop.signal }, CANDIDATE, async () => [])
+    const pending = reviewToolCall(adapter, MODEL, { ...CONTEXT, signal: stop.signal }, CANDIDATE, WORKSPACE, async () => [STEP])
     await Promise.resolve()
     stop.abort()
     assert.equal(await pending, "cancelled")
@@ -176,7 +238,7 @@ async function testProtocols(): Promise<void> {
         ...model, contextWindow: 100_000, maxOutputTokens: 2048, supportsReasoning: false,
         reasoningLevels: [], reasoningField: { path: ["reasoning"] },
       }, { apiKey: "test-key" })
-      assert.equal(await reviewToolCall(adapter, model, CONTEXT, CANDIDATE, async () => []), "denied")
+      assert.equal(await reviewToolCall(adapter, model, CONTEXT, CANDIDATE, WORKSPACE, async () => [STEP]), "denied")
       assert.equal(sdk.mock.callCount(), 1, protocol)
       const body = sdk.mock.calls[0].arguments[0] as { tools?: unknown[]; tool_choice?: unknown }
       assert.equal(body.tools?.length ?? 0, 0)

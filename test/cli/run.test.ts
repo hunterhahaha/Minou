@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite"
 import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { initializeConfigFilesSnapshot, writeMcpServers, writeShellSettings } from "../../src/main/config-files.ts"
 import { resolveShell } from "../../runtime/tools/src/process/pwsh.ts"
+import { canonicalPath } from "../../runtime/tools/src/filesystem/index.ts"
 import { saveModel, saveProvider, setProviderApiKey } from "../../src/main/provider-store.ts"
 import { createMCPTestServer, testTool } from "../../runtime/mcp/test/helpers.ts"
 import { readSessionMeta } from "../../runtime/session/src/meta-store.ts"
@@ -303,6 +304,7 @@ async function main(): Promise<void> {
       assert.equal(events.find((event) => event.type === "tool/result").toolCallEventId, block.eventId)
       assert.equal(events.at(-1).type, "turn/end")
     }
+    const approvalPath = await canonicalPath(outside)
     for (const approved of [true, false]) {
       await rm(outside, { force: true })
       const auto = await run(["--reasoning-level", "high", "--sandbox-mode", "auto", ...(approved ? [] : ["--auto-approve-groups", "file"])], (body, attempt, response) => {
@@ -315,7 +317,12 @@ async function main(): Promise<void> {
           const review = JSON.parse(body.messages.at(-1)!.content)
           assert.equal(review.candidate.toolName, "write")
           assert.equal(review.candidate.arguments.path, outside)
-          assert.equal(review.turnContext[0].role, "user")
+          assert.equal(review.candidate.arguments.content, "reviewed write")
+          assert.equal(review.candidate.reason, approvalPath)
+          assert.equal(review.workspacePath, workspace)
+          assert.deepEqual(body.messages.slice(1, -1).map(({ role, content }) => ({ role, ...JSON.parse(content) })), [
+            { role: "user", type: "current_user_message", content: [{ type: "text", text: "fixture task" }] },
+          ])
           reply(response, [], JSON.stringify({ riskLevel: "low", approved }))
         } else reply(response)
       })

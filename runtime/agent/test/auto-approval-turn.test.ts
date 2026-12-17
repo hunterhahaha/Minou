@@ -34,14 +34,15 @@ async function main(): Promise<void> {
     loadAccess: (projectId, sessionId) => loadFileAccessState(paths, projectId, sessionId) })
   const global = new SessionRuntimeGlobal(paths, tools, renders)
   let turns = 0
-  const reviews: { turnContext: unknown[]; candidate: { toolName: string; arguments: unknown; reason: string } }[] = []
+  const reviews: { history: unknown[]; workspacePath: string; candidate: { toolName: string; arguments: unknown; reason: string } }[] = []
   global.createTurnModelAdapter = async () => {
     const turn = ++turns
     let steps = 0
     return { contextWindow: 128_000, maxOutputTokens: 4096, reasoningLevels: ["none", "high"], stream: async function* (request, _signal, options) {
       if (options?.retry === false) {
-        const input = JSON.parse(String(requestMessages(request)[1].content)) as (typeof reviews)[number]
-        reviews.push(input)
+        const messages = requestMessages(request)
+        const input = JSON.parse(String(messages.at(-1)?.content))
+        reviews.push({ ...input, history: messages.slice(1, -1).map(({ content }) => JSON.parse(String(content))) })
         const approved = reviews.length === 1
         const text = JSON.stringify({ riskLevel: approved ? "low" : "medium", approved })
         yield { type: "block_start", index: 0, blockType: "text" }
@@ -84,7 +85,7 @@ async function main(): Promise<void> {
     await writeFile(inside, "inside-result")
     await writeFile(outside, "outside-result")
     await writeFile(pending, "pending-result")
-    const old = await initial.startNewSession({ content: [{ type: "text", text: "excluded-previous-turn" }], model: MODEL })
+    const old = await initial.startNewSession({ content: [{ type: "text", text: "上一轮用户请求" }], model: MODEL })
     await old.completion
     await initial.updateSettings({ sandboxMode: "auto" })
     initial.close()
@@ -102,12 +103,13 @@ async function main(): Promise<void> {
     assert.deepEqual(reviews.map(({ candidate }) => candidate.toolName), ["read", "read", "shell", "shell"])
     assert.equal((reviews[0].candidate.arguments as { path: string }).path, outside)
     assert.equal(reviews[0].candidate.reason, `文件路径需要授权：${await canonicalPath(outside)}`)
-    const firstContext = JSON.stringify(reviews[0].turnContext)
-    for (const expected of ["本轮用户授权", "本轮助手正文", "call-0", "inside-result"]) assert.ok(firstContext.includes(expected), expected)
-    for (const excluded of ["excluded-", "call-1", "call-2", "call-3", "outside-result", "pending.txt"]) {
-      assert.ok(!firstContext.includes(excluded), excluded)
+    for (const review of reviews) {
+      assert.equal(review.workspacePath, workspace)
+      assert.deepEqual(review.history, [
+        { type: "historical_user_message", content: [{ type: "text", text: "上一轮用户请求" }] },
+        { type: "current_user_message", content: [{ type: "text", text: "本轮用户授权" }] },
+      ])
     }
-    assert.match(JSON.stringify(reviews[1].turnContext), /outside-result/)
     const events = await resumed.readEvents() as SessionEvent[]
     assert.equal(events.some((event) => event.type.startsWith("approval/")), false)
     const results = events.filter((event) => event.type === "tool/result")

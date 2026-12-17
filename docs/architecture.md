@@ -156,7 +156,7 @@ Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 nod
 
 桌面的 `window.minou` 经可信 IPC 读取和保存 MXC 环境设置。`SessionRuntimeGlobal` 在 V2 配置文件写入成功后更新生效快照，Shell 和 PTY 在构造新 MXC 请求时读取它。默认模式省略 `ContainerRequest.environment`，使用 SDK 后端默认环境，Windows 上为用户环境块。继承模式复制启动时的宿主进程环境，完成平台和终端设置后，按完整变量名忽略大小写排除内置及用户追加项，再交给 SDK，关闭默认环境合并。内置项为 `NODE_REPL_AUTH_TOKEN`、`CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN`、`CODEX_GUARDIAN_DECISIONS_API_KEY`、`OPENAI_IDENTITY_TOKEN_FILE`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GITHUB_TOKEN` 和 `GH_TOKEN`。已启动的 PTY 继续使用创建时的环境。
 
-桌面「自动审核」沿用工作区读写的权限边界。路径及网络的显式申请进入审批时，[SessionRuntime](../runtime/agent/src/session-runtime.ts) 按原顺序分流到[独立模型审核](../runtime/agent/src/tool-approval.ts)。审核复用本轮 Adapter、模型和标题请求的低思考档位选择，只发送本轮用户消息、助手正文、已有结果的工具调用及其文本结果，以及单列的待审调用，不提供可调用工具。高风险必须拒绝。无效输出最多重试两次，模型请求失败或从取得审批槽位起 30 秒内无有效决定时拒绝，用户停止则取消。自动审核不发布人工审批事件，仍由 Loop 写入工具结果。显式 `unrestricted` 走人工审批；成员的只读记录无审批入口，因此该模式对成员返回拒绝。
+桌面「自动审核」沿用工作区读写的权限边界。路径及网络的显式申请进入审批时，[SessionRuntime](../runtime/agent/src/session-runtime.ts) 按原顺序分流到[独立模型审核](../runtime/agent/src/tool-approval.ts)。桌面和 CLI 共用审核请求组装，复用本轮 Adapter、模型和标题请求的低思考档位选择，不提供可调用工具。审核器从当前 Step 开始之前已提交的有序事件中取最近三条用户消息与最近五次工具调用，按事件顺序分别发送为带来源标记的用户消息。历史工具调用只发送调用数据，ask_user 例外，它将已提交的对应工具结果附在同一条消息中。末条消息提供工作区绝对路径、待审工具名、完整的已校验参数与触发审批的原因。桌面逐项审核时也传当前权限项及其范围。普通审核提示词要求结合当前用户请求和审核上下文中仍适用的历史用户指令判断授权。Team 成员的提示词依据协作任务范围和现有权限审核低风险操作。仅由协作通知触发的 Router 审核仍在发出模型请求前拒绝。高风险必须拒绝。无效输出最多重试两次，模型请求失败或从取得审批槽位起 30 秒内无有效决定时拒绝，用户停止则取消。自动审核不发布人工审批事件，仍由 Loop 写入工具结果。显式 `unrestricted` 走人工审批；成员的只读记录无审批入口，因此该模式对成员返回拒绝。
 
 `read` 每行最多返回 2,000 个 UTF-16 单元，续读边界保留 Unicode 代理对。遇到超长行时结束当前页，并给出同一行的 `nextOffset` 和 `nextColumn`。模型可按提示传入 `offset` 和 `column` 继续读取。`column` 从 1 开始，仅作用于起始行，越过行尾或落在代理对内部会报错。因行数或 50 KiB 文本预算停止时，可从下一条未读取行继续。
 

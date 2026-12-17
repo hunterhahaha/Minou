@@ -983,7 +983,8 @@ export class SessionRuntime implements SessionRepairPorts {
       const approvalArguments = permission?.details ?? context.validatedArguments
       if (permission?.scope === "unrestricted" && teamMember) return "denied"
       if (permission?.scope !== "unrestricted" && (teamMember || sandboxMode === "auto")) {
-        return await reviewToolCall(adapter, model, context, { toolName, arguments: approvalArguments, reason },
+        return await reviewToolCall(adapter, model, context,
+          { toolName, arguments: context.validatedArguments, reason, permission }, this.projectContext.cwd,
           async () => validateEventLog(this.sessionId, await this.eventLog.readEvents(), teamMember), teamMember)
       }
       const approvalId = randomUUID()

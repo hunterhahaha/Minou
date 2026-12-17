@@ -458,7 +458,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         toolName: name, arguments: context.validatedArguments })
       let decision: ApprovalDecision
       if (mode === "auto") {
-        decision = await reviewToolCall(adapter, selectedModel, context, { toolName: name, arguments: context.validatedArguments, reason },
+        decision = await reviewToolCall(adapter, selectedModel, context, { toolName: name, arguments: context.validatedArguments, reason }, workspace,
           async () => await log.readEvents() as SessionEvent[])
       } else {
         const args = context.validatedArguments
