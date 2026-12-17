@@ -26,8 +26,8 @@ async function main(): Promise<void> {
     { name: "read", arguments: { path: outside } },
     { name: "read", arguments: { path: pending } },
     { name: "write", arguments: { path: join(workspace, "write.txt"), content: "direct write" } },
-    { name: "shell", arguments: { command: "Write-Output offline" } },
-    { name: "shell", arguments: { tty: true, command: "Write-Output offline" } },
+    { name: "shell", arguments: { command: "minou-unrecognized-command" } },
+    { name: "shell", arguments: { tty: true, command: "minou-unrecognized-command" } },
   ]
   const tools = new ToolRegistry(), renders = new RenderRegistry()
   registerFileTools(tools, renders, { rgPath: bundledRipgrepPath(process.cwd()),

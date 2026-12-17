@@ -455,7 +455,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const approvalId = randomUUID()
       await appendEvent({ type: "approval/request", turn: context.turn, step: context.step, approvalId,
         toolCallEventId: context.toolCallEventId, toolCallId: context.toolCallId, blockId: context.blockId,
-        toolName: name, arguments: context.validatedArguments })
+        toolName: name, arguments: context.validatedArguments, reason })
       let decision: ApprovalDecision
       if (mode === "auto") {
         decision = await reviewToolCall(adapter, selectedModel, context, { toolName: name, arguments: context.validatedArguments, reason }, workspace,

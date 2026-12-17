@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto"
 import { ToolOutputStore } from "../process/output-store.ts"
-import { resolveShell } from "../process/pwsh.ts"
+import { resolveShell, type ResolvedShell } from "../process/pwsh.ts"
 import { processException } from "../process/access.ts"
 import type { ProcessToolRuntimeContext } from "../types.ts"
 import { startShell, type ShellStart, type ShellProcess } from "./backend.ts"
@@ -11,6 +11,8 @@ interface Launch {
   /** 所属会话及输出目录。 */ runtime: ProcessToolRuntimeContext
   /** 初始工作目录。 */ cwd: string
   /** 已批准的启动权限。 */ access?: ShellStart["sandbox"]
+  /** 已用于权限判断的解释器。 */ shell?: ResolvedShell
+  /** 是否使用免审批命令的隔离环境。 */ constrained?: boolean
 }
 
 /** 回调捕获记录本身，编号复用时不查表更新新记录。 */
@@ -70,9 +72,14 @@ export class ShellRouter {
   /** @returns 当前解释器说明。无效配置不阻塞其他工具的注册。 */
   describe(): string {
     try {
-      const shell = resolveShell(this.settings().shellPath)
+      const shell = this.resolveShell()
       return `System shell: ${shell.kind} (${shell.path}).`
     } catch { return "System shell unavailable. Check Shell settings." }
+  }
+
+  /** @returns 本次权限判断选中的解释器；配置失效时抛错。 */
+  resolveShell(): ResolvedShell {
+    return resolveShell(this.settings().shellPath)
   }
 
   /**
@@ -88,7 +95,7 @@ export class ShellRouter {
     const opening = this.queue.then(async () => {
       if (signal.aborted || this.stopping) throw cancelled()
       const { shellPath, shellTimeoutMs } = this.settings()
-      const shell = resolveShell(shellPath)
+      const shell = launch.shell ?? resolveShell(shellPath)
       const { projectId, sessionId, outputDirectory } = launch.runtime
       const store = new ToolOutputStore(outputDirectory, toolCallId)
       if (this.entries.size >= 32) {
@@ -115,7 +122,7 @@ export class ShellRouter {
       }
       try {
         entry.process = await this.start({
-          shell, tty: input.tty, command: input.command, cwd: launch.cwd, sandbox: launch.access,
+          shell, tty: input.tty, command: input.command, cwd: launch.cwd, sandbox: launch.access, constrained: launch.constrained,
           readMxcEnvironment: this.environment,
           onData: (data, stream, encoding) => {
             if (entry.removed || entry.closed || entry.failure || store.exceeded) return

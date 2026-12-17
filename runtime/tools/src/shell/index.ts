@@ -1,11 +1,13 @@
-import { authorizeProcess, authorizeSandboxedProcess, processError, processException, type LoadProcessAccess } from "../process/access.ts"
+import { approveProcessCommand, authorizeProcess, authorizeSandboxedProcess, processError, processException, type LoadProcessAccess } from "../process/access.ts"
+import { isDeepStrictEqual } from "node:util"
 import { isPlainRecord, registerTool, type RenderRegistry, type ToolRegistry } from "../tool-registry.ts"
 import { renderShell } from "../render/process.ts"
-import type { MxcBackend } from "../security/mxc.ts"
-import { executionPermissionProperties, readExecutionPermission } from "../security/permissions.ts"
+import type { MxcBackend, MxcProcessAccess } from "../security/mxc.ts"
+import { executionPermissionProperties, readExecutionPermission, workspacePermissions } from "../security/permissions.ts"
 import type { ToolExecutionContext } from "../types.ts"
 import type { ShellRouter } from "./router.ts"
 import type { ShellInput, ShellInteraction, ShellResult } from "./types.ts"
+import { commandApprovalReason } from "./command-approval.ts"
 export * from "./types.ts"
 export * from "./router.ts"
 export * from "./backend.ts"
@@ -67,10 +69,31 @@ export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry,
     async execute(input, context) {
       try {
         if (!allowed(context, input.tty)) throw processException("SHELL_FORBIDDEN", "当前会话未允许此 Shell 类别")
+        const shell = router.resolveShell()
+        const inspect = shell.kind === "bash" || shell.kind === "pwsh" || shell.kind === "powershell"
+        /** 根据本次启动策略判断完整命令。 */
+        const check = async (state: ReturnType<LoadProcessAccess>, access?: MxcProcessAccess) => {
+          const policy = access?.policy ?? await workspacePermissions(
+            state.sandboxMode, state.roots ?? [state.cwd], state.permissions ?? { paths: [], network: false },
+          )
+          return commandApprovalReason(shell.kind, input.command, input.tty, state.cwd, policy, access !== undefined)
+        }
         const launch = sandbox === undefined
-          ? await authorizeProcess("shell", context, loadAccess)
+          ? await authorizeProcess("shell", context, loadAccess, inspect ? check : undefined)
           : await authorizeSandboxedProcess("shell", input.command, input.execution, context, loadAccess, sandbox, input.tty)
-        return await router.execute(input, launch, context.toolCallId, context.signal)
+        let constrained = "constrained" in launch && launch.constrained === true
+        if (inspect && sandbox !== undefined && input.execution.mode !== "unrestricted") {
+          const { runtime, cwd } = launch
+          const state = loadAccess(runtime.projectId, runtime.sessionId)
+          const access = "access" in launch ? launch.access : undefined
+          const reason = await check({ ...state, cwd }, access)
+          constrained = reason === false
+          if (reason !== false) await approveProcessCommand("shell", reason, context)
+          if (!isDeepStrictEqual(state, loadAccess(runtime.projectId, runtime.sessionId))) {
+            throw processException("SHELL_ACCESS_CHANGED", "命令检查期间会话权限或工作目录发生变化，请重新发起调用")
+          }
+        }
+        return await router.execute(input, { ...launch, shell, constrained }, context.toolCallId, context.signal)
       } catch (error) { return processError(error, "SHELL_EXECUTION_FAILED") }
     }, render: renderShell,
   })

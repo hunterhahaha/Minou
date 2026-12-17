@@ -1,4 +1,5 @@
 import { homedir } from "node:os"
+import { isDeepStrictEqual } from "node:util"
 import { canonicalPath } from "../filesystem/index.ts"
 import type { SandboxMode } from "../../../session/src/session-state.ts"
 import type { ToolExecutionContext, ProcessToolRuntimeContext } from "../types.ts"
@@ -29,16 +30,29 @@ export interface ProcessAccessState {
 export type LoadProcessAccess = (projectId: string, sessionId: string) => ProcessAccessState
 
 /**
- * 验证 Runtime 进程上下文，按当前沙箱模式等待顺序审批，并在执行前再次读取配置和取消状态。Full Access 不需要审批，其他模式需要一次明确批准。
+ * 验证原生进程上下文，根据命令免审结论或现有会话权限等待审批。
  * @param name - 当前请求执行的进程工具名称，用于审批记录和原因说明。
  * @param context - 已检查的业务参数、调用身份、取消信号和 Runtime 注入资源。
  * @param load - 从数据库读取当前权限与工作目录的端口。
+ * @param commandApproval Bash 或 PowerShell 的免审判定；false 表示可使用受限启动环境直接执行。
  * @returns Runtime 控制的 Session 资源和最新读取的工作目录。
  * @throws Error - 上下文缺失、审批拒绝、取消或配置读取失败；业务工具负责转换为 AppError。
  */
-export async function authorizeProcess(name: string, context: ToolExecutionContext<object>, load: LoadProcessAccess): Promise<{ runtime: ProcessToolRuntimeContext; cwd: string }> {
+export async function authorizeProcess(name: string, context: ToolExecutionContext<object>, load: LoadProcessAccess,
+  commandApproval?: (state: ProcessAccessState) => Promise<string | false>,
+): Promise<{ runtime: ProcessToolRuntimeContext; cwd: string; constrained?: boolean }> {
   const runtime = context.processRuntime
   if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
+  if (commandApproval) {
+    const state = load(runtime.projectId, runtime.sessionId)
+    const reason = await commandApproval(state)
+    if (reason !== false) await approveProcessCommand(name, reason, context)
+    if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
+    if (!isDeepStrictEqual(state, load(runtime.projectId, runtime.sessionId))) {
+      throw processException("SHELL_ACCESS_CHANGED", "命令检查期间会话权限或工作目录发生变化，请重新发起调用")
+    }
+    return { runtime, cwd: state.cwd, constrained: reason === false }
+  }
   let approved = false
   for (let attempt = 0; attempt < 2; attempt++) {
     const state = load(runtime.projectId, runtime.sessionId)
@@ -50,6 +64,22 @@ export async function authorizeProcess(name: string, context: ToolExecutionConte
   }
   if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
   return { runtime, cwd: load(runtime.projectId, runtime.sessionId).cwd }
+}
+
+/**
+ * 等待完整命令的审批，保留拒绝和取消的区别。
+ * @param name 工具名称。
+ * @param reason 完整命令不能使用免审批规则的原因。
+ * @param context 原始调用身份、已校验参数和取消信号。
+ * @throws Error 审批被拒绝或调用已取消。
+ */
+export async function approveProcessCommand(name: string, reason: string, context: ToolExecutionContext<object>): Promise<void> {
+  const runtime = context.processRuntime
+  if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
+  if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
+  const decision = await runtime.requestApproval(name, reason, context)
+  if (decision === "cancelled" || context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
+  if (decision !== "approved") throw processException("APPROVAL_DENIED", "进程操作未获批准")
 }
 /**
  * 解析桌面 Shell 或 PTY 新建的启动方式。只在模型显式选择相应执行模式时发起审批。

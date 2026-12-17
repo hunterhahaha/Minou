@@ -2291,8 +2291,11 @@ async function repairApprovalsAndToolResults(
         corrupted(sessionId, `approval/request 与 tool_call 不匹配：${event.approvalId}`)
       }
       const previous = requestsByCall.get(event.toolCallEventId)
-      if (requestsByApproval.has(event.approvalId) || (previous && (!event.permissionScope || event.permissionScope === "unrestricted" ||
-          previous.permissionScope !== event.permissionScope || !decisions.has(previous.approvalId)))) {
+      const commandAfterTemporary = event.toolName === "shell" && event.permissionScope === undefined &&
+        previous?.permissionScope === "temporary"
+      if (requestsByApproval.has(event.approvalId) || (previous && (!decisions.has(previous.approvalId) ||
+          (!commandAfterTemporary && (!event.permissionScope || event.permissionScope === "unrestricted" ||
+            previous.permissionScope !== event.permissionScope))))) {
         corrupted(sessionId, `approval/request 重复：${event.approvalId}`)
       }
       requestsByCall.set(event.toolCallEventId, event)

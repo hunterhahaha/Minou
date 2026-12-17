@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { finished } from "node:stream/promises"
+import { delimiter, dirname, join } from "node:path"
 import { mxcRequest, type MxcProcessAccess } from "../security/mxc.ts"
 import type { MxcEnvironmentConfig } from "../security/mxc-environment-config.ts"
 import { resolveShellRunner, type ResolvedShell } from "../process/pwsh.ts"
@@ -18,6 +19,8 @@ export interface ShellStart {
   cwd: string
   /** 已批准的 MXC 隔离范围，缺省使用系统原生后端。 */
   sandbox?: MxcProcessAccess
+  /** 免审批命令使用固定命令搜索范围，且不继承启动脚本、函数或凭据环境。 */
+  constrained?: boolean
   /** MXC 构造请求时读取当前环境配置的入口。 */
   readMxcEnvironment?: () => MxcEnvironmentConfig
   /** 接收原始字节及其已知编码，或后端已解码的终端文本。 */
@@ -78,10 +81,20 @@ export async function startShell(options: ShellStart): Promise<ShellProcess> {
   }
   if (tty) return startPty(options, args)
   const { cwd, sandbox, readMxcEnvironment, onData, onExit, onError } = options
+  const systemRoot = process.env.SystemRoot ?? "C:\\Windows"
+  const environment = options.constrained
+    ? process.platform === "win32"
+      ? { SystemRoot: systemRoot, PATH: join(systemRoot, "System32"), PSModulePath: join(dirname(shell.path), "Modules") }
+      : { PATH: ["/usr/bin", "/bin"].join(delimiter), LANG: "C.UTF-8" }
+    : undefined
   const write = () => { throw new Error("普通 Shell 进程不可写") }
   if (sandbox) {
     const sdk = await import("@microsoft/mxc-sdk/v1")
     const request = await mxcRequest(sandbox, shell.path, args, cwd, false, readMxcEnvironment)
+    if (environment) {
+      request.environment = environment
+      request.inheritDefaultEnvironment = false
+    }
     const child = await sdk.spawn(request)
     const stdout = child.standardOutput
     const stderr = child.standardError
@@ -120,7 +133,7 @@ export async function startShell(options: ShellStart): Promise<ShellProcess> {
   const runner = process.platform === "win32" ? resolveShellRunner() : undefined
   const marker = runner ? randomUUID() : ""
   const child = spawn(runner ?? shell.path, runner ? ["shell", marker, shell.path, ...args] : args, {
-    cwd, windowsHide: true, detached: !runner,
+    cwd, windowsHide: true, detached: !runner, env: environment,
     stdio: [runner ? "pipe" : "ignore", "pipe", "pipe"],
   })
   let errorPrefix: Buffer | undefined = runner ? Buffer.alloc(0) : undefined

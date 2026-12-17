@@ -601,6 +601,8 @@ router.MODEL_ADAPTER_REGISTRY = {
     const executable = resolveShell()
     await writeShellSettings(paths.configPath, { shellPath: executable.path, shellTimeoutMs: 1 })
     const windows = process.platform === "win32"
+    const inspected = ["bash", "pwsh", "powershell"].includes(executable.kind)
+    const output = windows && inspected ? "Write-Output" : "echo"
     const sleep = windows ? "Start-Sleep -Seconds 30" : "sleep 30"
     const shellCase = await run(["--restrict-system-tools", "true", "--system-tools", "shell", "--auto-approve-groups", "shell"],
       (body, attempt, response) => {
@@ -608,13 +610,13 @@ router.MODEL_ADAPTER_REGISTRY = {
         assert.ok(body.messages[0].content.includes(executable.path))
         if (attempt === 1) reply(response, [
           { name: "shell", args: { command: "echo forbidden", tty: true } },
-          { name: "shell", args: { command: "echo cli-shell-ok", yieldTimeMs: 5000 } },
+          { name: "shell", args: { command: output + " cli-shell-ok", yieldTimeMs: 5000 } },
         ], "")
         else reply(response)
       })
     assert.equal(shellCase.code, 0)
     assert.match(shellCase.stdout, /SHELL_FORBIDDEN/)
-    assert.equal(shellCase.events.filter(event => event.type === "approval/request").length, 1)
+    assert.equal(shellCase.events.filter(event => event.type === "approval/request").length, inspected ? 0 : 1)
     assert.match(shellCase.requests[1].messages.at(-1)!.content, /cli-shell-ok/)
     const resumedShell = await resume(shellCase.result.session_id, "run", (_body, attempt, response) => attempt === 1
       ? reply(response, [{ name: "shell", args: { command: "echo forbidden", tty: true } },
@@ -626,7 +628,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     for (const option of ["--auto-approve-groups", "--auto-approve-tools"]) {
       for (const category of ["shell", "terminal"]) {
         const denied = await run([option, category], (_body, attempt, response) => attempt === 1
-          ? reply(response, [{ name: "shell", args: { command: "echo forbidden", tty: category === "shell" } }], "")
+          ? reply(response, [{ name: "shell", args: { command: "minou-unrecognized-command", tty: category === "shell" } }], "")
           : reply(response))
         assert.match(denied.stdout, /APPROVAL_DENIED/)
       }
