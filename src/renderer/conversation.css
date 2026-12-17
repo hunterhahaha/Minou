@@ -115,6 +115,41 @@
 .turn-process .message-label { display: none; }
 .chat-error { margin: 8px 0 12px; padding: 0; border: 0; color: var(--error); background: transparent; font-size: var(--font-size-note); line-height: var(--line-height-note); overflow-wrap: anywhere; }
 .composer-anchor { position: relative; min-width: 0; }
+.ask-user-card {
+  display: grid;
+  gap: var(--space-2);
+  max-height: min(340px, 40dvh);
+  margin-bottom: var(--space-2);
+  padding: var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.ask-user-card h3 { margin: 0; font-size: 14px; white-space: pre-wrap; }
+.ask-user-card fieldset { display: grid; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; border: 0; }
+.ask-user-card fieldset > button { justify-self: start; }
+.ask-user-option { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); cursor: pointer; }
+.ask-user-option:hover { background: var(--hover); }
+.ask-user-option input { flex: none; accent-color: var(--accent); }
+.ask-user-option small { display: block; color: var(--muted); }
+.ask-user-input { display: grid; gap: var(--space-1); font-size: 13px; }
+.ask-user-input textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  background: var(--field);
+  font: inherit;
+  resize: vertical;
+}
+.ask-user-card :is(input, textarea):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.ask-user-card .chat-error { margin: 0; }
+.ask-user-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+@media (pointer: coarse) { .ask-user-option, .ask-user-card button { min-height: 44px; } }
 .approval-popover { position: absolute; z-index: 10; right: 0; bottom: calc(100% + 10px); left: 0; display: flex; flex-direction: column; gap: var(--space-3); max-height: min(420px, var(--approval-space, 420px)); min-height: 0; padding: var(--space-4); overflow: hidden; border: 0; border-radius: var(--radius-panel); outline: 0; color: var(--text); background: var(--popover); box-shadow: var(--shadow-popover); animation: approval-appear .16s cubic-bezier(.16, 1, .3, 1); }
 .approval-body { flex: 1; min-height: 0; overflow: auto; color: var(--secondary); font-size: var(--font-size-note); line-height: var(--line-height-note); overflow-wrap: anywhere; }
 .approval-body > p { margin: 0 0 10px; }

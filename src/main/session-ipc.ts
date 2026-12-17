@@ -719,6 +719,13 @@ export function registerSessionIpcHandlers(
       return { accepted }
     }))
   })
+  ipcMain.handle(SESSION_IPC_CHANNELS.answerSessionQuestion, async (_event, rawProjectId, rawSessionId, rawRequestId, answer) => {
+    const projectId = requireProjectId(rawProjectId), sessionId = requireSessionId(rawSessionId), requestId = requireSessionId(rawRequestId)
+    const key = keyOf(projectId, sessionId)
+    return serial(key, async () => ({
+      accepted: activeSessions.get(key)?.answerUserQuestion(requestId, answer) ?? false,
+    }))
+  })
   return {
     kick,
     wake,

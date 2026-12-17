@@ -194,6 +194,8 @@ async function main(): Promise<void> {
         const usesTeam = history.system.startsWith(ROUTER_PROMPT) || history.system.startsWith(MEMBER_PROMPT)
         assert.equal(names.includes("update_plan"), !usesTeam)
         assert.equal(history.system.includes("Use update_plan before starting"), !usesTeam)
+        assert.equal(names.includes("ask_user"), !usesTeam)
+        assert.equal(history.system.includes("Use ask_user when essential information is missing"), !usesTeam)
         if (history.system.startsWith(ROUTER_PROMPT)) {
           assert.ok(names.includes("issue_create") && names.includes("team_member_manage"))
           assert.match(history.system, /team_member_manage with action "create"/)

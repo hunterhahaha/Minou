@@ -11,6 +11,7 @@ import { MarkdownContent } from "./markdown-content.tsx"
 import { ComposerInput } from "./composer-input.tsx"
 import { serializeComposerMessage } from "./composer-message.ts"
 import { ComposerModelPicker } from "./composer-model-picker.tsx"
+import { AskUserCard } from "./ask-user-card.tsx"
 
 const usageCountFormat = new Intl.NumberFormat("zh-CN")
 const usagePercentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 })
@@ -265,7 +266,8 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
             {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
           </div>
         })}
-        {control?.phase === "running" && <div className="agent-working" role="status"><span className="working-dots"><i /><i /><i /></span>Minou 正在处理任务</div>}
+        {control?.phase === "running" && <div className="agent-working" role="status">{control.pendingAskUser
+          ? "等待你的回答" : <><span className="working-dots"><i /><i /><i /></span>Minou 正在处理任务</>}</div>}
         <div ref={endRef} />
       </div>
     </div>
@@ -335,6 +337,7 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   const turnEnded = events.some((event) => event.type === "turn/end" && event.turn === control?.currentTurn)
   const pendingApproval = control?.phase === "running" && !turnEnded
     ? [...approvalRequests.values()].find((event) => event.turn === control.currentTurn && !approvalResults.has(event.approvalId)) : undefined
+  const pendingQuestion = control?.phase === "running" && !turnEnded ? control.pendingAskUser : undefined
   const approvalArgs = pendingApproval?.arguments as { tty?: unknown; operation?: { tty?: unknown } } | undefined
   const terminalApproval = pendingApproval?.toolName === "shell" &&
     (pendingApproval.permissionScope === "temporary" ? approvalArgs?.operation?.tty : approvalArgs?.tty) === true
@@ -441,6 +444,10 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
           </li>)}
         </ol>
       </details>}
+      {pendingQuestion && <AskUserCard key={pendingQuestion.requestId} request={pendingQuestion} onAnswer={async (answer) => {
+        const result = await window.minou.answerSessionQuestion(projectId, sessionId, pendingQuestion.requestId, answer)
+        if (!result.accepted) await state.load(projectId, sessionId, true)
+      }} />}
       <div className="composer-anchor" ref={composerRef}>
       {pendingApproval && <section className="approval-popover" role="dialog" aria-modal="false" aria-labelledby="approval-title" tabIndex={-1} ref={approvalRef} key={pendingApproval.approvalId} data-approval-id={pendingApproval.approvalId}>
         <div className="approval-heading"><IconShieldCheck size={19} /><div><span>需要你的确认</span><strong id="approval-title">工具访问需要批准：{pendingApproval.toolName}</strong></div></div>

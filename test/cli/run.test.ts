@@ -259,7 +259,8 @@ async function main(): Promise<void> {
     const inactiveAllowlist = await run(["--system-tools", "read"])
     assert.equal(inactiveAllowlist.code, 0, inactiveAllowlist.stderr)
     assert.ok(inactiveAllowlist.requests[0].tools.some((tool) => tool.function.name === "write"))
-    for (const unavailable of ["missing_tool", "skill_load", "mcp_list_tools"]) {
+    assert.ok(inactiveAllowlist.requests[0].tools.every((tool) => tool.function.name !== "ask_user"))
+    for (const unavailable of ["missing_tool", "skill_load", "mcp_list_tools", "ask_user"]) {
       const invalid = await run(["--restrict-system-tools", "true", "--system-tools", unavailable])
       assert.equal(invalid.code, 2)
       assert.ok(invalid.result.error?.message.includes(unavailable))

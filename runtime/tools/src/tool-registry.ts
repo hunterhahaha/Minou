@@ -28,6 +28,7 @@ export const BUILTIN_TOOL_NAMES = [
   "web_search",
   "web_fetch",
   "update_plan",
+  "ask_user",
   "issue_list",
   "issue_read",
   "issue_create",
@@ -48,7 +49,7 @@ const BUILTIN_RECOVERY_EFFECT = {
   shell: "unknown", shell_input: "unknown", request_permissions: "unknown",
   skill_load: "read-only", memory_list: "read-only", memory_read: "read-only", memory_write: "unknown",
   mcp_list_tools: "read-only", mcp_load_tools: "atomic", tool_search: "atomic",
-  web_search: "unknown", web_fetch: "unknown", update_plan: "atomic",
+  web_search: "unknown", web_fetch: "unknown", update_plan: "atomic", ask_user: "read-only",
   issue_list: "read-only", issue_read: "read-only", issue_create: "atomic", issue_update_task: "atomic",
   issue_manage_task: "atomic", team_member_manage: "atomic", team_member_list: "read-only",
 } satisfies Record<BuiltinToolName, ToolRecoveryEffect>

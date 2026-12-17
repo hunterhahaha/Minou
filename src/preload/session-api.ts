@@ -27,6 +27,8 @@ import type { TeamMemberSummary } from "../../runtime/session/src/team-store.ts"
 import { isTeamWakeupConfig, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 import { isMxcEnvironmentConfig, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
 import type { SkillRegistryEntry, SkillSummary, SkillTarget } from "../../runtime/skill/src/index.ts"
+import type { AskUserResult } from "../../runtime/tools/src/ask-user/types.ts"
+import { validateAskUser } from "../../runtime/tools/src/ask-user/index.ts"
 
 export type { SkillRegistryEntry, SkillSummary, SkillTarget, TeamMemberSummary }
 
@@ -114,6 +116,7 @@ export const SESSION_IPC_CHANNELS = {
   exportSessionMarkdown: "minou:session:export-markdown",
   updateSessionSettings: "minou:session:update-settings",
   decideSessionApproval: "minou:session:decide-approval",
+  answerSessionQuestion: "minou:session:answer-question",
 } as const
 
 /** 首批 Router 与 Workspace 事件提交后的启动确认通道。 */
@@ -550,6 +553,16 @@ export interface MinouPreloadApi {
    * @throws Error IPC 调用、后端处理或返回值校验失败时拒绝，页面负责保留当前状态并报告失败。
    */
   decideSessionApproval(projectId: string, sessionId: string, approvalId: string, decision: "approved" | "denied"): Promise<{ accepted: boolean }>
+  /**
+   * 提交普通对话当前询问的回答或取消。
+   * @param projectId 所属分组。
+   * @param sessionId 对话身份。
+   * @param requestId 待答询问身份。
+   * @param answer 用户给出的答复。
+   * @returns accepted 为 false 时表示请求已经结束或不存在。
+   * @throws Error 主进程拒绝无效答复，或 IPC 返回格式无效。
+   */
+  answerSessionQuestion(projectId: string, sessionId: string, requestId: string, answer: AskUserResult): Promise<{ accepted: boolean }>
   /**
    * 请求主进程显示目录选择器，取消时保留 null。
    *
@@ -1036,6 +1049,11 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
     async decideSessionApproval(projectId: string, sessionId: string, approvalId: string, decision: "approved" | "denied"): Promise<{ accepted: boolean }> {
       const value = await ipcRenderer.invoke(SESSION_IPC_CHANNELS.decideSessionApproval, projectId, sessionId, approvalId, decision)
       if (!isRecord(value) || typeof value.accepted !== "boolean") throw new TypeError("审批结果无效")
+      return { accepted: value.accepted }
+    },
+    async answerSessionQuestion(projectId: string, sessionId: string, requestId: string, answer: AskUserResult): Promise<{ accepted: boolean }> {
+      const value = await ipcRenderer.invoke(SESSION_IPC_CHANNELS.answerSessionQuestion, projectId, sessionId, requestId, answer)
+      if (!isRecord(value) || typeof value.accepted !== "boolean") throw new TypeError("询问提交结果无效")
       return { accepted: value.accepted }
     },
     /**
@@ -1620,6 +1638,9 @@ function requireSessionControl(value: unknown): SessionControl {
       !["sandbox-read-only", "sandbox-full-access", "full-access", "auto"].includes(value.sandboxMode as string) ||
       !["idle", "running", "stopping"].includes(value.phase as string) ||
       (value.currentTurn !== undefined && (!Number.isSafeInteger(value.currentTurn) || (value.currentTurn as number) <= 0)) ||
+      (value.pendingAskUser !== undefined && (!isRecord(value.pendingAskUser) ||
+        typeof value.pendingAskUser.requestId !== "string" || !value.pendingAskUser.requestId ||
+        !validateAskUser(value.pendingAskUser).success)) ||
       !messagesValid(value.pendingMessages) || !messagesValid(value.discardedMessages)) {
     throw new TypeError("主进程返回了无效的对话控制状态")
   }

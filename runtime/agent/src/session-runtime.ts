@@ -66,6 +66,8 @@ import type {
   SessionSettingsPatch,
 } from "../../session/src/session-state.ts"
 import type { ToolCallContext, ToolExecutionContext, ToolResult } from "../../tools/src/types.ts"
+import type { AskUserParams, AskUserResult, PendingAskUser } from "../../tools/src/ask-user/types.ts"
+import { isPlainRecord } from "../../tools/src/tool-registry.ts"
 import { teamAllowsTool } from "../../tools/src/team/index.ts"
 import { foldHistoryTools, historyMessages } from "../../model/src/shared.ts"
 import { mcpToolChanges, modelHistory } from "./model-history.ts"
@@ -335,6 +337,8 @@ export interface SessionRuntimeSnapshot {
   phase: "idle" | "running" | "stopping"
   /** 活动或最近提交的 Turn。 */
   currentTurn?: number
+  /** 当前普通对话尚待用户回答的询问。 */
+  pendingAskUser?: PendingAskUser
   /** 应用内存状态前需要取得的事件序号。 */
   throughSeq: number
   /** 尚未提交的 Queue 消息。 */
@@ -420,6 +424,8 @@ export class SessionRuntime implements SessionRepairPorts {
   private readonly fileTrackers = new Map<number, TurnFileChangeTracker>()
   /** 等待宿主决定的审批解析函数，以 approvalId 关联当前请求。 */
   private readonly pendingApprovals = new Map<string, (decision: ApprovalDecision) => void>()
+  /** 活动询问及其一次性完成入口。 */
+  private pendingQuestion?: { request: PendingAskUser; finish(result?: AskUserResult): void }
   /** 审批串行队尾任务，保证当前审批记录完成后再开始下一次审批。 */
   private approvalTail: Promise<void> = Promise.resolve()
   /** 当前实例是否已启动过消息消费循环，防止重复启动。 */
@@ -682,6 +688,7 @@ export class SessionRuntime implements SessionRepairPorts {
       phase: this.closed || (!this.processing && this.activeTurn === undefined)
         ? "idle" : this.abortController.signal.aborted ? "stopping" : "running",
       currentTurn: this.closed ? undefined : this.activeTurn,
+      ...(this.pendingQuestion && { pendingAskUser: structuredClone(this.pendingQuestion.request) }),
       throughSeq: Math.max(this.lastCommittedSeq, events.at(-1)?.seq ?? 0),
       pendingMessages: this.messageQueue.read().map((message) => ({
         ...message, status: message.messageId === this.startingMessageId ? "starting" : "queued",
@@ -722,7 +729,8 @@ export class SessionRuntime implements SessionRepairPorts {
      * @param name 模型工具名。
      * @returns 当前会话能否看到并执行该工具。
      */
-    const allowsTool = (name: string) => name === "update_plan" ? this.team === undefined : teamAllowsTool(name, team?.role)
+    const allowsTool = (name: string) => name === "update_plan" || name === "ask_user"
+      ? this.team === undefined : teamAllowsTool(name, team?.role)
     const definitions = this.global.listToolDefinitions().filter(({ name }) => allowsTool(name))
     const requestApproval = (name: string, reason: string, context: ToolExecutionContext<object>) =>
       this.requestToolApproval(name, reason, context, adapter, model)
@@ -741,6 +749,7 @@ export class SessionRuntime implements SessionRepairPorts {
         return this.global.executeTool(name, args, {
           ...context,
           projectId: this.projectGroupId,
+          ...(name === "ask_user" && { askUser: (input, signal) => this.waitForUserAnswer(input, signal) }),
           ...(team && { teamRuntime: {
             ...team,
             execute: (input, signal) => team.execute(input, signal, async (write) => {
@@ -852,6 +861,65 @@ export class SessionRuntime implements SessionRepairPorts {
     this.pendingApprovals.delete(approvalId)
     resolve(decision)
     return true
+  }
+
+  /**
+   * 提交当前询问的用户答复。校验失败时保留原请求。
+   * @param requestId 来自当前 Session 快照的询问 ID。
+   * @param input Renderer 提交的待校验结果。
+   * @returns 是否接受；已完成或不匹配的请求返回 false。
+   * @throws TypeError 回答格式、选择或内容无效。
+   */
+  answerUserQuestion(requestId: string, input: unknown): boolean {
+    const pending = this.pendingQuestion
+    if (pending?.request.requestId !== requestId) return false
+    if (!isPlainRecord(input) || (input.status !== "answered" && input.status !== "cancelled") ||
+        !Array.isArray(input.selected) || !input.selected.every((label) => typeof label === "string") ||
+        typeof input.customInput !== "string") {
+      throw new TypeError("询问答复格式无效")
+    }
+    const { status, selected, customInput } = input
+    if (status === "cancelled") {
+      if (selected.length || customInput !== "") throw new TypeError("取消询问时答复必须为空")
+    } else {
+      const { options, multiple } = pending.request
+      if (selected.length > (multiple ? options?.length ?? 0 : 1) ||
+          new Set(selected).size !== selected.length ||
+          selected.some((label) => !options?.some((option) => option.label === label))) {
+        throw new TypeError("询问选项无效")
+      }
+      if (!selected.length && !customInput.trim()) throw new TypeError("请选择一项或输入回答")
+    }
+    pending.finish({ status, selected: [...selected], customInput })
+    return true
+  }
+
+  /**
+   * 将活动询问发布给宿主，并在答复、停止或关闭时释放等待。
+   * @param input 已校验的模型参数。
+   * @param signal 当前工具调用的取消信号。
+   * @returns 用户答复。
+   * @throws Error Session 已关闭、停止或已有待答请求。
+   */
+  private async waitForUserAnswer(input: AskUserParams, signal: AbortSignal): Promise<AskUserResult> {
+    this.assertOpen()
+    signal.throwIfAborted()
+    if (this.pendingQuestion) throw new Error("当前会话已有待答问题")
+    const request: PendingAskUser = { ...input, requestId: randomUUID() }
+    const result = await new Promise<AskUserResult | undefined>((resolve) => {
+      const abort = () => finish()
+      const finish = (answer?: AskUserResult) => {
+        this.pendingQuestion = undefined
+        signal.removeEventListener("abort", abort)
+        resolve(answer)
+        this.onStateChanged?.()
+      }
+      this.pendingQuestion = { request, finish }
+      signal.addEventListener("abort", abort, { once: true })
+      this.onStateChanged?.()
+    })
+    if (!result) throw createAbortError()
+    return result
   }
 
   /**
@@ -1065,6 +1133,7 @@ export class SessionRuntime implements SessionRepairPorts {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.pendingQuestion?.finish()
     this.startingMessageId = undefined
     this.streamEvents.length = 0
     this.eventStream.close()

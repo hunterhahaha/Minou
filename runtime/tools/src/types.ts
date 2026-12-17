@@ -12,6 +12,7 @@ import type { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
 import type { SessionLoadedMCPTool } from "../../mcp/src/types.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
 import type { TeamToolRuntime } from "./team/types.ts"
+import type { AskUserParams, AskUserResult } from "./ask-user/types.ts"
 
 /**
  * AgentLoop 交给统一工具执行入口的调用身份。
@@ -19,6 +20,14 @@ import type { TeamToolRuntime } from "./team/types.ts"
  * 这些字段由 Runtime 产生，不来自模型参数；Session 专属资源由调用方通过闭包提供。
  */
 export interface ToolCallContext {
+  /**
+   * 等待普通桌面对话的用户答复。
+   * @param input 已校验的问题和选项。
+   * @param signal 当前工具调用的取消信号。
+   * @returns 用户提交或取消的结果。
+   * @throws Error 调用已停止或当前会话已有待答问题。
+   */
+  askUser?(input: AskUserParams, signal: AbortSignal): Promise<AskUserResult>
   /** 仅 Team Runtime 注入的协作权限与操作。 */
   teamRuntime?: TeamToolRuntime
   /** SessionRuntime 注入的 Project/default 身份；记忆工具要求此字段，模型不可指定。 */
