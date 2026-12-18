@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtemp, mkdir, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, readdir, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, parse, resolve, sep } from "node:path"
 
@@ -89,6 +89,14 @@ async function main(): Promise<void> {
     assert.deepEqual(locations, [permissionFile])
     await assert.rejects(ipc.invoke(PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus, "../default"), /projectId/)
     await assert.rejects(ipc.invoke(PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus, UNKNOWN_PROJECT_ID))
+    await assert.rejects(ipc.invoke(PROJECT_IPC_CHANNELS.repairProjectCommandPermissions, empty.projectId, "invalid_action"), TypeError)
+    await unlink(permissionFile)
+    const restored = await ipc.invoke<{ status: string }>(PROJECT_IPC_CHANNELS.repairProjectCommandPermissions, empty.projectId, "restore_backup")
+    assert.equal(restored.status, "ready")
+    await unlink(permissionFile)
+    await unlink(permissionFile + ".bak")
+    const created = await ipc.invoke<{ status: string }>(PROJECT_IPC_CHANNELS.repairProjectCommandPermissions, empty.projectId, "create_default")
+    assert.equal(created.status, "ready")
 
     const project = await ipc.invoke<ProjectSummary>(
       PROJECT_IPC_CHANNELS.createProject, "Project", [firstDirectory, secondDirectory],

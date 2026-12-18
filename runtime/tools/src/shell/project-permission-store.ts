@@ -2,11 +2,16 @@ import { randomUUID } from "node:crypto"
 import { lstatSync, realpathSync, renameSync, watch, type FSWatcher, type Stats } from "node:fs"
 import { lstat, open, readFile, rename, unlink } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import { commandRuleKey, parseCommandEntry, serializeCommandEntry, validateCommandPermissions,
+import { commandRuleKey, diagnoseCommandPermissions, emptyCommandPermissions, formatJsonSyntaxError, parseCommandEntry,
+  serializeCommandEntry, validateCommandPermissions,
   type ActiveExecutionScope, type CommandApprovalCandidate, type CommandPermissionRule, type ProjectCommandPermissionsDocument } from "./command-permissions.ts"
 
 /** 读取项目配置时可向用户报告的错误。 */
 export type ProjectCommandPermissionsErrorReason = "missing" | "not_file" | "read_error" | "invalid_json" | "invalid_schema"
+/** 权限表不可用时，同目录备份文件的可用性状态。 */
+export type ProjectCommandPermissionsBackupState = "valid" | "missing" | "invalid"
+/** 用户在错误提示弹窗中主动发起的修复动作。 */
+export type ProjectCommandPermissionsRepairAction = "restore_backup" | "create_default"
 
 /** 跨进程发布的状态，不包含策略正文。 */
 export interface ProjectCommandPermissionsStatusSummary {
@@ -16,6 +21,12 @@ export interface ProjectCommandPermissionsStatusSummary {
   backupPath: string
   reason?: ProjectCommandPermissionsErrorReason
   message?: string
+  /** JSON 语法错误片段或具体字段规则预览。 */
+  detail?: string
+  /** 仅在 status 为 invalid 时提供，用于决定是否提供「从备份恢复」操作。 */
+  backupState?: ProjectCommandPermissionsBackupState
+  /** 当 backupState 为 invalid 时的具体错因。 */
+  backupError?: string
   /** 可区分内容不同但错误类型相同的编辑。 */
   errorSignature?: string
 }
@@ -46,8 +57,14 @@ const encode = (document: ProjectCommandPermissionsDocument) => JSON.stringify(d
  * @returns 可序列化的状态摘要。
  */
 export function summarizeCommandPermissions(state: ProjectCommandPermissionsState): ProjectCommandPermissionsStatusSummary {
-  const { projectId, status, filePath, backupPath, reason, message, errorSignature } = state
-  return { projectId, status, filePath, backupPath, reason, message, errorSignature }
+  const { projectId, status, filePath, backupPath, reason, message, detail, backupState, backupError, errorSignature } = state
+  return {
+    projectId, status, filePath, backupPath, reason, message,
+    ...(detail !== undefined && { detail }),
+    ...(backupState !== undefined && { backupState }),
+    ...(backupError !== undefined && { backupError }),
+    errorSignature,
+  }
 }
 
 /** 主进程共享的项目策略缓存，按项目串行处理编辑与写回。 */
@@ -156,6 +173,67 @@ export class ProjectCommandPermissionStore {
   }
 
   /**
+   * 响应用户在弹窗中显式发起的修复操作：从合法备份恢复，或在文件缺失时新建默认空白权限表。
+   * @param projectId 目标项目身份。
+   * @param action 修复动作：restore_backup 或 create_default。
+   * @returns 修复并重新发布后的最新状态摘要。
+   * @throws Error 实例已释放、当前状态不支持该修复动作、备份无效或文件写入失败。
+   */
+  async repair(projectId: string, action: ProjectCommandPermissionsRepairAction): Promise<ProjectCommandPermissionsStatusSummary> {
+    if (this.disposed) throw new Error("项目权限表已释放")
+    if (action !== "restore_backup" && action !== "create_default") throw new TypeError("权限表修复操作无效")
+    await this.getOrLoad(projectId)
+    const entry = this.entries.get(projectId)
+    if (!entry || this.disposed) throw new Error("项目权限表已释放")
+    return this.enqueue(entry, async () => {
+      if (this.disposed) throw new Error("项目权限表已释放")
+      const latest = await this.read(projectId)
+      await this.publish(entry, latest)
+      if (latest.state.status === "ready") return summarizeCommandPermissions(latest.state)
+      const { filePath, backupPath, reason } = latest.state
+      if (action === "create_default") {
+        if (reason !== "missing") throw new Error("仅当权限表文件缺失时才可新建默认权限表")
+        const document = emptyCommandPermissions()
+        const source = encode(document)
+        const validated = validateCommandPermissions(document)!
+        try {
+          await this.writeTemporary(filePath, source)
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+            const refreshed = await this.read(projectId)
+            await this.publish(entry, refreshed)
+            if (refreshed.state.status === "ready") return summarizeCommandPermissions(refreshed.state)
+            throw new Error("权限表文件已存在，未覆盖现有文件")
+          }
+          throw error
+        }
+        const state: ProjectCommandPermissionsState = { projectId, filePath, backupPath, status: "ready", ...validated }
+        await this.publish(entry, { state, source, fingerprint: fingerprint(lstatSync(filePath)) })
+        return summarizeCommandPermissions(state)
+      }
+      if (reason !== "missing" && reason !== "invalid_json" && reason !== "invalid_schema") {
+        throw new Error("当前权限表错误类型不支持从备份恢复")
+      }
+      const backup = await this.readBackup(backupPath)
+      if (!backup.ok) throw new Error(backup.state === "missing" ? "未找到备份文件，无法恢复" : `备份文件无效，无法恢复：${backup.error}`)
+      const temp = this.tempPath(filePath)
+      let created = false
+      try {
+        await this.writeTemporary(temp, backup.source)
+        created = true
+        if (this.disposed) throw new Error("项目权限表已释放")
+        renameSync(temp, filePath)
+        created = false
+        const state: ProjectCommandPermissionsState = { projectId, filePath, backupPath, status: "ready", document: backup.document, rules: backup.rules }
+        await this.publish(entry, { state, source: backup.source, fingerprint: fingerprint(lstatSync(filePath)) })
+        return summarizeCommandPermissions(state)
+      } finally {
+        if (created) await unlink(temp).catch(console.error)
+      }
+    })
+  }
+
+  /**
    * 订阅项目状态摘要的变化。
    * @param listener 接收状态摘要的宿主回调。
    * @returns 移除该回调的函数。
@@ -186,30 +264,76 @@ export class ProjectCommandPermissionStore {
     return error instanceof Error && "code" in error && error.code === "ENOENT"
   }
 
+  /**
+   * 检查同目录备份文件是否完整且符合 V1 权限表格式。
+   * @param backupPath 备份文件绝对路径。
+   * @returns 备份可用时的完整内容，或缺失/损坏状态及错因。
+   */
+  private async readBackup(backupPath: string): Promise<
+    | { ok: true; state: "valid"; source: string; document: ProjectCommandPermissionsDocument; rules: CommandPermissionRule[]; stamp: string }
+    | { ok: false; state: "missing" | "invalid"; error?: string; stamp?: string }
+  > {
+    let stamp: string | undefined
+    let source: string
+    try {
+      const stat = await lstat(backupPath)
+      stamp = fingerprint(stat)
+      if (!stat.isFile()) return { ok: false, state: "invalid", error: "备份路径不是普通文件", stamp }
+      source = await readFile(backupPath, "utf8")
+    } catch (error) {
+      return this.isMissing(error)
+        ? { ok: false, state: "missing" }
+        : { ok: false, state: "invalid", error: error instanceof Error ? error.message : "无法读取备份文件", stamp }
+    }
+    let parsed: unknown
+    try { parsed = JSON.parse(source) }
+    catch (error) { return { ok: false, state: "invalid", error: formatJsonSyntaxError(source, error).message, stamp } }
+    const diagnosed = diagnoseCommandPermissions(parsed)
+    if (!diagnosed.ok) return { ok: false, state: "invalid", error: diagnosed.message, stamp }
+    return { ok: true, state: "valid", source, document: diagnosed.document, rules: diagnosed.rules, stamp }
+  }
+
   private async read(projectId: string): Promise<Loaded> {
     const filePath = join(this.rootDir, "sessions", projectId, permissionFile)
-    const base = { projectId, filePath, backupPath: filePath + ".bak" }
+    const backupPath = filePath + ".bak"
+    const base = { projectId, filePath, backupPath }
     let stamp: string | undefined
-    const invalid = (reason: ProjectCommandPermissionsErrorReason, message: string): Loaded => ({
-      state: { ...base, status: "invalid", reason, message, errorSignature: reason + ":" + (stamp ?? message) },
-      fingerprint: stamp,
-    })
+    const invalid = async (reason: ProjectCommandPermissionsErrorReason, message: string, detail?: string): Promise<Loaded> => {
+      const backup = await this.readBackup(backupPath)
+      const backupState: ProjectCommandPermissionsBackupState = backup.state
+      const backupError = backup.ok ? undefined : backup.error
+      const backupStamp = backup.stamp ?? backupState
+      return {
+        state: {
+          ...base, status: "invalid", reason, message,
+          ...(detail !== undefined && { detail }),
+          backupState,
+          ...(backupError !== undefined && { backupError }),
+          errorSignature: [reason, stamp ?? message, backupState, backupStamp].join(":"),
+        },
+        fingerprint: stamp,
+      }
+    }
     let source: string
     try {
       const stat = await lstat(filePath)
       stamp = fingerprint(stat)
-      if (!stat.isFile()) return invalid("not_file", "权限表路径不是普通文件")
+      if (!stat.isFile()) return await invalid("not_file", "权限表路径不是普通文件")
       source = await readFile(filePath, "utf8")
     } catch (error) {
-      return this.isMissing(error) ? invalid("missing", "找不到 permissions.json")
-        : invalid("read_error", error instanceof Error ? error.message : "读取权限表失败")
+      return this.isMissing(error)
+        ? await invalid("missing", "找不到 permissions.json")
+        : await invalid("read_error", error instanceof Error ? error.message : "读取权限表失败")
     }
     let parsed: unknown
     try { parsed = JSON.parse(source) }
-    catch { return invalid("invalid_json", "权限表包含无效的 JSON") }
-    const validated = validateCommandPermissions(parsed)
-    if (!validated) return invalid("invalid_schema", "权限表字段或命令规则不符合 V1 格式")
-    return { state: { ...base, status: "ready", ...validated }, source, fingerprint: stamp }
+    catch (error) {
+      const syntax = formatJsonSyntaxError(source, error)
+      return await invalid("invalid_json", syntax.message, syntax.detail)
+    }
+    const diagnosed = diagnoseCommandPermissions(parsed)
+    if (!diagnosed.ok) return await invalid("invalid_schema", diagnosed.message, diagnosed.detail)
+    return { state: { ...base, status: "ready", document: diagnosed.document, rules: diagnosed.rules }, source, fingerprint: stamp }
   }
 
   private async publish(entry: Entry, loaded: Loaded): Promise<void> {
@@ -276,7 +400,11 @@ export class ProjectCommandPermissionStore {
       // Windows change notifications can use long names even when TEMP uses an 8.3 path.
       const directory = realpathSync.native(join(this.rootDir, "sessions", projectId))
       const watcher = watch(directory, { persistent: false }, (_event, name) => {
-        if (!name || (process.platform === "win32" ? name.toLowerCase() : name) === permissionFile) this.schedule(projectId, entry)
+        const normalized = name ? (process.platform === "win32" ? name.toLowerCase() : name) : undefined
+        if (!normalized || normalized === permissionFile ||
+            (normalized === permissionFile + ".bak" && entry.loaded?.state.status === "invalid")) {
+          this.schedule(projectId, entry)
+        }
       })
       entry.watcher = watcher
       watcher.on("error", error => {

@@ -20,7 +20,7 @@ import type { Protocol, ModelRef, ReasoningField } from "../../runtime/model/src
 import { isReasoningField, isReasoningLevels } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, AssistantBlockStreamEvent, SessionEvent } from "../../runtime/session/src/events.ts"
 import { isShellCommandApproval } from "../../runtime/session/src/events.ts"
-import type { ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
+import type { ProjectCommandPermissionsRepairAction, ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import type { AppError } from "../../runtime/error/src/types.ts"
 import type { MCPConfig, MCPConnection } from "../../runtime/mcp/src/types.ts"
 import type { SandboxMode, SessionSettingsPatch } from "../../runtime/session/src/session-state.ts"
@@ -223,6 +223,7 @@ export const STARTUP_DATA_IPC_CHANNELS = {
 export const PROJECT_IPC_CHANNELS = {
   getProjectCommandPermissionsStatus: "minou:project:command-permissions-status",
   openProjectCommandPermissionsFolder: "minou:project:open-command-permissions-folder",
+  repairProjectCommandPermissions: "minou:project:repair-command-permissions",
   selectDirectory: "minou:project:select-directory",
   createProject: "minou:project:create",
   renameProject: "minou:project:rename",
@@ -564,6 +565,13 @@ export interface MinouPreloadApi {
   getProjectCommandPermissionsStatus(projectId: string): Promise<ProjectCommandPermissionsStatusSummary>
   /** @param projectId 项目分组。 @returns 主进程完成定位后解析。 */
   openProjectCommandPermissionsFolder(projectId: string): Promise<void>
+  /**
+   * 按用户明确选择从备份恢复权限表或在文件缺失时新建默认空白权限表。
+   * @param projectId 项目分组。
+   * @param action 修复动作：restore_backup 或 create_default。
+   * @returns 修复后的最新状态摘要。
+   */
+  repairProjectCommandPermissions(projectId: string, action: ProjectCommandPermissionsRepairAction): Promise<ProjectCommandPermissionsStatusSummary>
   /** @param listener 接收已校验的项目状态。 @returns 取消订阅函数。 */
   onProjectCommandPermissionsUpdated(listener: (status: ProjectCommandPermissionsStatusSummary) => void): () => void
   /**
@@ -1075,6 +1083,13 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
       if (!isProjectId(projectId)) throw new TypeError("项目身份无效")
       const value = await ipcRenderer.invoke(PROJECT_IPC_CHANNELS.openProjectCommandPermissionsFolder, projectId)
       if (value !== undefined) throw new TypeError("定位权限表结果无效")
+    },
+    async repairProjectCommandPermissions(projectId: string, action: ProjectCommandPermissionsRepairAction): Promise<ProjectCommandPermissionsStatusSummary> {
+      if (!isProjectId(projectId)) throw new TypeError("项目身份无效")
+      if (action !== "restore_backup" && action !== "create_default") throw new TypeError("权限表修复操作无效")
+      const status = requireCommandPermissionsStatus(await ipcRenderer.invoke(PROJECT_IPC_CHANNELS.repairProjectCommandPermissions, projectId, action))
+      if (status.projectId !== projectId) throw new TypeError("权限表项目身份无效")
+      return status
     },
     onProjectCommandPermissionsUpdated(listener: (status: ProjectCommandPermissionsStatusSummary) => void): () => void {
       if (typeof listener !== "function" || !ipcRenderer.on || !ipcRenderer.removeListener) throw new TypeError("权限表监听无效")
@@ -1845,12 +1860,21 @@ function requireCommandPermissionsStatus(value: unknown): ProjectCommandPermissi
   if (!isRecord(value) || !isProjectId(value.projectId) || typeof value.filePath !== "string" ||
       !value.filePath || value.backupPath !== value.filePath + ".bak" ||
       (value.status !== "ready" && value.status !== "invalid")) throw new TypeError("项目权限表状态无效")
-  const { projectId, status, filePath, backupPath, reason, message, errorSignature } = value
+  const { projectId, status, filePath, backupPath, reason, message, detail, backupState, backupError, errorSignature } = value
   if (status === "ready") return { projectId, status, filePath, backupPath }
   if ((reason !== "missing" && reason !== "not_file" && reason !== "read_error" &&
       reason !== "invalid_json" && reason !== "invalid_schema") ||
-      typeof message !== "string" || typeof errorSignature !== "string") throw new TypeError("项目权限表错误状态无效")
-  return { projectId, status, filePath, backupPath, reason, message, errorSignature }
+      typeof message !== "string" || typeof errorSignature !== "string" ||
+      (detail !== undefined && typeof detail !== "string") ||
+      (backupState !== undefined && backupState !== "valid" && backupState !== "missing" && backupState !== "invalid") ||
+      (backupError !== undefined && typeof backupError !== "string")) throw new TypeError("项目权限表错误状态无效")
+  return {
+    projectId, status, filePath, backupPath, reason, message,
+    ...(detail !== undefined && { detail }),
+    ...(backupState !== undefined && { backupState }),
+    ...(backupError !== undefined && { backupError }),
+    errorSignature,
+  }
 }
 
 function requireProjectSummaries(value: unknown): ProjectSummary[] {

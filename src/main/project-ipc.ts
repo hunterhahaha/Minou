@@ -134,6 +134,12 @@ export function registerProjectIpcHandlers(
       const file = await lstat(state.filePath).catch(() => undefined)
       showItemInFolder?.(file?.isFile() ? state.filePath : dirname(state.filePath))
     })
+    ipcMain.handle(PROJECT_IPC_CHANNELS.repairProjectCommandPermissions, async (_event, projectId: unknown, action: unknown) => {
+      if (action !== "restore_backup" && action !== "create_default") {
+        throw new TypeError("权限表修复操作无效")
+      }
+      return permissions.repair(projectForPermissions(projectId), action)
+    })
   }
   ipcMain.handle(PROJECT_IPC_CHANNELS.selectDirectory, async (): Promise<DirectorySelection | null> => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] })

@@ -245,7 +245,7 @@ async function testExposesOnlyMinouApi(): Promise<void> {
     ["getSessionData", "onSessionUpdate", "renameProject", "renameSession", "exportSessionMarkdown", "updateSessionSettings", "decideSessionApproval", "answerSessionQuestion", "addProjectDirectory", "continueSession", "createModel", "createProject", "createCompatibleProvider", "createCustomProvider", "listCompatibleProviders", "deleteModel", "deleteProvider", "enqueueSessionMessage", "listDefaultSessions", "listProjects", "listProviders", "removeProjectDirectory", "selectDirectory", "setDefaultModel", "startNewSession", "stopSession", "updateApiKey", "updateModel", "updateProvider",
       "listMcpServers", "createMcpServer", "updateMcpServer", "deleteMcpServer", "reloadMcpServers", "listSkills", "setSkillEnabled",
       "listProjectGitBranches", "switchProjectGitBranch",
-      "getProjectCommandPermissionsStatus", "openProjectCommandPermissionsFolder", "onProjectCommandPermissionsUpdated",
+      "getProjectCommandPermissionsStatus", "openProjectCommandPermissionsFolder", "repairProjectCommandPermissions", "onProjectCommandPermissionsUpdated",
       "listWebSearchProviderDefinitions", "listWebSearchProviders", "getWebSearchProvider", "createWebSearchProvider",
       "updateWebSearchProvider", "deleteWebSearchProvider", "setActiveWebSearchProvider",
       "startTeamSession", "getTeamWakeupConfig", "setTeamWakeupConfig",
@@ -382,9 +382,13 @@ async function main(): Promise<void> {
   const state = { projectId: PROJECT_ID, status: "ready", filePath: "/profile/permissions.json", backupPath: "/profile/permissions.json.bak" }
   let receive: ((event: unknown, value: unknown) => void) | undefined
   const permissions = createSessionApi({
-    invoke: async (channel, projectId) => {
+    invoke: async (channel, projectId, action) => {
       assert.equal(projectId, PROJECT_ID)
       if (channel === PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus) return state
+      if (channel === PROJECT_IPC_CHANNELS.repairProjectCommandPermissions) {
+        assert.equal(action, "restore_backup")
+        return state
+      }
       assert.equal(channel, PROJECT_IPC_CHANNELS.openProjectCommandPermissionsFolder)
       return undefined
     },
@@ -392,9 +396,12 @@ async function main(): Promise<void> {
     removeListener: (channel, listener) => { assert.equal(channel, PROJECT_COMMAND_PERMISSIONS_UPDATED); assert.equal(listener, receive); receive = undefined },
   })
   assert.deepEqual(await permissions.getProjectCommandPermissionsStatus(PROJECT_ID), state)
+  assert.deepEqual(await permissions.repairProjectCommandPermissions(PROJECT_ID, "restore_backup"), state)
   await permissions.openProjectCommandPermissionsFolder(PROJECT_ID)
   await assert.rejects(permissions.getProjectCommandPermissionsStatus("../default"), TypeError)
   await assert.rejects(permissions.openProjectCommandPermissionsFolder("unknown"), TypeError)
+  await assert.rejects(permissions.repairProjectCommandPermissions("unknown", "create_default"), TypeError)
+  await assert.rejects(permissions.repairProjectCommandPermissions(PROJECT_ID, "bad" as never), TypeError)
   const unsubscribe = permissions.onProjectCommandPermissionsUpdated(summary => assert.deepEqual(summary, state))
   receive?.({}, state)
   assert.throws(() => receive?.({}, { ...state, status: "invalid" }), TypeError)

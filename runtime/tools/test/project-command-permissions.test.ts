@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { ApprovalDecision, ShellCommandApprovalPayload } from "../../session/src/events.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
 import { createExecuteToolCall, registerShellTools, RenderRegistry, ShellRouter, ToolRegistry, type ShellStart, type ToolCallContext } from "../src/index.ts"
-import { commandCandidate, emptyCommandPermissions, parseCommandEntry, validateCommandPermissions } from "../src/shell/command-permissions.ts"
+import { commandCandidate, diagnoseCommandPermissions, emptyCommandPermissions, formatJsonSyntaxError, parseCommandEntry, validateCommandPermissions } from "../src/shell/command-permissions.ts"
 import { splitCommand } from "../src/shell/command-prefix-tree.ts"
 import { ProjectCommandPermissionStore } from "../src/shell/project-permission-store.ts"
 
@@ -33,6 +33,25 @@ function validateRules(): void {
   const substitution = splitCommand("bash", "git status " + String.fromCharCode(96) + "whoami; pwd" +
     String.fromCharCode(96) + " && git push")
   assert.deepEqual(substitution.map(segment => segment.prefixEligible), [false, true])
+
+  const syntaxSource = '{\n  "version": 1,\n  "allow": {\n    "sandbox": { "prefix": ["Bash(git push)",] }\n  }\n}'
+  let syntaxError: unknown
+  try { JSON.parse(syntaxSource) } catch (error) { syntaxError = error }
+  const syntaxDiag = formatJsonSyntaxError(syntaxSource, syntaxError)
+  assert.match(syntaxDiag.message, /第 \d+ 行第 \d+ 列/)
+  assert.match(syntaxDiag.detail ?? "", /\^/)
+
+  const badShellDoc = emptyCommandPermissions()
+  badShellDoc.allow.sandbox.prefix.push("Fish(ls)")
+  const badShellDiag = diagnoseCommandPermissions(badShellDoc)
+  assert.equal(badShellDiag.ok, false)
+  if (!badShellDiag.ok) {
+    assert.match(badShellDiag.message, /allow\.sandbox\.prefix\[0\]/)
+    assert.match(badShellDiag.message, /Fish/)
+  }
+  const badVersionDiag = diagnoseCommandPermissions({ ...emptyCommandPermissions(), version: 2 })
+  assert.equal(badVersionDiag.ok, false)
+  if (!badVersionDiag.ok) assert.match(badVersionDiag.message, /version 必须为 1/)
   assert.equal(splitCommand("cmd", "dir /s && echo hi").length, 1)
   assert.equal(parseCommandEntry("bAsH(echo (1))", "exact")?.pattern, "echo (1)")
   assert.equal(parseCommandEntry("bash(git status;)", "prefix"), undefined)
@@ -214,6 +233,36 @@ async function main(): Promise<void> {
     await expectStatus("ready", () => writeFile(filePath, valid))
     await expectStatus("invalid", () => unlink(filePath))
     await assert.rejects(readFile(filePath), { code: "ENOENT" })
+    const missingState = await store.getOrLoad("default")
+    assert.equal(missingState.status, "invalid")
+    if (missingState.status === "invalid") assert.equal(missingState.backupState, "valid")
+    const restored = await store.repair("default", "restore_backup")
+    assert.equal(restored.status, "ready")
+    assert.equal(await readFile(filePath, "utf8"), valid)
+
+    await expectStatus("invalid", () => writeFile(filePath, '{\n  "version": 1,\n  broken\n}'))
+    const brokenState = await store.getOrLoad("default")
+    assert.equal(brokenState.status, "invalid")
+    if (brokenState.status === "invalid") {
+      assert.equal(brokenState.reason, "invalid_json")
+      assert.match(brokenState.message, /第 3 行/)
+      assert.match(brokenState.detail ?? "", /\^/)
+      assert.equal(brokenState.backupState, "valid")
+    }
+    await assert.rejects(store.repair("default", "create_default"), /仅当权限表文件缺失/)
+    const restoredFromSyntax = await store.repair("default", "restore_backup")
+    assert.equal(restoredFromSyntax.status, "ready")
+    assert.equal(await readFile(filePath, "utf8"), valid)
+
+    await expectStatus("invalid", async () => { await unlink(filePath); await unlink(filePath + ".bak") })
+    const noBackupState = await store.getOrLoad("default")
+    assert.equal(noBackupState.status, "invalid")
+    if (noBackupState.status === "invalid") assert.equal(noBackupState.backupState, "missing")
+    await assert.rejects(store.repair("default", "restore_backup"), /未找到备份文件/)
+    const createdDefault = await store.repair("default", "create_default")
+    assert.equal(createdDefault.status, "ready")
+    assert.deepEqual(await readDocument(), emptyCommandPermissions())
+    await expectStatus("invalid", () => unlink(filePath))
     await expectStatus("ready", () => writeFile(filePath, valid))
 
     decision = "approved_and_persist"

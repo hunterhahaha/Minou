@@ -74,6 +74,52 @@ export function serializeCommandEntry(shell: ShellKind, pattern: string): string
   return tags[shell] + "(" + pattern.trim() + ")"
 }
 
+/** 规则条目解析结果；非法时给出可直接定位到条目的中文原因。 */
+export type ParsedCommandEntryResult =
+  | { ok: true; rule: Omit<CommandPermissionRule, "scope" | "effect"> }
+  | { ok: false; message: string }
+
+/** 整份配置诊断结果；非法时指明字段路径与原因。 */
+export type CommandPermissionsValidationResult =
+  | { ok: true; document: ProjectCommandPermissionsDocument; rules: CommandPermissionRule[] }
+  | { ok: false; message: string; detail?: string }
+
+const supportedTagsText = Object.values(tags).join("、")
+
+/**
+ * 校验单条规则并说明具体格式错误。
+ * @param entry 磁盘原始条目。
+ * @param matchType 所属匹配桶。
+ * @returns 已解析规则或面向用户的中文错误说明。
+ */
+export function diagnoseCommandEntry(entry: unknown, matchType: CommandMatchType): ParsedCommandEntryResult {
+  if (typeof entry !== "string") return { ok: false, message: "规则条目必须是字符串" }
+  const open = entry.indexOf("(")
+  const close = entry.lastIndexOf(")")
+  if (open < 1 || close !== entry.length - 1) {
+    return { ok: false, message: "必须采用 终端名(命令) 格式，例如 Bash(git push)" }
+  }
+  const rawShell = entry.slice(0, open)
+  const shell = rawShell.toLowerCase() as ShellKind
+  if (!Object.hasOwn(tags, shell)) {
+    return { ok: false, message: `不支持的终端标识 "${rawShell}"（仅支持 ${supportedTagsText}）` }
+  }
+  const pattern = entry.slice(open + 1, close).trim()
+  if (!pattern) return { ok: false, message: "括号内的命令内容不能为空" }
+  if (pattern.includes("\0")) return { ok: false, message: "命令内容不能包含空字符" }
+  if (matchType === "exact") return { ok: true, rule: { shell, matchType, pattern } }
+  if (/[\r\n]/.test(pattern)) return { ok: false, message: "prefix 规则不能包含换行" }
+  if (shell === "cmd" || shell === "sh" || shell === "zsh") {
+    return { ok: true, rule: { shell, matchType, pattern, tokens: pattern.split(/\s+/u) } }
+  }
+  const [segment, extra] = splitCommand(shell, pattern)
+  if (extra) return { ok: false, message: "prefix 规则只能包含单条子命令，不能含 &&、||、| 或 ; 等连接符" }
+  if (!segment.prefixEligible || segment.text !== pattern) {
+    return { ok: false, message: "prefix 规则不能包含重定向、命令替换、变量展开或未闭合引号" }
+  }
+  return { ok: true, rule: { shell, matchType, pattern, tokens: normalizeCommandTokens(shell, segment.tokens) } }
+}
+
 /**
  * 校验单条规则并准备可比较的词。
  * @param entry 磁盘原始条目。
@@ -81,25 +127,69 @@ export function serializeCommandEntry(shell: ShellKind, pattern: string): string
  * @returns 已解析条目，格式非法时为空。
  */
 export function parseCommandEntry(entry: unknown, matchType: CommandMatchType): Omit<CommandPermissionRule, "scope" | "effect"> | undefined {
-  if (typeof entry !== "string") return
-  const open = entry.indexOf("(")
-  const close = entry.lastIndexOf(")")
-  if (open < 1 || close !== entry.length - 1) return
-  const shell = entry.slice(0, open).toLowerCase() as ShellKind
-  const pattern = entry.slice(open + 1, close).trim()
-  if (!Object.hasOwn(tags, shell) || !pattern || pattern.includes("\0")) return
-  if (matchType === "exact") return { shell, matchType, pattern }
-  if (/[\r\n]/.test(pattern)) return
-  if (shell === "cmd" || shell === "sh" || shell === "zsh") return { shell, matchType, pattern, tokens: pattern.split(/\s+/u) }
-  const [segment, extra] = splitCommand(shell, pattern)
-  if (extra || !segment.prefixEligible || segment.text !== pattern) return
-  return { shell, matchType, pattern, tokens: normalizeCommandTokens(shell, segment.tokens) }
+  const result = diagnoseCommandEntry(entry, matchType)
+  return result.ok ? result.rule : undefined
 }
 
-/** 检查对象具有所有且仅有所需字段。 */
-function record(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+/**
+ * 检查普通对象是否仅包含期望字段，否则给出缺少或多余字段的中文描述。
+ * @param value 待校验对象。
+ * @param path 当前字段路径，顶层为空字符串。
+ * @param keys 允许且必填的字段集合。
+ * @returns 校验失败的错误描述；合法时返回空。
+ */
+function diagnoseRecord(value: unknown, path: string, keys: readonly string[]): string | undefined {
+  const label = path || "根节点"
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return `${label} 必须是 JSON 对象`
+  }
+  const actual = Object.keys(value)
+  const missing = keys.filter(key => !Object.hasOwn(value, key))
+  if (missing.length) return `${label} 缺少必填字段：${missing.join("、")}`
+  const extra = actual.filter(key => !keys.includes(key))
+  if (extra.length) return `${label} 包含不支持的字段：${extra.join("、")}`
+}
+
+/**
+ * 严格校验整份配置；失败时返回具体字段路径与错因。
+ * @param value JSON 解析结果。
+ * @returns 规范快照或精确错误描述。
+ */
+export function diagnoseCommandPermissions(value: unknown): CommandPermissionsValidationResult {
+  const rootError = diagnoseRecord(value, "", ["version", ...effects])
+  if (rootError) return { ok: false, message: rootError }
+  const root = value as Record<string, unknown>
+  if (root.version !== 1) {
+    return { ok: false, message: `version 必须为 1（当前为 ${JSON.stringify(root.version)}）` }
+  }
+  const document = emptyCommandPermissions()
+  const rules: CommandPermissionRule[] = []
+  for (const effect of effects) {
+    const table = root[effect]
+    const effectError = diagnoseRecord(table, effect, scopes)
+    if (effectError) return { ok: false, message: effectError }
+    for (const scope of scopes) {
+      const scopePath = `${effect}.${scope}`
+      const bucket = (table as Record<string, unknown>)[scope]
+      const scopeError = diagnoseRecord(bucket, scopePath, matchTypes)
+      if (scopeError) return { ok: false, message: scopeError }
+      for (const matchType of matchTypes) {
+        const listPath = `${scopePath}.${matchType}`
+        const entries = (bucket as Record<string, unknown>)[matchType]
+        if (!Array.isArray(entries)) return { ok: false, message: `${listPath} 必须是数组` }
+        for (const [index, entry] of entries.entries()) {
+          const parsed = diagnoseCommandEntry(entry, matchType)
+          if (!parsed.ok) {
+            const preview = typeof entry === "string" ? entry : JSON.stringify(entry)
+            return { ok: false, message: `${listPath}[${index}] 无效：${parsed.message}`, detail: `${listPath}[${index}] = ${preview}` }
+          }
+          rules.push({ ...parsed.rule, effect, scope })
+          document[effect][scope][matchType].push(serializeCommandEntry(parsed.rule.shell, parsed.rule.pattern))
+        }
+      }
+    }
+  }
+  return { ok: true, document, rules }
 }
 
 /**
@@ -108,28 +198,171 @@ function record(value: unknown, keys: readonly string[]): value is Record<string
  * @returns 待发布的规范快照，格式不符时为空。
  */
 export function validateCommandPermissions(value: unknown): { document: ProjectCommandPermissionsDocument; rules: CommandPermissionRule[] } | undefined {
-  if (!record(value, ["version", ...effects]) || value.version !== 1) return
-  const document = emptyCommandPermissions()
-  const rules: CommandPermissionRule[] = []
-  for (const effect of effects) {
-    const table = value[effect]
-    if (!record(table, scopes)) return
-    for (const scope of scopes) {
-      const bucket = table[scope]
-      if (!record(bucket, matchTypes)) return
-      for (const matchType of matchTypes) {
-        const entries = bucket[matchType]
-        if (!Array.isArray(entries)) return
-        for (const entry of entries) {
-          const rule = parseCommandEntry(entry, matchType)
-          if (!rule) return
-          rules.push({ ...rule, effect, scope })
-          document[effect][scope][matchType].push(serializeCommandEntry(rule.shell, rule.pattern))
+  const result = diagnoseCommandPermissions(value)
+  return result.ok ? { document: result.document, rules: result.rules } : undefined
+}
+
+/**
+ * 仅在 JSON.parse 失败时执行轻量的 RFC 8259 扫描，定位精确字符偏移与中文原因。
+ * @param source 已确认语法非法的 JSON 原文。
+ * @returns 精确错误偏移与中文说明；若扫描未发现异常则返回空。
+ */
+function locateJsonSyntaxError(source: string): { offset: number; reason: string } | undefined {
+  let index = 0
+  const fail = (offset: number, reason: string): never => { throw { offset, reason } }
+  const skipWs = () => { while (index < source.length && /[ \t\r\n]/.test(source[index])) index++ }
+  const parseString = () => {
+    const start = index++
+    while (index < source.length) {
+      const char = source[index]
+      if (char === '"') { index++; return }
+      if (char === "\n" || char === "\r") fail(index, "字符串缺少闭合双引号")
+      if (char.charCodeAt(0) < 0x20) fail(index, "字符串包含未转义的控制字符")
+      if (char === "\\") {
+        const next = source[index + 1]
+        if (!next) fail(index, "字符串转义不完整")
+        if (next === "u") {
+          if (!/^[0-9a-fA-F]{4}/.test(source.slice(index + 2, index + 6))) fail(index, "无效的 Unicode 转义序列")
+          index += 6
+        } else if ('"\\/bfnrt'.includes(next)) {
+          index += 2
+        } else {
+          fail(index, `无效的转义字符 "\\${next}"`)
         }
+      } else {
+        index++
       }
     }
+    fail(start, "字符串缺少闭合双引号")
   }
-  return { document, rules }
+  const parseValue = () => {
+    skipWs()
+    if (index >= source.length) fail(index, "JSON 内容不完整，缺少值")
+    const char = source[index]
+    if (char === "{") {
+      index++
+      skipWs()
+      if (source[index] === "}") { index++; return }
+      while (true) {
+        if (index >= source.length) fail(index, '对象缺少闭合括号 "}"')
+        if (source[index] === "}") fail(index, "对象末尾不允许出现多余逗号")
+        if (source[index] !== '"') fail(index, '对象属性名必须使用双引号包裹')
+        parseString()
+        skipWs()
+        if (source[index] !== ":") fail(index, '属性名后缺少冒号 ":"')
+        index++
+        parseValue()
+        skipWs()
+        if (source[index] === ",") { index++; skipWs(); continue }
+        if (source[index] === "}") { index++; return }
+        fail(index, '对象成员后缺少逗号 "," 或闭合括号 "}"')
+      }
+    }
+    if (char === "[") {
+      index++
+      skipWs()
+      if (source[index] === "]") { index++; return }
+      while (true) {
+        if (index >= source.length) fail(index, '数组缺少闭合括号 "]"')
+        if (source[index] === "]") fail(index, "数组末尾不允许出现多余逗号")
+        parseValue()
+        skipWs()
+        if (source[index] === ",") { index++; skipWs(); continue }
+        if (source[index] === "]") { index++; return }
+        fail(index, '数组元素后缺少逗号 "," 或闭合括号 "]"')
+      }
+    }
+    if (char === '"') { parseString(); return }
+    if (char === "-" || (char >= "0" && char <= "9")) {
+      const match = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(source.slice(index))
+      if (!match) throw { offset: index, reason: "无效的数字格式" }
+      index += match[0].length
+      if (index < source.length && /[0-9.eE]/.test(source[index])) fail(index, "无效的数字格式")
+      return
+    }
+    for (const literal of ["true", "false", "null"]) {
+      if (source.startsWith(literal, index)) { index += literal.length; return }
+    }
+    fail(index, `意外的字符 "${char}"`)
+  }
+  try {
+    parseValue()
+    skipWs()
+    if (index < source.length) fail(index, "JSON 根节点后存在多余内容")
+    return undefined
+  } catch (caught) {
+    if (caught && typeof caught === "object" && "offset" in caught && "reason" in caught) {
+      return caught as { offset: number; reason: string }
+    }
+    return undefined
+  }
+}
+
+/**
+ * 结合精准词法定位与 JSON.parse 异常生成行列号和源码片段，便于人工修复。
+ * @param source 原始 JSON 文件文本。
+ * @param error JSON.parse 抛出的异常。
+ * @returns 包含行列说明的主消息与可选源码片段。
+ */
+export function formatJsonSyntaxError(source: string, error: unknown): { message: string; detail?: string } {
+  const located = locateJsonSyntaxError(source)
+  const raw = error instanceof Error ? error.message : String(error)
+  let line: number | undefined
+  let column: number | undefined
+  let reason = located?.reason
+  if (located) {
+    const offset = Math.min(located.offset, source.length)
+    const prefix = source.slice(0, offset).split(/\r?\n/)
+    line = prefix.length
+    column = prefix[prefix.length - 1].length + 1
+  } else {
+    const lineCol = /\(line\s+(\d+)\s+column\s+(\d+)\)/i.exec(raw)
+    if (lineCol) {
+      line = Number(lineCol[1])
+      column = Number(lineCol[2])
+    } else {
+      const posMatch = /at position\s+(\d+)/i.exec(raw)
+      if (posMatch) {
+        const offset = Math.min(Number(posMatch[1]), source.length)
+        const prefix = source.slice(0, offset).split(/\r?\n/)
+        line = prefix.length
+        column = prefix[prefix.length - 1].length + 1
+      }
+    }
+    reason = raw.replace(/\s+in JSON at position \d+(?:\s*\(line \d+ column \d+\))?/i, "").trim()
+  }
+  if (line === undefined || column === undefined || !Number.isFinite(line) || !Number.isFinite(column) || line < 1) {
+    return { message: reason ? `JSON 语法错误：${reason}` : "JSON 语法错误" }
+  }
+  const lines = source.split(/\r?\n/)
+  const targetIndex = Math.min(line - 1, Math.max(0, lines.length - 1))
+  const start = Math.max(0, targetIndex - 1)
+  const end = Math.min(lines.length - 1, targetIndex + 1)
+  const width = String(end + 1).length
+  const snippet: string[] = []
+  for (let i = start; i <= end; i++) {
+    const text = lines[i] ?? ""
+    const num = String(i + 1).padStart(width, " ")
+    if (i === targetIndex) {
+      const colIndex = Math.max(0, Math.min(column - 1, text.length))
+      const sliceStart = Math.max(0, colIndex - 40)
+      const sliceEnd = Math.min(text.length, sliceStart + 90)
+      const prefixDots = sliceStart > 0 ? "…" : ""
+      const suffixDots = sliceEnd < text.length ? "…" : ""
+      const view = prefixDots + text.slice(sliceStart, sliceEnd) + suffixDots
+      const pointerOffset = (colIndex - sliceStart) + prefixDots.length
+      snippet.push(`${num} | ${view}`)
+      snippet.push(`${" ".repeat(width)} | ${" ".repeat(pointerOffset)}^`)
+    } else {
+      const view = text.length > 90 ? text.slice(0, 90) + "…" : text
+      snippet.push(`${num} | ${view}`)
+    }
+  }
+  const location = `第 ${line} 行第 ${column} 列`
+  return {
+    message: reason ? `JSON 语法错误（${location}）：${reason}` : `JSON 语法错误（${location}）`,
+    detail: snippet.join("\n"),
+  }
 }
 
 /**

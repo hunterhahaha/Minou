@@ -36,7 +36,7 @@ import type {
   SessionSummary,
   TeamMemberSummary,
 } from "../preload/session-api.ts"
-import type { ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
+import type { ProjectCommandPermissionsRepairAction, ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import { SettingsDialog } from "./settings-dialog.tsx"
 import type { SkillCache } from "./skill-settings.tsx"
@@ -296,40 +296,92 @@ function DataStatus({ state, retry }: { state: LoadState<unknown>; retry: () => 
  * @returns 带独立加载状态的工作区首屏。
  */
 /**
- * 展示当前项目权限文件的错误和恢复入口。
- * @param props 当前项目状态与关闭操作。
+ * 展示当前项目权限文件的分类错误详情和修复入口。
+ * @param props 当前项目状态、修复后状态同步回调与关闭操作。
  * @returns 使用工作区模态样式的错误提示。
  */
-function CommandPermissionsDialog({ status, onClose }: {
+function CommandPermissionsDialog({ status, onRepaired, onClose }: {
   status: ProjectCommandPermissionsStatusSummary
+  onRepaired: (next: ProjectCommandPermissionsStatusSummary) => void
   onClose: () => void
 }) {
   const ref = useRef<HTMLElement>(null)
-  const [openError, setOpenError] = useState<string>()
+  const [actionError, setActionError] = useState<string>()
+  const [repairing, setRepairing] = useState(false)
   useDialogFocus(ref)
+  const isMissing = status.reason === "missing"
+  const isSyntaxOrSchema = status.reason === "invalid_json" || status.reason === "invalid_schema"
+  const canRestoreBackup = status.backupState === "valid" && (isMissing || isSyntaxOrSchema)
+  const title = isMissing
+    ? "项目命令权限表缺失"
+    : status.reason === "invalid_json"
+      ? "项目命令权限表 JSON 语法错误"
+      : status.reason === "invalid_schema"
+        ? "项目命令权限表格式错误"
+        : "项目命令权限表不可用"
+  const description = isMissing
+    ? status.backupState === "valid"
+      ? "未找到项目命令权限表 permissions.json，但检测到可用的备份文件，可直接从备份恢复。"
+      : status.backupState === "invalid"
+        ? `未找到项目命令权限表 permissions.json，且备份文件也已损坏（${status.backupError ?? "格式无效"}），可新建一份空白权限表。`
+        : "未找到项目命令权限表 permissions.json，且当前没有可用备份，可新建一份空白权限表。"
+    : status.message
+
+  /**
+   * 发起主进程修复操作并同步返回的最新权限表状态。
+   * @param action 用户明确选择的恢复或新建操作。
+   * @returns 修复完成；失败时保留弹窗并展示原因。
+   */
+  async function runRepair(action: ProjectCommandPermissionsRepairAction): Promise<void> {
+    if (repairing) return
+    setRepairing(true)
+    setActionError(undefined)
+    try {
+      const next = await window.minou.repairProjectCommandPermissions(status.projectId, action)
+      onRepaired(next)
+    } catch (error) {
+      setActionError(errorMessage(error))
+    } finally {
+      setRepairing(false)
+    }
+  }
+
   return <div className="project-dialog-backdrop">
     <section className="project-dialog" role="dialog" aria-modal="true" aria-labelledby="command-permissions-title"
       ref={ref} tabIndex={-1} onKeyDown={event => {
-        if (event.key !== "Escape" || event.nativeEvent.isComposing) return
+        if (repairing || event.key !== "Escape" || event.nativeEvent.isComposing) return
         event.preventDefault()
         event.stopPropagation()
         onClose()
       }}>
-      <header className="project-dialog-header"><h2 id="command-permissions-title">项目命令权限表不可用</h2></header>
+      <header className="project-dialog-header"><h2 id="command-permissions-title">{title}</h2></header>
       <div className="project-dialog-form">
-        <p className="project-dialog-description">{status.message}</p>
+        <p className="project-dialog-description">{description}</p>
+        {status.detail && <pre className="command-permissions-detail"><code>{status.detail}</code></pre>}
         <dl className="command-permissions-paths">
           <dt>权限表</dt><dd><code>{status.filePath}</code></dd>
           <dt>备份</dt><dd><code>{status.backupPath}</code></dd>
         </dl>
-        <p className="project-dialog-description">修复原文件或从备份恢复，保存后自动生效。恢复前，Shell 命令使用整条命令审批，审批结果仅对本次调用有效。</p>
-        {openError && <p className="project-dialog-error" role="alert">{openError}</p>}
+        <p className="project-dialog-description">{isMissing
+          ? "恢复或新建后将立即生效。恢复前，Shell 命令使用整条命令审批，审批结果仅对本次调用有效。"
+          : "请根据上方错误提示修复原文件，保存后自动生效。恢复前，Shell 命令使用整条命令审批，审批结果仅对本次调用有效。"}</p>
+        {actionError && <p className="project-dialog-error" role="alert">{actionError}</p>}
         <footer className="project-dialog-footer">
-          <button className="settings-secondary-button" type="button" onClick={() => {
-            setOpenError(undefined)
-            void window.minou.openProjectCommandPermissionsFolder(status.projectId).catch(error => setOpenError(errorMessage(error)))
+          <button className="settings-secondary-button" type="button" disabled={repairing} onClick={() => {
+            setActionError(undefined)
+            void window.minou.openProjectCommandPermissionsFolder(status.projectId).catch(error => setActionError(errorMessage(error)))
           }}>打开所在目录</button>
-          <button className="settings-primary-button" type="button" data-dialog-autofocus onClick={onClose}>知道了</button>
+          {isMissing ? <>
+            <button className="settings-secondary-button" type="button" disabled={repairing} onClick={onClose}>知道了</button>
+            <button className="settings-primary-button" type="button" data-dialog-autofocus disabled={repairing}
+              onClick={() => void runRepair(canRestoreBackup ? "restore_backup" : "create_default")}>
+              {repairing ? (canRestoreBackup ? "正在恢复…" : "正在新建…") : (canRestoreBackup ? "从备份恢复" : "新建权限表")}
+            </button>
+          </> : <>
+            {canRestoreBackup && <button className="settings-secondary-button" type="button" disabled={repairing}
+              onClick={() => void runRepair("restore_backup")}>{repairing ? "正在恢复…" : "从备份恢复"}</button>}
+            <button className="settings-primary-button" type="button" data-dialog-autofocus disabled={repairing} onClick={onClose}>知道了</button>
+          </>}
         </footer>
       </div>
     </section>
@@ -1420,6 +1472,10 @@ function Workspace() {
     {openMenu !== null && <div className="menu-backdrop" role="presentation" onClick={() => setOpenMenu(null)} />}
     {permissionError && permissionDialogOpen && !settingsDialogOpen && !projectDialogOpen && !sidebarDialog &&
       !teamMembersOpen && !searchOpen && <CommandPermissionsDialog key={permissionErrorKey} status={permissionError}
+      onRepaired={next => {
+        setPermissionStatus(next)
+        if (next.status === "ready") setDismissedPermissionError(undefined)
+      }}
       onClose={() => setDismissedPermissionError(permissionErrorKey)} />}
     {searchOpen && <WorkspaceSearch projects={projects.status === "ready" ? projects.value : []} sessions={defaultSessions.status === "ready" ? defaultSessions.value : []} status={projects.status === "error" || defaultSessions.status === "error" ? "部分摘要加载失败，可在侧栏重试；下方显示已加载结果。" : projects.status === "loading" || defaultSessions.status === "loading" ? "正在加载更多摘要…" : undefined} onClose={() => setSearchOpen(false)} onProject={navigateToNewChat} onSession={navigateToSession} />}
     {teamMembersOpen && <TeamMembersDialog key={browserOwner} projectId={groupId} routerId={browserOwner}
