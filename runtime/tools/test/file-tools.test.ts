@@ -1,12 +1,13 @@
 /** 五个文件工具、权限与 render 的本机离线测试。 */
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
 import { bundledRipgrepPath, runRipgrep } from "../src/filesystem/index.ts"
 import { registerFileTools, type FileAccessState } from "../src/file/index.ts"
+import { BINARY_FILE_NOT_SUPPORTED, TEXT_SNIFF_BYTES } from "../src/file/text-guard.ts"
 import type { ReadResult } from "../src/file/types.ts"
 import { createExecuteToolCall } from "../src/tool-executor.ts"
 import { RenderRegistry, ToolRegistry } from "../src/tool-registry.ts"
@@ -171,6 +172,110 @@ async function main(): Promise<void> {
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error
     }
+
+    mode = "sandbox-full-access"
+    roots = [workspace]
+    const guardTracker = new TurnFileChangeTracker()
+    const guardContext: ToolCallContext = {
+      ...context,
+      fileRuntime: { ...context.fileRuntime!, tracker: guardTracker },
+    }
+    const assertMissing = async (target: string): Promise<void> => {
+      await assert.rejects(stat(target), { code: "ENOENT" })
+    }
+
+    for (const name of ["new.png", "REPORT.PDF", "data.sqlite"]) {
+      const target = join(workspace, name)
+      assert.equal(code(await execute("write", { path: target, content: "not-binary\n" }, guardContext)), BINARY_FILE_NOT_SUPPORTED)
+      await assertMissing(target)
+    }
+
+    const existingPng = join(workspace, "existing.png")
+    const pngBytes = Buffer.from("plain-ascii-inside-png\n", "utf8")
+    await writeFile(existingPng, pngBytes)
+    assert.equal(code(await execute("write", { path: existingPng, content: "overwrite\n" }, guardContext)), BINARY_FILE_NOT_SUPPORTED)
+    assert.equal(code(await execute("edit", { path: existingPng, oldText: "plain-ascii", newText: "changed" }, guardContext)), BINARY_FILE_NOT_SUPPORTED)
+    assert.deepEqual(await readFile(existingPng), pngBytes)
+
+    try {
+      const pngLink = join(workspace, "png-link-noext")
+      await symlink(existingPng, pngLink)
+      assert.equal(code(await execute("write", { path: pngLink, content: "via-link\n" }, guardContext)), BINARY_FILE_NOT_SUPPORTED)
+      assert.equal(code(await execute("edit", { path: pngLink, oldText: "plain-ascii", newText: "via-link" }, guardContext)), BINARY_FILE_NOT_SUPPORTED)
+      assert.deepEqual(await readFile(existingPng), pngBytes)
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error
+    }
+
+    const binaryCases: Array<{ name: string; bytes: Buffer; oldText: string }> = [
+      { name: "nul-noext", bytes: Buffer.from([0x61, 0x00, 0x62]), oldText: "a" },
+      { name: "gbk.txt", bytes: Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), oldText: "中" },
+      { name: "utf16le.dat", bytes: Buffer.from([0xff, 0xfe, 0x61, 0x00, 0x62, 0x00]), oldText: "a" },
+      { name: "bel.log", bytes: Buffer.from("ok\x07line\n", "utf8"), oldText: "ok" },
+      { name: "esc.log", bytes: Buffer.from("ok\x1b[31mred\n", "utf8"), oldText: "ok" },
+      { name: "del.log", bytes: Buffer.from("ok\x7fline\n", "utf8"), oldText: "ok" },
+      { name: "post-sniff-invalid.dat", bytes: Buffer.concat([Buffer.alloc(9000, 0x61), Buffer.from([0xff, 0xfe])]), oldText: "a" },
+      { name: "post-sniff-nul.dat", bytes: Buffer.concat([Buffer.alloc(9000, 0x61), Buffer.from([0x00, 0x62])]), oldText: "a" },
+    ]
+    for (const item of binaryCases) {
+      const target = join(workspace, item.name)
+      await writeFile(target, item.bytes)
+      assert.equal(code(await execute("edit", { path: target, oldText: item.oldText, newText: "replaced" }, guardContext)), BINARY_FILE_NOT_SUPPORTED, `edit should reject ${item.name}`)
+      assert.equal(code(await execute("write", { path: target, content: "replaced\n" }, guardContext)), BINARY_FILE_NOT_SUPPORTED, `write should reject ${item.name}`)
+      assert.deepEqual(await readFile(target), item.bytes)
+    }
+
+    const rejectedCreate = join(workspace, "bad-input.txt")
+    for (const bad of ["a\0b", "a\x1bb", "a\x07b"]) {
+      assert.equal(code(await execute("write", { path: rejectedCreate, content: bad }, guardContext)), BINARY_FILE_NOT_SUPPORTED)
+      await assertMissing(rejectedCreate)
+    }
+    const cleanExisting = join(workspace, "clean.txt")
+    await writeFile(cleanExisting, "hello\n", "utf8")
+    for (const bad of ["a\0b", "a\x07b"]) {
+      assert.equal(code(await execute("edit", { path: cleanExisting, oldText: "hello", newText: bad }, guardContext)), BINARY_FILE_NOT_SUPPORTED)
+      assert.equal(await readFile(cleanExisting, "utf8"), "hello\n")
+    }
+
+    assert.equal(code(await execute("write", { path: workspace, content: "dir\n" }, guardContext)), "INVALID_FILE_TYPE")
+    assert.equal(code(await execute("edit", { path: workspace, oldText: "a", newText: "b" }, guardContext)), "INVALID_FILE_TYPE")
+    assert.equal(guardTracker.summarize().length, 0, "被拦截的调用不应记录文件变更")
+
+    const emptyFile = join(workspace, "empty-noext")
+    await writeFile(emptyFile, Buffer.alloc(0))
+    assert.equal((await execute("write", { path: emptyFile, content: "filled\n" }, guardContext)).status, "success")
+    assert.equal(await readFile(emptyFile, "utf8"), "filled\n")
+
+    const whitespaceFile = join(workspace, "ws.txt")
+    assert.equal((await execute("write", { path: whitespaceFile, content: "a\tb\nc\fd\r\n" }, guardContext)).status, "success")
+    assert.equal((await execute("edit", { path: whitespaceFile, oldText: "a\tb", newText: "x\ty" }, guardContext)).status, "success")
+    assert.equal(await readFile(whitespaceFile, "utf8"), "x\ty\nc\fd\r\n")
+
+    const bomFile = join(workspace, "bom.txt")
+    const bomPrefix = Buffer.from([0xef, 0xbb, 0xbf])
+    await writeFile(bomFile, Buffer.concat([bomPrefix, Buffer.from("hello\n", "utf8")]))
+    assert.equal((await execute("edit", { path: bomFile, oldText: "hello", newText: "world" }, guardContext)).status, "success")
+    assert.deepEqual(await readFile(bomFile), Buffer.concat([bomPrefix, Buffer.from("world\n", "utf8")]))
+
+    const svgFile = join(workspace, "icon.svg")
+    assert.equal((await execute("write", { path: svgFile, content: "<svg>old</svg>\n" }, guardContext)).status, "success")
+    assert.equal((await execute("edit", { path: svgFile, oldText: "old", newText: "new" }, guardContext)).status, "success")
+    assert.equal(await readFile(svgFile, "utf8"), "<svg>new</svg>\n")
+
+    const boundaryFile = join(workspace, "utf8-boundary.txt")
+    const boundaryText = "a".repeat(TEXT_SNIFF_BYTES - 1) + "中文结尾\n"
+    await writeFile(boundaryFile, boundaryText, "utf8")
+    assert.equal((await execute("edit", { path: boundaryFile, oldText: "结尾", newText: "结束" }, guardContext)).status, "success")
+    assert.equal(await readFile(boundaryFile, "utf8"), "a".repeat(TEXT_SNIFF_BYTES - 1) + "中文结束\n")
+    assert.equal((await execute("write", { path: boundaryFile, content: "a".repeat(TEXT_SNIFF_BYTES - 1) + "中文重写\n" }, guardContext)).status, "success")
+    assert.equal(await readFile(boundaryFile, "utf8"), "a".repeat(TEXT_SNIFF_BYTES - 1) + "中文重写\n")
+
+    const unknownExtText = join(workspace, "Makefile")
+    await writeFile(unknownExtText, "all:\n\techo ok\n", "utf8")
+    const readUnknown = await execute("read", { path: unknownExtText }, guardContext)
+    assert.equal(readUnknown.status, "success")
+    assert.match(content(readUnknown), /1 \| all:/)
+
     console.log("file-tools.test.ts: 文件工具、权限与 render 断言通过")
   } finally { await rm(root, { recursive: true, force: true }) }
 }

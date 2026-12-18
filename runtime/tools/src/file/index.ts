@@ -13,6 +13,7 @@ import { authorizeUnrestricted, executionPermissionProperties, grantPermissions,
 import { fileAccessDecision } from "../security/index.ts"
 import { isPlainRecord, registerTool, type RenderRegistry, type ToolArgumentValidation, type ToolRegistry } from "../tool-registry.ts"
 import type { ToolExecutionContext } from "../types.ts"
+import { assertAllowedTextPath, assertValidTextContent, readVerifiedUtf8File } from "./text-guard.ts"
 import type { EditInput, EditResult, GlobInput, GlobResult, GrepInput, GrepMatch, GrepResult, ReadInput, ReadResult, WriteInput, WriteResult } from "./types.ts"
 
 export * from "./types.ts"
@@ -78,13 +79,13 @@ export function registerFileTools(
     execute: (input, context) => executeRead(input, context, dependencies), render: renderRead,
   })
   registerTool(tools, renders, {
-    kind: "builtin", definition: definition("write", "Write an entire file, creating the file and missing parent directories.",
+    kind: "builtin", definition: definition("write", "Write an entire UTF-8 text file, creating the file and missing parent directories.",
       { ...permissionFields, path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
     validateArguments: (value) => validateFileExecution(value, dependencies, validateWrite),
     execute: (input, context) => executeWrite(input, context, dependencies), render: renderWrite,
   })
   registerTool(tools, renders, {
-    kind: "builtin", definition: definition("edit", "Read the target file first. Replace one exact, uniquely matching oldText in an existing file; expand oldText when ambiguous.",
+    kind: "builtin", definition: definition("edit", "Read the target file first. Replace one exact, uniquely matching oldText in an existing UTF-8 text file; expand oldText when ambiguous.",
       { ...permissionFields, path: { type: "string" }, oldText: { type: "string" }, newText: { type: "string" } }, ["path", "oldText", "newText"]),
     validateArguments: (value) => validateFileExecution(value, dependencies, validateEdit),
     execute: (input, context) => executeEdit(input, context, dependencies), render: renderEdit,
@@ -421,19 +422,21 @@ async function executeRead(input: ReadInput, context: ToolExecutionContext<ReadI
 }
 
 /**
- * 完整写入文件、隐式创建父目录并更新 Turn 追踪器。
+ * 校验目标路径、待写入内容及已有普通文件的 UTF-8 合法性后，完整写入文件、隐式创建父目录并更新 Turn 追踪器。
  * @param input 已通过参数检查的业务输入。
  * @param context 包含调用身份、取消信号及 Session 注入资源的执行上下文。
  * @param deps 文件工具的 ripgrep 路径及最新权限读取端口。
- * @returns 当前工具业务结果；捕获的路径、审批、取消及 I/O 异常转换为 AppError。
+ * @returns 当前工具业务结果；捕获的路径、审批、文本校验、取消及 I/O 异常转换为 AppError。
  */
 async function executeWrite(input: WriteInput, context: ToolExecutionContext<WriteInput>, deps: FileToolDependencies): Promise<WriteResult | AppError> {
   try {
     const path = await authorizedPath("write", input.path, context, deps)
+    assertAllowedTextPath(path)
+    assertValidTextContent(input.content)
     const tracker = context.fileRuntime?.tracker
     if (tracker === undefined) throw coded("FILE_RUNTIME_MISSING", "当前 Session 缺少文件变更追踪器")
     let before: Buffer | null = null
-    try { await requireKind(path, false); before = await readFile(path) }
+    try { await requireKind(path, false); before = (await readVerifiedUtf8File(path)).buffer }
     catch (error) { if (!isMissing(error)) throw error }
     await mkdir(dirname(path), { recursive: true })
     const current = await canonicalPath(input.path)
@@ -447,18 +450,19 @@ async function executeWrite(input: WriteInput, context: ToolExecutionContext<Wri
 }
 
 /**
- * 唯一精确匹配 oldText 后写回已有文件并更新 Turn 追踪器。
+ * 校验目标路径、替换文本及已有普通文件的 UTF-8 合法性，唯一精确匹配 oldText 后写回文件并更新 Turn 追踪器。
  * @param input 已通过参数检查的业务输入。
  * @param context 包含调用身份、取消信号及 Session 注入资源的执行上下文。
  * @param deps 文件工具的 ripgrep 路径及最新权限读取端口。
- * @returns 当前工具业务结果；捕获的路径、审批、取消及 I/O 异常转换为 AppError。
+ * @returns 当前工具业务结果；捕获的路径、审批、文本校验、取消及 I/O 异常转换为 AppError。
  */
 async function executeEdit(input: EditInput, context: ToolExecutionContext<EditInput>, deps: FileToolDependencies): Promise<EditResult | AppError> {
   try {
     const path = await authorizedPath("edit", input.path, context, deps)
+    assertAllowedTextPath(path)
+    assertValidTextContent(input.newText)
     await requireKind(path, false)
-    const before = await readFile(path)
-    const content = before.toString("utf8")
+    const { buffer: before, text: content } = await readVerifiedUtf8File(path)
     const first = content.indexOf(input.oldText)
     if (first < 0) throw coded("MATCH_NOT_FOUND", "oldText 未匹配目标文件")
     if (content.indexOf(input.oldText, first + input.oldText.length) >= 0) throw coded("AMBIGUOUS_MATCH", "oldText 匹配多处，请扩大上下文")
