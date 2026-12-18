@@ -18,6 +18,7 @@ import { loadFileAccessState } from "./file-access.ts"
 import { registerTeamTools } from "../../runtime/tools/src/team/index.ts"
 import { registerUpdatePlanTool } from "../../runtime/tools/src/plan/index.ts"
 import { registerAskUserTool } from "../../runtime/tools/src/ask-user/index.ts"
+import { ProjectCommandPermissionStore } from "../../runtime/tools/src/shell/project-permission-store.ts"
 
 /**
  * 持有应用启动时确定的配置路径、工具注册表和共享进程路由。
@@ -30,6 +31,8 @@ export class SessionRuntimeGlobal {
   private mxcEnvironment: MxcEnvironmentConfig
   /** 全应用共享 Shell 进程资源。 */
   readonly shellRouter: ShellRouter
+  /** 桌面端按项目共享的命令权限表。 */
+  readonly commandPermissions?: ProjectCommandPermissionStore
   /** 全应用共享连接与目录，Session 载入状态由各自 SessionState 保存。 */
   readonly mcpManager = new MCPManager(estimateLocalTokens)
   /**
@@ -70,7 +73,8 @@ export class SessionRuntimeGlobal {
       const state = loadFileAccessState(this.paths, projectId, sessionId)
       return { ...state, cwd: state.roots[1] ?? state.roots[0] }
     }
-    registerShellTools(toolRegistry, renderRegistry, this.shellRouter, loadProcessAccess, sandbox)
+    if (sandbox !== undefined) this.commandPermissions = new ProjectCommandPermissionStore(paths.rootDir)
+    registerShellTools(toolRegistry, renderRegistry, this.shellRouter, loadProcessAccess, sandbox, this.commandPermissions)
     if (sandbox !== undefined) registerPermissionTool(toolRegistry, renderRegistry)
     registerMCPTools(toolRegistry, renderRegistry, this.mcpManager)
     registerSkillTools(toolRegistry, renderRegistry, this.skillManager)
@@ -108,12 +112,13 @@ export class SessionRuntimeGlobal {
   }
 
   /**
-   * 应用退出时并发清理共享 Shell、PTY 和 MCP 资源，等待所有清理任务结束后统一报告失败。
+   * 应用退出时释放权限表监听，并并发清理共享 Shell、PTY 和 MCP 资源。
    *
    * @returns 全部进程工具清理完成时兑现的 Promise。
    * @throws AggregateError - 一个或多个清理任务失败；Electron 宿主负责记录并完成退出流程。
    */
   async disposeProcessTools(): Promise<void> {
+    this.commandPermissions?.dispose()
     const results = await Promise.allSettled([this.shellRouter.dispose(), this.mcpManager.dispose()])
     const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason)
     if (errors.length) throw new AggregateError(errors, "部分进程工具清理失败")

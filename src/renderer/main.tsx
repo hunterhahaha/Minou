@@ -36,6 +36,7 @@ import type {
   SessionSummary,
   TeamMemberSummary,
 } from "../preload/session-api.ts"
+import type { ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import { SettingsDialog } from "./settings-dialog.tsx"
 import type { SkillCache } from "./skill-settings.tsx"
@@ -294,6 +295,47 @@ function DataStatus({ state, retry }: { state: LoadState<unknown>; retry: () => 
  * 分别读取三份启动数据，维护工作区侧栏，并按匹配路由显示新聊天或 Session 容器。
  * @returns 带独立加载状态的工作区首屏。
  */
+/**
+ * 展示当前项目权限文件的错误和恢复入口。
+ * @param props 当前项目状态与关闭操作。
+ * @returns 使用工作区模态样式的错误提示。
+ */
+function CommandPermissionsDialog({ status, onClose }: {
+  status: ProjectCommandPermissionsStatusSummary
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLElement>(null)
+  const [openError, setOpenError] = useState<string>()
+  useDialogFocus(ref)
+  return <div className="project-dialog-backdrop">
+    <section className="project-dialog" role="dialog" aria-modal="true" aria-labelledby="command-permissions-title"
+      ref={ref} tabIndex={-1} onKeyDown={event => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+      }}>
+      <header className="project-dialog-header"><h2 id="command-permissions-title">项目命令权限表不可用</h2></header>
+      <div className="project-dialog-form">
+        <p className="project-dialog-description">{status.message}</p>
+        <dl className="command-permissions-paths">
+          <dt>权限表</dt><dd><code>{status.filePath}</code></dd>
+          <dt>备份</dt><dd><code>{status.backupPath}</code></dd>
+        </dl>
+        <p className="project-dialog-description">修复原文件或从备份恢复，保存后自动生效。恢复前，Shell 命令使用整条命令审批，审批结果仅对本次调用有效。</p>
+        {openError && <p className="project-dialog-error" role="alert">{openError}</p>}
+        <footer className="project-dialog-footer">
+          <button className="settings-secondary-button" type="button" onClick={() => {
+            setOpenError(undefined)
+            void window.minou.openProjectCommandPermissionsFolder(status.projectId).catch(error => setOpenError(errorMessage(error)))
+          }}>打开所在目录</button>
+          <button className="settings-primary-button" type="button" data-dialog-autofocus onClick={onClose}>知道了</button>
+        </footer>
+      </div>
+    </section>
+  </div>
+}
+
 function Workspace() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -317,6 +359,31 @@ function Workspace() {
   const [, setSessionVersion] = useState(0)
   const [sessionsState] = useState(() => new WorkspaceSessionState(window.minou, () => setSessionVersion((version) => version + 1)))
   const groupId = workspaceRoute.group === "project" ? workspaceRoute.projectId : "default"
+  const [permissionStatus, setPermissionStatus] = useState<ProjectCommandPermissionsStatusSummary>()
+  const [dismissedPermissionError, setDismissedPermissionError] = useState<string>()
+  const permissionError = permissionStatus?.projectId === groupId && permissionStatus.status === "invalid" ? permissionStatus : undefined
+  const permissionErrorKey = permissionError && JSON.stringify([groupId, permissionError.errorSignature])
+  const permissionDialogOpen = Boolean(permissionError && dismissedPermissionError !== permissionErrorKey)
+  const permissionRoute = workspaceRoute.page === "session" ? workspaceRoute.sessionId : workspaceRoute.page
+  useEffect(() => {
+    setDismissedPermissionError(undefined)
+  }, [groupId])
+  useEffect(() => {
+    let active = true
+    let receivedUpdate = false
+    const unsubscribe = window.minou.onProjectCommandPermissionsUpdated(status => {
+      if (!active || status.projectId !== groupId) return
+      receivedUpdate = true
+      setPermissionStatus(status)
+      if (status.status === "ready") setDismissedPermissionError(undefined)
+    })
+    void window.minou.getProjectCommandPermissionsStatus(groupId).then(status => {
+      if (!active || receivedUpdate) return
+      setPermissionStatus(status)
+      if (status.status === "ready") setDismissedPermissionError(undefined)
+    }).catch(error => { if (active) console.warn("无法读取项目权限表状态", error) })
+    return () => { active = false; unsubscribe() }
+  }, [groupId, permissionRoute])
   const draftMode: WorkspaceMode = searchParams.get("mode") === "work" ? "work" : "chat"
   const currentKind = workspaceRoute.page === "session"
     ? sessionsState.view(sessionKey(groupId, workspaceRoute.sessionId)).kind
@@ -1117,6 +1184,9 @@ function Workspace() {
         <div ref={settingsTitlebar} className="settings-titlebar-slot" />
       </div>
       <div className="titlebar-actions">
+        {!settingsPageOpen && workspaceRoute.page !== "session" && permissionError && <button
+          className="command-permissions-warning" type="button" aria-haspopup="dialog"
+          onClick={() => setDismissedPermissionError(undefined)}>权限表异常</button>}
         {!settingsPageOpen && runningCount > 0 && <span className="titlebar-running" role="status"><i className="status-dot" />{runningCount} 个对话运行中</span>}
       </div>
       <WindowControls />
@@ -1205,6 +1275,8 @@ function Workspace() {
               </div>
             </div>
             <div className="panel-header-actions">
+              {permissionError && <button className="command-permissions-warning" type="button" aria-haspopup="dialog"
+                onClick={() => setDismissedPermissionError(undefined)}>权限表异常</button>}
               {currentKind === "router" && <button className="settings-icon-button" type="button" aria-label="团队成员" title="团队成员"
                 aria-haspopup="dialog" onClick={() => setTeamMembersRouter(browserOwner)}><IconUsers size={17} aria-hidden="true" /></button>}
               {!sidebarOpen && <>
@@ -1346,6 +1418,9 @@ function Workspace() {
       </div>
     </div>
     {openMenu !== null && <div className="menu-backdrop" role="presentation" onClick={() => setOpenMenu(null)} />}
+    {permissionError && permissionDialogOpen && !settingsDialogOpen && !projectDialogOpen && !sidebarDialog &&
+      !teamMembersOpen && !searchOpen && <CommandPermissionsDialog key={permissionErrorKey} status={permissionError}
+      onClose={() => setDismissedPermissionError(permissionErrorKey)} />}
     {searchOpen && <WorkspaceSearch projects={projects.status === "ready" ? projects.value : []} sessions={defaultSessions.status === "ready" ? defaultSessions.value : []} status={projects.status === "error" || defaultSessions.status === "error" ? "部分摘要加载失败，可在侧栏重试；下方显示已加载结果。" : projects.status === "loading" || defaultSessions.status === "loading" ? "正在加载更多摘要…" : undefined} onClose={() => setSearchOpen(false)} onProject={navigateToNewChat} onSession={navigateToSession} />}
     {teamMembersOpen && <TeamMembersDialog key={browserOwner} projectId={groupId} routerId={browserOwner}
       onClose={() => setTeamMembersRouter(null)} onOpen={(member) => {

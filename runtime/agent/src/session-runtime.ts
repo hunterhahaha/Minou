@@ -57,7 +57,8 @@ import type { TeamIdentity } from "../../session/src/team-store.ts"
 import { skillSourceKey } from "../../skill/src/context.ts"
 import { createFileSessionState, isLoadedMCPTools, isUnifiedToolDefinition, validateCurrentBaseline } from "../../session/src/session-state.ts"
 import { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
-import type { ApprovalDecision, FileChange } from "../../session/src/events.ts"
+import type { ApprovalDecision, FileChange, ShellCommandApprovalPayload } from "../../session/src/events.ts"
+import { isShellCommandApproval } from "../../session/src/events.ts"
 import type {
   CurrentSessionBaseline,
   FileSessionState,
@@ -423,7 +424,7 @@ export class SessionRuntime implements SessionRepairPorts {
   /** 按 Turn 保存的临时文件净变化追踪器，变化事件提交成功后移除。 */
   private readonly fileTrackers = new Map<number, TurnFileChangeTracker>()
   /** 等待宿主决定的审批解析函数，以 approvalId 关联当前请求。 */
-  private readonly pendingApprovals = new Map<string, (decision: ApprovalDecision) => void>()
+  private readonly pendingApprovals = new Map<string, { settle: (decision: ApprovalDecision) => void; canPersist: boolean }>()
   /** 活动询问及其一次性完成入口。 */
   private pendingQuestion?: { request: PendingAskUser; finish(result?: AskUserResult): void }
   /** 审批串行队尾任务，保证当前审批记录完成后再开始下一次审批。 */
@@ -732,8 +733,12 @@ export class SessionRuntime implements SessionRepairPorts {
     const allowsTool = (name: string) => name === "update_plan" || name === "ask_user"
       ? this.team === undefined : teamAllowsTool(name, team?.role)
     const definitions = this.global.listToolDefinitions().filter(({ name }) => allowsTool(name))
-    const requestApproval = (name: string, reason: string, context: ToolExecutionContext<object>) =>
-      this.requestToolApproval(name, reason, context, adapter, model)
+    const requestApproval = (name: string, reason: string, context: ToolExecutionContext<object>,
+      commandApproval?: ShellCommandApprovalPayload, unrestricted = false) => {
+      const args = context.validatedArguments as { command?: unknown; tty?: unknown }
+      return this.requestToolApproval(name, reason, context, adapter, model,
+        unrestricted ? { scope: "unrestricted", details: { command: args.command, tty: args.tty } } : undefined, commandApproval)
+    }
     return {
       adapter,
       tools: definitions,
@@ -852,14 +857,16 @@ export class SessionRuntime implements SessionRepairPorts {
   /**
    * 为 Renderer IPC 提交等待中的人工审批决定。
    * @param approvalId 审批请求事件的身份。
-   * @param decision 用户明确作出的允许或拒绝决定。
+   * @param decision 用户明确作出的允许、持久化或拒绝决定。
    * @returns 找到当前等待请求时为 true。
+   * @throws TypeError 当前请求未授权持久化时拒绝该决定。
    */
-  decideApproval(approvalId: string, decision: "approved" | "denied"): boolean {
-    const resolve = this.pendingApprovals.get(approvalId)
-    if (resolve === undefined) return false
+  decideApproval(approvalId: string, decision: Exclude<ApprovalDecision, "cancelled">): boolean {
+    const pending = this.pendingApprovals.get(approvalId)
+    if (pending === undefined) return false
+    if (decision === "approved_and_persist" && !pending.canPersist) throw new TypeError("此审批不能保存命令权限")
     this.pendingApprovals.delete(approvalId)
-    resolve(decision)
+    pending.settle(decision)
     return true
   }
 
@@ -959,6 +966,7 @@ export class SessionRuntime implements SessionRepairPorts {
    * @param adapter 当前 Turn 固定的模型 Adapter。
    * @param model 当前 Turn 固定的模型引用。
    * @param permission 显式工具申请的生效范围与本审批项的详情。
+   * @param commandApproval 项目命令权限表生成的候选，供人工审批展示和决定。
    * @returns 明确决定或取消。
    * @throws Error 缺少调用身份、读取设置失败或人工审批事件保存失败时传播，始终释放审批串行锁。
    */
@@ -969,6 +977,7 @@ export class SessionRuntime implements SessionRepairPorts {
     adapter: ModelAdapter,
     model: ModelRef,
     permission?: { scope: import("../../tools/src/security/permissions.ts").ApprovalScope; details: object },
+    commandApproval?: ShellCommandApprovalPayload,
   ): Promise<ApprovalDecision> {
     const previous = this.approvalTail
     let release!: () => void
@@ -994,10 +1003,10 @@ export class SessionRuntime implements SessionRepairPorts {
         this.pendingApprovals.delete(approvalId)
         settle("cancelled")
       }
-      this.pendingApprovals.set(approvalId, (value) => {
+      this.pendingApprovals.set(approvalId, { canPersist: commandApproval !== undefined, settle: (value) => {
         context.signal.removeEventListener("abort", abort)
         settle(value)
-      })
+      } })
       context.signal.addEventListener("abort", abort, { once: true })
       try {
         await this.appendEvent({
@@ -1006,6 +1015,7 @@ export class SessionRuntime implements SessionRepairPorts {
           toolCallId: context.toolCallId, blockId: context.blockId,
           toolName, arguments: approvalArguments,
           ...(permission && { permissionScope: permission.scope }),
+          ...(commandApproval && { commandApproval }),
           reason,
         })
       } catch (error) {
@@ -1936,6 +1946,9 @@ function validateSessionEvent(sessionId: string, value: unknown, index: number):
       requireToolResult(sessionId, event.result, index)
       break
     case "approval/request":
+      if (event.commandApproval !== undefined && (event.toolName !== "shell" || !isShellCommandApproval(event.commandApproval))) {
+        corrupted(sessionId, "审批命令规则无效")
+      }
       if (event.permissionScope !== undefined && event.permissionScope !== "persistent" &&
           event.permissionScope !== "temporary" && event.permissionScope !== "unrestricted") {
         corrupted(sessionId, "审批授权范围无效")
@@ -1953,7 +1966,8 @@ function validateSessionEvent(sessionId: string, value: unknown, index: number):
     case "approval/result":
       requireTurnAndStep(sessionId, event, index)
       requireStringField(sessionId, event, "approvalId", index)
-      if (event.decision !== "approved" && event.decision !== "denied" && event.decision !== "cancelled") {
+      if (event.decision !== "approved" && event.decision !== "approved_and_persist" &&
+          event.decision !== "denied" && event.decision !== "cancelled") {
         corrupted(sessionId, `第 ${index + 1} 条事件的 approval decision 无效`)
       }
       break
@@ -2307,6 +2321,9 @@ async function repairApprovalsAndToolResults(
       if (request === undefined) corrupted(sessionId, `approval/result 缺少 request：${event.approvalId}`)
       if (event.turn !== request.turn || event.step !== request.step) {
         corrupted(sessionId, `approval/result 与 request 身份不匹配：${event.approvalId}`)
+      }
+      if (event.decision === "approved_and_persist" && !request.commandApproval) {
+        corrupted(sessionId, "非命令审批不能持久化项目规则")
       }
       if (decisions.has(event.approvalId)) corrupted(sessionId, `approval/result 重复：${event.approvalId}`)
       decisions.set(event.approvalId, event)

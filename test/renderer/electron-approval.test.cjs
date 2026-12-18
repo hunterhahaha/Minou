@@ -8,10 +8,13 @@ const { initializeConfigFiles } = require("../../dist/src/main/config-files.js")
 const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js")
 const { registerSessionIpcHandlers } = require("../../dist/src/main/session-ipc.js")
 const { registerStartupDataIpcHandlers } = require("../../dist/src/main/startup-data-ipc.js")
+const { registerProjectIpcHandlers } = require("../../dist/src/main/project-ipc.js")
+const { ProjectCommandPermissionStore } = require("../../dist/runtime/tools/src/shell/project-permission-store.js")
 const { SessionRuntime } = require("../../dist/runtime/agent/src/session-runtime.js")
-const { SESSION_IPC_CHANNELS: channels, STARTUP_DATA_IPC_CHANNELS } = require("../../dist/src/preload/session-api.js")
+const { PROJECT_COMMAND_PERMISSIONS_UPDATED, SESSION_IPC_CHANNELS: channels, STARTUP_DATA_IPC_CHANNELS } = require("../../dist/src/preload/session-api.js")
 const model = { providerId: "approval-provider", protocol: "responses", modelId: "approval-model", name: "离线审批模型", reasoningLevel: "medium" }
 let window, profile, failed = false, toolCount = 2, failDecision = false, decisionCalls = 0
+let permissionStore
 let autoReviews = 0
 let holdUpdates = false
 const heldUpdates = []
@@ -69,6 +72,10 @@ async function main() {
   profile = await mkdtemp(join(tmpdir(), "minou-approval-electron-"))
   app.setPath("userData", join(profile, "electron"))
   const paths = await initializeConfigFiles(profile)
+  const permissionFile = join(paths.rootDir, "sessions", "default", "permissions.json")
+  const pristine = await require("node:fs/promises").readFile(permissionFile, "utf8")
+  permissionStore = new ProjectCommandPermissionStore(paths.rootDir)
+  const locations = []
   await app.whenReady()
   registerWindowIpcHandlers(ipcMain, BrowserWindow)
   const global = {
@@ -92,7 +99,7 @@ async function main() {
           const longPath = join(profile, "长参数与路径".repeat(40))
           const call = count === 2
             ? { name: "request_permissions", arguments: { path: { read: [longPath], write: [] }, network: true } }
-            : { name: "shell", arguments: { command: "检查 " + "长参数与路径/".repeat(40) } }
+            : { name: "shell", arguments: { command: count === 3 ? "pwd && git push origin main" : "检查 " + "长参数与路径/".repeat(40) } }
           yield { type: "block_start", index: 0, blockType: "tool_call" }
           yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: "offline-0", ...call } }
           yield { type: "stream_end", completion: "tool_calls" }
@@ -110,8 +117,13 @@ async function main() {
         await context.toolPermissions.approve(name, "persistent", { type: "network" }, execution)
         return { status: "success", content: [{ type: "text", text: "逐项审批完成" }] }
       }
-      const decision = await context.toolPermissions.approve(name, "temporary", { command: args.command }, execution)
-      return decision === "approved" ? { status: "success", content: [{ type: "text", text: "离线工具完成" }] }
+      const decision = args.command.startsWith("pwd &&")
+        ? await context.processRuntime.requestApproval(name, "待批准 git push", execution, {
+          command: args.command, shell: "bash", executionScope: "sandbox", autoAllowedCount: 1, degradedToFullCommand: false,
+          candidates: [{ shell: "bash", matchType: "prefix", pattern: "git push", entry: "Bash(git push)" }],
+        })
+        : await context.toolPermissions.approve(name, "temporary", { command: args.command }, execution)
+      return decision === "approved" || decision === "approved_and_persist" ? { status: "success", content: [{ type: "text", text: "离线工具完成" }] }
         : { status: "error", content: [{ type: "text", text: decision }], error: { source: "tool", code: decision, message: decision } }
     },
   }
@@ -132,6 +144,11 @@ async function main() {
     if (window && !window.isDestroyed()) window.webContents.send(channels.update, update)
   } }, paths)
   registerStartupDataIpcHandlers(port, paths)
+  registerProjectIpcHandlers(port, { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    paths, permissionStore, path => locations.push(path))
+  permissionStore.subscribe(status => {
+    if (window && !window.isDestroyed()) window.webContents.send(PROJECT_COMMAND_PERMISSIONS_UPDATED, status)
+  })
   ipcMain.removeHandler(STARTUP_DATA_IPC_CHANNELS.listProviders)
   ipcMain.handle(STARTUP_DATA_IPC_CHANNELS.listProviders, () => [{ providerId: model.providerId, name: "离线测试", type: "custom", protocol: model.protocol,
     models: [{ supportsReasoning: true, modelId: model.modelId, name: model.name, isDefault: true, contextWindow: 256000, maxOutputTokens: 32000,
@@ -145,6 +162,8 @@ async function main() {
   await startApproval()
   const route = await evaluate("location.hash")
   const firstId = await evaluate("document.querySelector('.approval-popover').dataset.approvalId")
+  await assert.rejects(evaluate(`window.minou.decideSessionApproval('default', document.querySelector('.chat-page').dataset.sessionId, ${JSON.stringify(firstId)}, 'approved_and_persist')`), /不能保存命令权限/)
+  decisionCalls--
   assert.equal(await evaluate("document.querySelectorAll('.chat-messages .approval-actions, .chat-messages .approval-card').length"), 0, "请求不在执行过程内渲染")
   assert.equal(await evaluate("document.querySelectorAll('.approval-popover').length"), 1)
   assert.equal(await evaluate("document.querySelector('.approval-actions [role=status]').textContent"), "对此对话持续有效")
@@ -253,12 +272,76 @@ async function main() {
   assert.equal(deniedData.events.some(event => event.type.startsWith("approval/")), false)
   assert.equal(deniedData.events.filter(event => event.type === "tool/result").at(-1).result.error.code, "denied")
   assert.equal(decisionCalls, callsBeforeStop)
+
+  toolCount = 3
+  await startApproval()
+  const commandId = await evaluate("document.querySelector('.approval-popover').dataset.approvalId")
+  assert.equal(await evaluate("document.querySelector('.approval-body pre').textContent"), "pwd && git push origin main")
+  assert.equal(await evaluate("document.querySelector('.command-approval-options input').checked"), true)
+  assert.match(await evaluate("document.querySelector('.approval-popover').textContent"), /1 条子命令将自动放行/)
+  window.setContentSize(640, 540)
+  await screenshot("electron-command-approval")
+  await fits()
+  await evaluate(`(() => {
+    const selected = document.querySelector('.command-approval-options input:checked')
+    selected.focus()
+    selected.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, isComposing: true }))
+  })()`)
+  assert.equal(await evaluate("document.querySelector('.command-approval-options input').checked"), true)
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true}))")
+  assert.equal(await evaluate("[...document.querySelectorAll('.command-approval-options input')][1].checked"), true)
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}))")
+  await until(() => evaluate("!document.querySelector('.approval-popover') && document.querySelector('.session-phase').textContent === '准备就绪'"))
+  const commandData = await readSession()
+  assert.equal(commandData.events.find(event => event.type === "approval/result").decision, "approved_and_persist")
+  assert.deepEqual(await evaluate(`window.minou.decideSessionApproval('default', document.querySelector('.chat-page').dataset.sessionId, ${JSON.stringify(commandId)}, 'approved_and_persist')`), { accepted: false })
+  assert.equal(await evaluate("document.activeElement.matches('.composer-editor')"), true)
+  window.setContentSize(1200, 800)
+  await startApproval()
+  const beforeEscape = decisionCalls
+  await evaluate(`(() => {
+    const composer = document.querySelector('.composer-editor')
+    composer.focus()
+    composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })()`)
+  assert.equal(decisionCalls, beforeEscape)
+  await evaluate(`(() => {
+    const option = document.querySelector('.command-approval-options input:checked')
+    option.focus()
+    option.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })()`)
+  await until(() => evaluate("!document.querySelector('.approval-popover') && document.querySelector('.session-phase').textContent === '准备就绪'"))
+  assert.equal((await readSession()).events.find(event => event.type === "approval/result").decision, "denied")
+
+  await writeFile(permissionFile, "{broken")
+  const dialog = "document.querySelector('[aria-labelledby=command-permissions-title]')"
+  await until(() => evaluate(`Boolean(${dialog})`))
+  assert.match(await evaluate(`${dialog}.textContent`), /permissions.json.bak/)
+  await evaluate(`[...${dialog}.querySelectorAll('button')].find(button => button.textContent === '打开所在目录').click()`)
+  await until(() => locations.length === 1)
+  assert.equal(locations[0], permissionFile)
+  await evaluate(`${dialog}.querySelector('[data-dialog-autofocus]').click()`)
+  await until(() => evaluate(`!${dialog} && Boolean(document.querySelector('.command-permissions-warning'))`))
+  await evaluate("document.querySelector('.new-chat').click()")
+  await until(() => evaluate("Boolean(document.querySelector('[aria-label=\"任务描述\"]'))"))
+  assert.equal(await evaluate(`Boolean(${dialog})`), false)
+  await evaluate("document.querySelector('.command-permissions-warning').click()")
+  await until(() => evaluate(`Boolean(${dialog})`))
+  await writeFile(permissionFile, pristine)
+  await until(() => evaluate(`!${dialog} && !document.querySelector('.command-permissions-warning')`))
+  await writeFile(permissionFile, "[]")
+  await until(() => evaluate(`Boolean(${dialog})`))
+  await evaluate(`${dialog}.querySelector('[data-dialog-autofocus]').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))`)
+  await until(() => evaluate(`!${dialog} && Boolean(document.querySelector('.command-permissions-warning'))`))
+  await writeFile(permissionFile, pristine)
+  await until(() => evaluate("!document.querySelector('.command-permissions-warning')"))
   assert.deepEqual(failures, [])
   assert.deepEqual(rendererErrors, [])
   console.log("electron-approval: 人工审批浮窗、批准/拒绝/取消及新对话与已有对话的自动审核、权限持久化通过")
 }
 void main().catch(error => { console.error(error); failed = true }).finally(async () => {
   try {
+    permissionStore?.dispose()
     if (window && !window.isDestroyed()) window.destroy()
     if (profile) { assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep)); await rm(profile, { recursive: true, force: true, maxRetries: 0 }) }
   } catch (error) {

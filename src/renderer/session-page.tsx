@@ -3,7 +3,7 @@ import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, use
 import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronRight, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
-import type { FileChange, FileReference, SessionEvent, UserMessageContent } from "../../runtime/session/src/events.ts"
+import type { ApprovalDecision, FileChange, FileReference, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { stepKey } from "../../runtime/session/src/events.ts"
 import type { ProviderSummary, SandboxMode, SessionSettingsPatch } from "../preload/session-api.ts"
 import { errorMessage, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
@@ -19,6 +19,56 @@ const usagePercentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", ma
 const planStatusLabels = { pending: "待处理", in_progress: "进行中", completed: "已完成" } as const
 /** 文字与链接回调相同的正文复用已渲染的 Markdown。 */
 const TranscriptMarkdown = memo(MarkdownContent)
+
+const commandApprovalOptions = ["approved", "approved_and_persist", "denied"] as const
+const shellNames = { bash: "Bash", pwsh: "Pwsh", powershell: "PowerShell", cmd: "Cmd", zsh: "Zsh", sh: "Sh" }
+
+/** 三选一命令审批。请求变化时由父组件的 key 重置选择。 */
+function CommandApprovalChoices({ approval, busy, onDecision }: {
+  approval: ShellCommandApprovalPayload
+  busy: boolean
+  onDecision: (decision: Exclude<ApprovalDecision, "cancelled">) => void
+}) {
+  const [selected, setSelected] = useState(0)
+  const optionGroup = useId()
+  return <div className="command-approval-choices" onKeyDown={(event) => {
+    if (busy || event.nativeEvent.isComposing || !event.currentTarget.contains(document.activeElement)) return
+    if (!["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === "Escape") onDecision("denied")
+    else if (event.key === "Enter") onDecision(commandApprovalOptions[selected])
+    else {
+      const next = (selected + (event.key === "ArrowDown" ? 1 : 2)) % 3
+      setSelected(next)
+      event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]')[next]?.focus()
+    }
+  }}>
+    <div className="approval-body">
+      <pre className="process-content" tabIndex={0}><code className="language-text">{approval.command}</code></pre>
+      {approval.autoAllowedCount > 0 && <p>另有 {approval.autoAllowedCount} 条子命令将自动放行</p>}
+      <fieldset className="command-approval-options" disabled={busy}>
+        <legend className="command-approval-legend">选择命令审批结果</legend>
+        {["1. 仅允许本次", "2. 允许，且本项目中不再询问以下规则", "3. 拒绝"].map((label, index) =>
+          <label key={label} className="command-approval-option">
+            <input type="radio" name={optionGroup} checked={selected === index} onChange={() => setSelected(index)} />
+            <span>{label}
+              {index === 1 && <>
+                {approval.degradedToFullCommand && <small>待授权子命令超过 4 条，已合并为整条精确规则</small>}
+                <span className="command-approval-candidates">{approval.candidates.map(candidate =>
+                  <span key={candidate.entry + candidate.matchType}><code>{candidate.pattern}{candidate.matchType === "prefix" ? " *" : ""}</code>
+                    <small>{candidate.matchType === "prefix" ? "前缀" : "精确"}</small></span>)}</span>
+              </>}
+            </span>
+          </label>)}
+      </fieldset>
+    </div>
+    <div className="approval-actions">
+      <span role="status">{busy ? "正在确认…" : "↑/↓ 切换 · Enter 确认 · Esc 拒绝"}</span>
+      <button className="settings-primary-button" disabled={busy} type="button" onClick={() => onDecision(commandApprovalOptions[selected])}>确认</button>
+    </div>
+  </div>
+}
 
 /** 已确定的 Session 权限展示。 */
 export const sandboxLabels: Record<SandboxMode, string> = {
@@ -196,7 +246,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     if (event.type === "app/error") return <p className="chat-error" role="alert">{event.error.message}</p>
     if (event.type === "approval/result") {
       const request = approvalRequests.get(event.approvalId)
-      return <details className="chat-detail approval-result" data-approval-id={event.approvalId}><summary><IconShieldCheck size={15} />审批{event.decision === "approved" ? "已批准" : event.decision === "denied" ? "已拒绝" : "已取消"}{request ? " · " + request.toolName : ""}</summary>
+      return <details className="chat-detail approval-result" data-approval-id={event.approvalId}><summary><IconShieldCheck size={15} />审批{event.decision === "approved_and_persist" ? "已批准并选择保存规则" : event.decision === "approved" ? "已批准" : event.decision === "denied" ? "已拒绝" : "已取消"}{request ? " · " + request.toolName : ""}</summary>
         {request?.reason && <p>{request.reason}</p>}
         <pre className="process-content"><code className="language-text">{request ? printable(request.arguments) : event.decision}</code></pre>
       </details>
@@ -364,7 +414,9 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
     const observer = new ResizeObserver(measure)
     observer.observe(page); observer.observe(composer)
     if (composer.parentElement) observer.observe(composer.parentElement)
-    if (!composer.contains(document.activeElement)) dialog.focus()
+    if (!composer.contains(document.activeElement)) {
+      (pendingApproval.commandApproval ? dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked') ?? dialog : dialog).focus()
+    }
     return () => { observer.disconnect() }
   }, [key, pendingApproval?.approvalId])
 
@@ -408,13 +460,16 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
    * @param decision 用户的明确决定。
    * @returns 决定提交完成；已接受时等待结果事件移除浮窗，失效请求主动重新同步历史。
    */
-  async function decide(event: Extract<SessionEvent, { type: "approval/request" }>, decision: "approved" | "denied"): Promise<void> {
+  async function decide(event: Extract<SessionEvent, { type: "approval/request" }>, decision: Exclude<ApprovalDecision, "cancelled">): Promise<void> {
     if (pendingApproval?.approvalId !== event.approvalId || submittedApprovalId === event.approvalId) return
+    const returnFocus = Boolean(event.commandApproval && approvalRef.current?.contains(document.activeElement))
     await operate(async () => {
       const result = await window.minou.decideSessionApproval(projectId, sessionId, event.approvalId, decision)
       if (result.accepted) {
         setSubmittedApprovalId(event.approvalId)
-        if (approvalRef.current?.contains(document.activeElement)) composerRef.current?.querySelector<HTMLElement>(".composer-editor")?.focus()
+        if (approvalRef.current?.contains(document.activeElement) || (returnFocus && document.activeElement === document.body)) {
+          composerRef.current?.querySelector<HTMLElement>(".composer-editor")?.focus()
+        }
       } else {
         state.setView(key, { operationError: "这项审批已结束。" })
         await state.load(projectId, sessionId, true)
@@ -450,12 +505,22 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
       }} />}
       <div className="composer-anchor" ref={composerRef}>
       {pendingApproval && <section className="approval-popover" role="dialog" aria-modal="false" aria-labelledby="approval-title" tabIndex={-1} ref={approvalRef} key={pendingApproval.approvalId} data-approval-id={pendingApproval.approvalId}>
+        {pendingApproval.commandApproval ? <>
+          <div className="approval-heading"><IconShieldCheck size={19} /><div>
+            <span>{pendingApproval.commandApproval.executionScope === "sandbox" ? "沙箱内" : "完全访问"}{terminalApproval && " · 交互终端"}</span>
+            <strong id="approval-title">{shellNames[pendingApproval.commandApproval.shell]} 命令</strong>
+          </div></div>
+          <CommandApprovalChoices approval={pendingApproval.commandApproval}
+            busy={Boolean(view.busy || submittedApprovalId === pendingApproval.approvalId)}
+            onDecision={decision => void decide(pendingApproval, decision)} />
+        </> : <>
         <div className="approval-heading"><IconShieldCheck size={19} /><div><span>需要你的确认</span><strong id="approval-title">工具访问需要批准：{pendingApproval.toolName}</strong></div></div>
         <div className="approval-body">
           {pendingApproval.reason && <p>{pendingApproval.reason}</p>}
           <pre className="process-content"><code className="language-text">{printable(pendingApproval.arguments)}</code></pre>
         </div>
         <div className="approval-actions"><span role="status">{view.busy || submittedApprovalId === pendingApproval.approvalId ? "正在确认…" : pendingApproval.permissionScope === "persistent" ? "对此对话持续有效" : terminalApproval ? "在该终端存续期间有效" : "仅本次调用"}</span><button type="button" className="settings-secondary-button" disabled={view.busy || submittedApprovalId === pendingApproval.approvalId} onClick={() => void decide(pendingApproval, "denied")}>拒绝</button><button type="button" className="settings-primary-button" disabled={view.busy || submittedApprovalId === pendingApproval.approvalId} onClick={() => void decide(pendingApproval, "approved")}><IconCheck size={14} />批准</button></div>
+        </>}
         {view.operationError && <p className="chat-error" role="alert">{view.operationError}</p>}
       </section>}
       <div className="composer">

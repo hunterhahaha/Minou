@@ -6,6 +6,7 @@
  * 调用方通过追加结果引用已提交事件的身份，不自行推算日志序号。
  */
 
+import { parseCommandEntry, serializeCommandEntry } from "../../tools/src/shell/command-permissions.ts"
 import type {
   AssistantBlockDelta,
   AssistantContentBlock,
@@ -199,8 +200,50 @@ export interface ToolResultEvent extends EventBase {
   result: ToolResult
 }
 
+/** 项目命令审批展示及写回使用的快照。 */
+export interface ShellCommandApprovalPayload {
+  /** 完整执行命令。 */
+  command: string
+  /** 已解析的终端种类。 */
+  shell: import("../../tools/src/shell/command-permissions.ts").ShellKind
+  /** 本次实际启动的权限作用域。 */
+  executionScope: import("../../tools/src/shell/command-permissions.ts").ActiveExecutionScope
+  /** 去重后的持久化候选。 */
+  candidates: readonly import("../../tools/src/shell/command-permissions.ts").CommandApprovalCandidate[]
+  /** 超出候选数上限时合并为整条精确命令。 */
+  degradedToFullCommand: boolean
+  /** 已放行的子命令数量。 */
+  autoAllowedCount: number
+}
+
+/**
+ * 校验日志恢复或 IPC 收到的项目命令审批数据。
+ * @param value 事件中的审批数据。
+ * @returns 候选及其关联的命令、终端和作用域合法时为真。
+ */
+export function isShellCommandApproval(value: unknown): value is ShellCommandApprovalPayload {
+  const isRecord = (input: unknown): input is Record<string, unknown> =>
+    typeof input === "object" && input !== null && !Array.isArray(input)
+  if (!isRecord(value) || typeof value.command !== "string" || !value.command.trim() || value.command.includes("\0") ||
+      (value.executionScope !== "sandbox" && value.executionScope !== "unrestricted") ||
+      typeof value.degradedToFullCommand !== "boolean" || typeof value.autoAllowedCount !== "number" ||
+      !Number.isSafeInteger(value.autoAllowedCount) || value.autoAllowedCount < 0 ||
+      !Array.isArray(value.candidates) || value.candidates.length < 1 || value.candidates.length > 4) return false
+  if (value.degradedToFullCommand && value.candidates.length !== 1) return false
+  const command = value.command.trim()
+  return value.candidates.every(candidate => {
+    if (!isRecord(candidate) || (candidate.matchType !== "exact" && candidate.matchType !== "prefix")) return false
+    const rule = parseCommandEntry(candidate.entry, candidate.matchType)
+    return rule && value.shell === rule.shell && candidate.shell === rule.shell && candidate.pattern === rule.pattern &&
+      candidate.entry === serializeCommandEntry(rule.shell, rule.pattern) &&
+      (!value.degradedToFullCommand || (rule.matchType === "exact" && rule.pattern === command))
+  })
+}
+
 /** 工具执行前的审批请求。 */
 export interface ApprovalRequestEvent extends EventBase {
+  /** 就绪项目的人工命令审批数据。 */
+  commandApproval?: ShellCommandApprovalPayload
   /** 本项显式授权的生效范围；其他审批按原有工具契约处理。 */
   permissionScope?: import("../../tools/src/security/permissions.ts").ApprovalScope
   type: "approval/request"
@@ -217,7 +260,8 @@ export interface ApprovalRequestEvent extends EventBase {
   reason?: string
 }
 
-export type ApprovalDecision = "approved" | "denied" | "cancelled"
+/** 人工或模型决定及调用取消状态。 */
+export type ApprovalDecision = "approved" | "approved_and_persist" | "denied" | "cancelled"
 
 /** 审批结果；恢复未完成审批时补写 `cancelled`。 */
 export interface ApprovalResultEvent extends EventBase {

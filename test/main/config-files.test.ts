@@ -13,6 +13,7 @@ import type { ConfigFilePaths } from "../../src/main/index.ts"
 import { listProviders, saveProvider } from "../../src/main/provider-store.ts"
 import { readDefaultWorkspace, saveDefaultWorkspace } from "../../src/main/workspace-store.ts"
 import { listWebSearchProviders, WEB_SEARCH_DATABASE_FILE } from "../../runtime/tools/src/web-search/store.ts"
+import { emptyCommandPermissions } from "../../runtime/tools/src/shell/command-permissions.ts"
 
 /** 在独立用户目录运行断言并删除测试数据。 */
 async function withTempProfile(test: (profile: string) => Promise<void>): Promise<void> {
@@ -65,6 +66,19 @@ const invalidTeamWakeupConfigs = [
 
 /** 运行启动配置的正常与错误路径。 */
 async function main(): Promise<void> {
+  await withTempProfile(async profile => {
+    const { paths } = await initializeConfigFilesSnapshot(profile, { skipCommandPermissions: true })
+    const project = join(paths.rootDir, "sessions", "00000000-0000-4000-8000-000000000001")
+    const defaultFile = join(paths.rootDir, "sessions", "default", "permissions.json")
+    await mkdir(project)
+    await assert.rejects(stat(defaultFile), { code: "ENOENT" })
+    await initializeConfigFilesSnapshot(profile)
+    assert.deepEqual(JSON.parse(await readFile(defaultFile, "utf8")), emptyCommandPermissions())
+    await assert.rejects(stat(join(project, "permissions.json")), { code: "ENOENT" })
+    await writeFile(defaultFile, "{broken")
+    await initializeConfigFilesSnapshot(profile)
+    assert.equal(await readFile(defaultFile, "utf8"), "{broken")
+  })
   await withTempProfile(async (profile) => {
     const paths: ConfigFilePaths = await initializeConfigFiles(profile)
     assert.deepEqual(paths, {

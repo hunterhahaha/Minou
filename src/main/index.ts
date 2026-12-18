@@ -25,6 +25,7 @@ import type {
   IpcMainHandlePort,
 } from "./session-ipc.ts"
 import type { SessionUpdate } from "../preload/session-api.ts"
+import type { ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import type { ElectronTray } from "./electron-tray.ts"
 import { MEMBER_PROMPT, ROUTER_PROMPT, TeamMode } from "./team-mode.ts"
 
@@ -81,6 +82,10 @@ export interface ElectronStartupOptions {
   ipcMain: IpcMainHandlePort
   /** 系统目录选择窗口。 */
   dialog: DirectoryDialogPort
+  /** 在文件管理器中定位权限表或所在目录。 */
+  showItemInFolder?: (path: string) => void
+  /** 发送项目权限表变化至桌面主窗口。 */
+  sendCommandPermissionsStatus?: (status: ProjectCommandPermissionsStatusSummary) => void
   /** 主窗口创建与存活状态端口。 */
   windows: MainWindowLifecyclePort
   /** 桌面宿主的托盘及关闭策略；无托盘的宿主可以省略。 */
@@ -159,7 +164,9 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
   registerStartupDataIpcHandlers(options.ipcMain, options.configPaths)
   registerModelIpcHandlers(options.ipcMain, options.configPaths)
   registerWebSearchIpcHandlers(options.ipcMain, options.configPaths)
-  registerProjectIpcHandlers(options.ipcMain, options.dialog, options.configPaths)
+  const permissions = options.sessionRuntime.global.commandPermissions
+  registerProjectIpcHandlers(options.ipcMain, options.dialog, options.configPaths, permissions, options.showItemInFolder)
+  if (options.sendCommandPermissionsStatus) permissions?.subscribe(options.sendCommandPermissionsStatus)
   registerMcpIpcHandlers(options.ipcMain, options.configPaths, options.sessionRuntime.global.mcpManager)
   registerSkillIpcHandlers(options.ipcMain, options.configPaths, options.sessionRuntime.global.skillManager)
 

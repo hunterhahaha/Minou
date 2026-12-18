@@ -7,7 +7,7 @@ import type { MCPLoadResult } from "../../mcp/src/manager.ts"
  */
 
 import type { AppError } from "../../error/src/types.ts"
-import type { ApprovalDecision } from "../../session/src/events.ts"
+import type { ApprovalDecision, ShellCommandApprovalPayload } from "../../session/src/events.ts"
 import type { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
 import type { SessionLoadedMCPTool } from "../../mcp/src/types.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
@@ -107,10 +107,13 @@ export interface ProcessToolRuntimeContext {
    * @param toolName - 需要审批的进程工具名称。
    * @param reason - 供审批卡片和事件记录使用的操作说明。
    * @param context - 当前调用身份、已校验的完整参数和取消信号。
-   * @returns 用户的 approved/denied 决定，或 Stop 产生的 cancelled。
+   * @param commandApproval 项目权限表候选，存在时允许人工批准并保存。
+   * @param unrestricted 是否为模型显式申请完全访问。
+   * @returns 审批决定或 Stop 产生的取消。
    * @throws Error - 审批事件写入失败或缺少调用事件身份；工具执行边界负责转换为错误结果。
    */
-  requestApproval(toolName: string, reason: string, context: ToolExecutionContext<object>): Promise<ApprovalDecision>
+  requestApproval(toolName: string, reason: string, context: ToolExecutionContext<object>,
+    commandApproval?: ShellCommandApprovalPayload, unrestricted?: boolean): Promise<ApprovalDecision>
 }
 
 /** 文件工具调用所需的 Session 身份、Turn 追踪器和审批出口。 */

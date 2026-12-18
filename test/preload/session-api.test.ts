@@ -14,6 +14,7 @@ import {
   SHELL_SETTINGS_CHANNELS,
   STARTUP_DATA_IPC_CHANNELS,
   PROJECT_IPC_CHANNELS,
+  PROJECT_COMMAND_PERMISSIONS_UPDATED,
   PROVIDER_IPC_CHANNELS,
 } from "../../src/preload/session-api.ts"
 import type {
@@ -244,6 +245,7 @@ async function testExposesOnlyMinouApi(): Promise<void> {
     ["getSessionData", "onSessionUpdate", "renameProject", "renameSession", "exportSessionMarkdown", "updateSessionSettings", "decideSessionApproval", "answerSessionQuestion", "addProjectDirectory", "continueSession", "createModel", "createProject", "createCompatibleProvider", "createCustomProvider", "listCompatibleProviders", "deleteModel", "deleteProvider", "enqueueSessionMessage", "listDefaultSessions", "listProjects", "listProviders", "removeProjectDirectory", "selectDirectory", "setDefaultModel", "startNewSession", "stopSession", "updateApiKey", "updateModel", "updateProvider",
       "listMcpServers", "createMcpServer", "updateMcpServer", "deleteMcpServer", "reloadMcpServers", "listSkills", "setSkillEnabled",
       "listProjectGitBranches", "switchProjectGitBranch",
+      "getProjectCommandPermissionsStatus", "openProjectCommandPermissionsFolder", "onProjectCommandPermissionsUpdated",
       "listWebSearchProviderDefinitions", "listWebSearchProviders", "getWebSearchProvider", "createWebSearchProvider",
       "updateWebSearchProvider", "deleteWebSearchProvider", "setActiveWebSearchProvider",
       "startTeamSession", "getTeamWakeupConfig", "setTeamWakeupConfig",
@@ -377,6 +379,27 @@ async function main(): Promise<void> {
   await testExposesOnlyMinouApi()
   await testTeamApi()
   await testMxcEnvironmentApi()
+  const state = { projectId: PROJECT_ID, status: "ready", filePath: "/profile/permissions.json", backupPath: "/profile/permissions.json.bak" }
+  let receive: ((event: unknown, value: unknown) => void) | undefined
+  const permissions = createSessionApi({
+    invoke: async (channel, projectId) => {
+      assert.equal(projectId, PROJECT_ID)
+      if (channel === PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus) return state
+      assert.equal(channel, PROJECT_IPC_CHANNELS.openProjectCommandPermissionsFolder)
+      return undefined
+    },
+    on: (channel, listener) => { assert.equal(channel, PROJECT_COMMAND_PERMISSIONS_UPDATED); receive = listener },
+    removeListener: (channel, listener) => { assert.equal(channel, PROJECT_COMMAND_PERMISSIONS_UPDATED); assert.equal(listener, receive); receive = undefined },
+  })
+  assert.deepEqual(await permissions.getProjectCommandPermissionsStatus(PROJECT_ID), state)
+  await permissions.openProjectCommandPermissionsFolder(PROJECT_ID)
+  await assert.rejects(permissions.getProjectCommandPermissionsStatus("../default"), TypeError)
+  await assert.rejects(permissions.openProjectCommandPermissionsFolder("unknown"), TypeError)
+  const unsubscribe = permissions.onProjectCommandPermissionsUpdated(summary => assert.deepEqual(summary, state))
+  receive?.({}, state)
+  assert.throws(() => receive?.({}, { ...state, status: "invalid" }), TypeError)
+  unsubscribe()
+  assert.equal(receive, undefined)
   const shell = createSessionApi({ invoke: async (channel, ...args) => {
     if (channel === SHELL_SETTINGS_CHANNELS.read) return { shellPath: "/bin/sh", shellTimeoutMs: 120000, pathError: "不可用" }
     assert.equal(channel, SHELL_SETTINGS_CHANNELS.update)

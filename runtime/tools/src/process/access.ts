@@ -7,6 +7,7 @@ import type { MxcBackend, MxcProcessAccess } from "../security/mxc.ts"
 import { authorizeUnrestricted, grantPermissions, reviewPermissions, workspacePermissions,
   type ExecutionPermission, type ToolPermissions } from "../security/permissions.ts"
 import type { AppError } from "../../../error/src/types.ts"
+import type { ShellCommandApprovalPayload } from "../../../session/src/events.ts"
 
 /** 执行时从数据库重读的权限和初始 cwd。 */
 export interface ProcessAccessState {
@@ -71,15 +72,21 @@ export async function authorizeProcess(name: string, context: ToolExecutionConte
  * @param name 工具名称。
  * @param reason 完整命令不能使用免审批规则的原因。
  * @param context 原始调用身份、已校验参数和取消信号。
+ * @param commandApproval 就绪权限表生成的候选。
+ * @param unrestricted 是否显式要求完全访问。
+ * @returns 是否选择将规则保存到项目。
  * @throws Error 审批被拒绝或调用已取消。
  */
-export async function approveProcessCommand(name: string, reason: string, context: ToolExecutionContext<object>): Promise<void> {
+export async function approveProcessCommand(name: string, reason: string, context: ToolExecutionContext<object>,
+  commandApproval?: ShellCommandApprovalPayload, unrestricted = false): Promise<boolean> {
   const runtime = context.processRuntime
   if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
   if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
-  const decision = await runtime.requestApproval(name, reason, context)
+  const decision = await runtime.requestApproval(name, reason, context, commandApproval, unrestricted)
   if (decision === "cancelled" || context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
+  if (decision === "approved_and_persist" && commandApproval) return true
   if (decision !== "approved") throw processException("APPROVAL_DENIED", "进程操作未获批准")
+  return false
 }
 /**
  * 解析桌面 Shell 或 PTY 新建的启动方式。只在模型显式选择相应执行模式时发起审批。
@@ -90,18 +97,19 @@ export async function approveProcessCommand(name: string, reason: string, contex
  * @param load 读取会话最新权限与工作区。
  * @param tty 是否批准持久终端。
  * @param backend 启动检测结果；null 表示受阻。
+ * @param commandPermissionHandled 显式完全访问由项目命令权限流程统一处理。
  * @returns 启动使用的工作目录、会话资源及可选的 MXC 配置。
  * @throws Error 权限被拒绝、调用被取消或当前模式不可用。
  */
 export async function authorizeSandboxedProcess(
   name: "shell", command: string, execution: ExecutionPermission, context: ToolExecutionContext<object>,
-  load: LoadProcessAccess, backend: MxcBackend | null, tty = false,
+  load: LoadProcessAccess, backend: MxcBackend | null, tty = false, commandPermissionHandled = false,
 ): Promise<{ runtime: ProcessToolRuntimeContext; cwd: string; access?: MxcProcessAccess }> {
   const runtime = context.processRuntime
   if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
   const read = () => load(runtime.projectId, runtime.sessionId)
   const unrestricted = execution.mode === "unrestricted"
-  if (unrestricted) await authorizeUnrestricted(name, { command, tty }, context)
+  if (unrestricted && !commandPermissionHandled) await authorizeUnrestricted(name, { command, tty }, context)
   if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
   if (!backend) {
     if (!unrestricted) throw processException("SANDBOX_BLOCKED", "当前沙箱模式受限，无法使用该模式，请使用 unrestricted 模式")

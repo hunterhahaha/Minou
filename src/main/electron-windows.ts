@@ -11,7 +11,8 @@ import type {
 } from "electron"
 
 import type { MainWindowLifecyclePort } from "./index.ts"
-import { SESSION_IPC_CHANNELS, TEAM_SESSION_CHANNELS } from "../preload/session-api.ts"
+import { PROJECT_COMMAND_PERMISSIONS_UPDATED, SESSION_IPC_CHANNELS, TEAM_SESSION_CHANNELS } from "../preload/session-api.ts"
+import type { ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import type { SessionUpdate } from "../preload/session-api.ts"
 import { WINDOW_IPC_CHANNELS } from "../preload/window-api.ts"
 
@@ -51,6 +52,8 @@ export interface ElectronWindowOptions {
 
 /** 桌面窗口生命周期及其 IPC 来源检查。 */
 export interface ElectronWindowManager extends MainWindowLifecyclePort {
+  /** @param status 向存活的可信窗口推送的项目权限表摘要。 */
+  sendCommandPermissionsStatus(status: ProjectCommandPermissionsStatusSummary): void
   /** 显示并聚焦已有主窗口，或创建一个新窗口。 */
   showMainWindow(): void
   /**
@@ -166,6 +169,12 @@ export function createElectronWindowManager(
           && isRendererAddress(event.senderFrame.url) && isRendererAddress(contents.getURL())
       }
       return false
+    },
+    sendCommandPermissionsStatus(status): void {
+      for (const window of retainedWindows) {
+        if (window.isDestroyed() || window.webContents.isDestroyed() || !isRendererAddress(window.webContents.getURL())) continue
+        window.webContents.send(PROJECT_COMMAND_PERMISSIONS_UPDATED, status)
+      }
     },
     /**
      * 向存活主窗口发送当前对话更新，窗口发送失败交给宿主处理。

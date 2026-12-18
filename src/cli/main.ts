@@ -299,7 +299,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const request = resumed ?? input?.request
     if (!request || prompt === undefined) throw new Error("CLI 请求未初始化。")
     timeout = setTimeout(() => stop("timeout"), request.timeoutSeconds * 1000)
-    const { paths, config } = await initializeConfigFilesSnapshot(userProfile, { skipSkills: request.isolated.skill })
+    const { paths, config } = await initializeConfigFilesSnapshot(userProfile, {
+      skipSkills: request.isolated.skill, skipCommandPermissions: true,
+    })
     checkStopped()
     recordDirectory = directory
     const outputDirectory = join(directory, "tool_output")

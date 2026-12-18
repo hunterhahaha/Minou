@@ -193,22 +193,26 @@ async function fileAllowed(file: FileAccess, cwd: string, policy: ToolPermission
  * @param cwd 本次启动目录。
  * @param policy 已有路径规则。
  * @param sandboxed 是否使用实际覆盖启动的沙箱策略。
+ * @param singleSegment 仅复用纯字面子命令白名单，操作符交给完整命令判定。
+ * @param pipeInput 当前子命令是否接收管道输入。
  * @returns 免审批返回 false，否则返回整组命令需审批的原因。
  */
 export async function commandApprovalReason(
   kind: ResolvedShell["kind"], command: string, tty: boolean, cwd: string, policy: ToolPermissions, sandboxed: boolean,
+  singleSegment = false, pipeInput = false,
 ): Promise<string | false> {
   if (tty) return "启动交互终端，授权持续到终端退出"
   const bash = kind === "bash"
   const unknown = "无法确认 Bash / PowerShell 完整命令符合免审批规则"
   const tokens = tokenize(command, bash)
   if (!tokens?.length) return unknown
+  if (singleSegment && tokens.some(token => token.kind === "operator")) return unknown
   let words: string[] = []
   const files: FileAccess[] = []
-  let inputPipe = false
+  let inputPipe = pipeInput
   let requiresCommand = false
   let redirect = false
-  let needsSandbox = false
+  let needsSandbox = pipeInput
   let finished = false
   const match = () => {
     const targets = commandFiles(words, bash, inputPipe)

@@ -1,6 +1,7 @@
 /** 启动配置文件的初始化、V2 结构检查与 Provider、工作区、Session 数据库准备。 */
 
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises"
+import { emptyCommandPermissions } from "../../runtime/tools/src/shell/command-permissions.ts"
 import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
 
@@ -66,6 +67,8 @@ export interface InitializedConfigFilesSnapshot {
 
 /** 独立启动入口可选择跳过的模块初始化；省略时保持桌面启动行为。 */
 export interface ConfigInitializationOptions {
+  /** Headless CLI 跳过桌面项目权限表初始化。 */
+  skipCommandPermissions?: boolean
   /** 为 true 时不创建、扫描或同步任何 Skill 来源目录与 registry。 */
   skipSkills?: boolean
 }
@@ -315,6 +318,13 @@ export async function initializeConfigFilesSnapshot(
 
   await mkdir(defaultDir, { recursive: true })
   await mkdir(join(defaultDir, "workspace"), { recursive: true })
+  if (!options.skipCommandPermissions) {
+    try {
+      await writeFile(join(defaultDir, "permissions.json"), JSON.stringify(emptyCommandPermissions(), null, 2) + "\n", { flag: "wx" })
+    } catch (error) {
+      if (!isFileExistsError(error)) throw error
+    }
+  }
   initializeProviderDatabase(providerDatabasePath)
   initializeWebSearchDatabase(join(rootDir, WEB_SEARCH_DATABASE_FILE))
   initializeWorkspaceDatabase(workspaceDatabasePath)

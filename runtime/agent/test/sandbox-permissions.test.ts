@@ -135,6 +135,8 @@ async function main(): Promise<void> {
     assert.deepEqual(approvals.map((event) => event.permissionScope),
       ["persistent", "persistent", "persistent", "persistent", "unrestricted"])
     assert.deepEqual(approvals[4].arguments, { command: "exit 5", tty: false })
+    assert.equal(approvals[4].commandApproval?.executionScope, "unrestricted")
+    assert.equal(approvals[4].commandApproval?.candidates[0].pattern, "exit 5")
     const results = events.filter((event) => event.type === "tool/result")
       .sort((a, b) => Number(a.toolCallId.slice(5)) - Number(b.toolCallId.slice(5)))
     assert.deepEqual(results.map((event) => event.result.status === "success" ? "success" : event.result.error.code),

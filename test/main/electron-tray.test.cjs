@@ -76,6 +76,13 @@ async function exercise(mode, profile) {
     return result
   }
   const { SessionRuntimeGlobal } = require("../../dist/src/main/session-runtime-global.js")
+  const { ProjectCommandPermissionStore } = require("../../dist/runtime/tools/src/shell/project-permission-store.js")
+  const disposePermissions = ProjectCommandPermissionStore.prototype.dispose
+  let watcherCleanupCount = 0
+  ProjectCommandPermissionStore.prototype.dispose = function () {
+    watcherCleanupCount++
+    return disposePermissions.call(this)
+  }
   const disposeProcessTools = SessionRuntimeGlobal.prototype.disposeProcessTools
   let cleanupCount = 0
   SessionRuntimeGlobal.prototype.disposeProcessTools = function () {
@@ -86,6 +93,7 @@ async function exercise(mode, profile) {
   app.once("quit", () => {
     assert.ok(scenarioComplete)
     assert.equal(cleanupCount, 1)
+    assert.equal(watcherCleanupCount, 1)
     assert.equal(trays.length, 1)
     assert.ok(trays[0].isDestroyed(), "托盘已随正常退出释放")
     assert.equal(BrowserWindow.getAllWindows().length, 0)
@@ -94,7 +102,10 @@ async function exercise(mode, profile) {
   require("../../dist/src/main/electron-main.js")
   const window = await until(() => BrowserWindow.getAllWindows().find(candidate => candidate.isVisible()), "首窗显示")
   const evaluate = (source) => window.webContents.executeJavaScript(source)
+    .catch(error => { throw new Error("托盘页面脚本失败：" + source, { cause: error }) })
   await until(() => evaluate('Boolean(document.querySelector(".window-close"))'), "工作台渲染")
+  assert.equal((await evaluate("window.minou.getProjectCommandPermissionsStatus('default')")).status, "ready")
+  assert.equal(JSON.parse(await readFile(join(profile, ".minou", "sessions", "default", "permissions.json.bak"), "utf8")).version, 1)
   const closeSettings = () => evaluate("window.minouWindow.getCloseSettings()")
   const tray = trays[0]
   assert.equal(trays.length, 1)
@@ -119,10 +130,11 @@ async function exercise(mode, profile) {
   assert.ok(!tray.isDestroyed())
   await evaluate(`(() => {
     const composer = document.querySelector('[aria-label="任务描述"]')
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(composer, "保留这条草稿")
-    composer.dispatchEvent(new Event("input", { bubbles: true }))
+    composer.focus()
+    window.getSelection().selectAllChildren(composer)
+    document.execCommand("insertText", false, "保留这条草稿")
   })()`)
-  const draft = () => evaluate(`document.querySelector('[aria-label="任务描述"]').value`)
+  const draft = () => evaluate(`document.querySelector('[aria-label="任务描述"]').textContent`)
   const backgrounded = () => keepsTaskbar ? window.isMinimized() : !window.isVisible()
   const restored = () => window.isVisible() && !window.isMinimized()
   window.close()

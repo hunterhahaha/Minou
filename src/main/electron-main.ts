@@ -96,6 +96,8 @@ async function main(): Promise<void> {
     ipcMain: trustedIpcMain,
     dialog,
     windows,
+    showItemInFolder: (path) => shell.showItemInFolder(path),
+    sendCommandPermissionsStatus: (status) => windows?.sendCommandPermissionsStatus(status),
     tray,
     configPaths: paths,
     teamWakeup: config.teamWakeup,

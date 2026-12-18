@@ -12,6 +12,8 @@ import type { IpcMainHandlePort } from "../../src/main/session-ipc.ts"
 import { initializeWorkspaceDatabase, readProjectWorkspace, saveProjectWorkspace } from "../../src/main/workspace-store.ts"
 import { PROJECT_IPC_CHANNELS } from "../../src/preload/session-api.ts"
 import type { ProjectGitBranchState, ProjectGitSwitchResult, ProjectSummary } from "../../src/preload/session-api.ts"
+import { emptyCommandPermissions } from "../../runtime/tools/src/shell/command-permissions.ts"
+import { ProjectCommandPermissionStore } from "../../runtime/tools/src/shell/project-permission-store.ts"
 
 const UNKNOWN_PROJECT_ID = "00000000-0000-4000-8000-000000000099"
 
@@ -36,6 +38,7 @@ class FakeIpcMain implements IpcMainHandlePort {
 /** 覆盖选择、创建、变更及错误路径。 */
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-project-ipc-"))
+  const permissions = new ProjectCommandPermissionStore(root)
   try {
     const sessionsDirectory = join(root, "sessions")
     const firstDirectory = join(root, "first")
@@ -54,7 +57,8 @@ async function main(): Promise<void> {
       },
     }
     const ipc = new FakeIpcMain()
-    registerProjectIpcHandlers(ipc, dialog, { rootDir: root, workspaceDatabasePath: databasePath })
+    const locations: string[] = []
+    registerProjectIpcHandlers(ipc, dialog, { rootDir: root, workspaceDatabasePath: databasePath }, permissions, path => locations.push(path))
     assert.deepEqual([...ipc.handlers.keys()], Object.values(PROJECT_IPC_CHANNELS))
     assert.equal(await ipc.invoke(PROJECT_IPC_CHANNELS.selectDirectory), null)
     selection = { canceled: false, filePaths: [firstDirectory] }
@@ -76,6 +80,15 @@ async function main(): Promise<void> {
     assert.equal((await stat(join(sessionsDirectory, empty.projectId, "workspace"))).isDirectory(), true)
     assert.deepEqual(readProjectWorkspace(databasePath, empty.projectId).sessions, [])
     assert.deepEqual(JSON.parse(await readFile(join(sessionsDirectory, empty.projectId, "skills", "registry.json"), "utf8")), { version: 1, skills: [] })
+    const permissionFile = join(sessionsDirectory, empty.projectId, "permissions.json")
+    assert.deepEqual(JSON.parse(await readFile(permissionFile, "utf8")), emptyCommandPermissions())
+    await assert.rejects(stat(permissionFile + ".bak"), { code: "ENOENT" })
+    const status = await ipc.invoke<{ status: string }>(PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus, empty.projectId)
+    assert.equal(status.status, "ready")
+    await ipc.invoke(PROJECT_IPC_CHANNELS.openProjectCommandPermissionsFolder, empty.projectId)
+    assert.deepEqual(locations, [permissionFile])
+    await assert.rejects(ipc.invoke(PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus, "../default"), /projectId/)
+    await assert.rejects(ipc.invoke(PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus, UNKNOWN_PROJECT_ID))
 
     const project = await ipc.invoke<ProjectSummary>(
       PROJECT_IPC_CHANNELS.createProject, "Project", [firstDirectory, secondDirectory],
@@ -227,6 +240,7 @@ async function main(): Promise<void> {
     await assert.rejects(failed.invoke(PROJECT_IPC_CHANNELS.createProject, "Failure"), /工作区数据库/)
     assert.deepEqual(await readdir(sessionsDirectory), before)
   } finally {
+    permissions.dispose()
     assert.ok(resolve(root).startsWith(`${resolve(tmpdir())}${sep}`))
     await rm(root, { recursive: true, force: true })
   }

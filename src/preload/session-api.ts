@@ -18,7 +18,9 @@ import type {
 import { PROTOCOLS } from "../../runtime/model/src/types.ts"
 import type { Protocol, ModelRef, ReasoningField } from "../../runtime/model/src/types.ts"
 import { isReasoningField, isReasoningLevels } from "../../runtime/model/src/reasoning.ts"
-import type { AssistantBlockStreamEvent, SessionEvent } from "../../runtime/session/src/events.ts"
+import type { ApprovalDecision, AssistantBlockStreamEvent, SessionEvent } from "../../runtime/session/src/events.ts"
+import { isShellCommandApproval } from "../../runtime/session/src/events.ts"
+import type { ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import type { AppError } from "../../runtime/error/src/types.ts"
 import type { MCPConfig, MCPConnection } from "../../runtime/mcp/src/types.ts"
 import type { SandboxMode, SessionSettingsPatch } from "../../runtime/session/src/session-state.ts"
@@ -219,6 +221,8 @@ export const STARTUP_DATA_IPC_CHANNELS = {
 
 /** Project 创建、目录与 Git 分支操作的固定 IPC channel。 */
 export const PROJECT_IPC_CHANNELS = {
+  getProjectCommandPermissionsStatus: "minou:project:command-permissions-status",
+  openProjectCommandPermissionsFolder: "minou:project:open-command-permissions-folder",
   selectDirectory: "minou:project:select-directory",
   createProject: "minou:project:create",
   renameProject: "minou:project:rename",
@@ -227,6 +231,9 @@ export const PROJECT_IPC_CHANNELS = {
   listProjectGitBranches: "minou:project:git-branches",
   switchProjectGitBranch: "minou:project:git-switch",
 } as const
+
+/** 主进程发布的项目命令权限表状态。 */
+export const PROJECT_COMMAND_PERMISSIONS_UPDATED = "minou:project:command-permissions-updated"
 
 /** 供应商创建和修改的固定 IPC channel。 */
 export const PROVIDER_IPC_CHANNELS = {
@@ -552,7 +559,13 @@ export interface MinouPreloadApi {
    * @returns accepted 为 false 时表示请求已经结束或不存在。
    * @throws Error IPC 调用、后端处理或返回值校验失败时拒绝，页面负责保留当前状态并报告失败。
    */
-  decideSessionApproval(projectId: string, sessionId: string, approvalId: string, decision: "approved" | "denied"): Promise<{ accepted: boolean }>
+  decideSessionApproval(projectId: string, sessionId: string, approvalId: string, decision: Exclude<ApprovalDecision, "cancelled">): Promise<{ accepted: boolean }>
+  /** @param projectId 项目分组。 @returns 查询后该分组的状态摘要。 */
+  getProjectCommandPermissionsStatus(projectId: string): Promise<ProjectCommandPermissionsStatusSummary>
+  /** @param projectId 项目分组。 @returns 主进程完成定位后解析。 */
+  openProjectCommandPermissionsFolder(projectId: string): Promise<void>
+  /** @param listener 接收已校验的项目状态。 @returns 取消订阅函数。 */
+  onProjectCommandPermissionsUpdated(listener: (status: ProjectCommandPermissionsStatusSummary) => void): () => void
   /**
    * 提交普通对话当前询问的回答或取消。
    * @param projectId 所属分组。
@@ -1046,10 +1059,28 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
      * @returns accepted 为 false 时表示请求已经结束或不存在。
      * @throws Error IPC 调用、后端处理或返回值校验失败时拒绝，页面负责保留当前状态并报告失败。
      */
-    async decideSessionApproval(projectId: string, sessionId: string, approvalId: string, decision: "approved" | "denied"): Promise<{ accepted: boolean }> {
+    async decideSessionApproval(projectId: string, sessionId: string, approvalId: string, decision: Exclude<ApprovalDecision, "cancelled">): Promise<{ accepted: boolean }> {
+      if (decision !== "approved" && decision !== "approved_and_persist" && decision !== "denied") throw new TypeError("审批决定无效")
       const value = await ipcRenderer.invoke(SESSION_IPC_CHANNELS.decideSessionApproval, projectId, sessionId, approvalId, decision)
       if (!isRecord(value) || typeof value.accepted !== "boolean") throw new TypeError("审批结果无效")
       return { accepted: value.accepted }
+    },
+    async getProjectCommandPermissionsStatus(projectId: string): Promise<ProjectCommandPermissionsStatusSummary> {
+      if (!isProjectId(projectId)) throw new TypeError("项目身份无效")
+      const status = requireCommandPermissionsStatus(await ipcRenderer.invoke(PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus, projectId))
+      if (status.projectId !== projectId) throw new TypeError("权限表项目身份无效")
+      return status
+    },
+    async openProjectCommandPermissionsFolder(projectId: string): Promise<void> {
+      if (!isProjectId(projectId)) throw new TypeError("项目身份无效")
+      const value = await ipcRenderer.invoke(PROJECT_IPC_CHANNELS.openProjectCommandPermissionsFolder, projectId)
+      if (value !== undefined) throw new TypeError("定位权限表结果无效")
+    },
+    onProjectCommandPermissionsUpdated(listener: (status: ProjectCommandPermissionsStatusSummary) => void): () => void {
+      if (typeof listener !== "function" || !ipcRenderer.on || !ipcRenderer.removeListener) throw new TypeError("权限表监听无效")
+      const receive = (_event: unknown, value: unknown) => listener(requireCommandPermissionsStatus(value))
+      ipcRenderer.on(PROJECT_COMMAND_PERMISSIONS_UPDATED, receive)
+      return () => { ipcRenderer.removeListener!(PROJECT_COMMAND_PERMISSIONS_UPDATED, receive) }
     },
     async answerSessionQuestion(projectId: string, sessionId: string, requestId: string, answer: AskUserResult): Promise<{ accepted: boolean }> {
       const value = await ipcRenderer.invoke(SESSION_IPC_CHANNELS.answerSessionQuestion, projectId, sessionId, requestId, answer)
@@ -1655,6 +1686,8 @@ function requireSessionControl(value: unknown): SessionControl {
  */
 function isSessionEvent(value: unknown): value is SessionEvent {
   return isRecord(value) && typeof value.eventId === "string" && value.eventId.length > 0 &&
+    (value.type !== "approval/request" || value.commandApproval === undefined ||
+      (value.toolName === "shell" && isShellCommandApproval(value.commandApproval))) &&
     typeof value.sessionId === "string" && typeof value.createdAt === "string" &&
     Number.isSafeInteger(value.seq) && (value.seq as number) > 0 &&
     ["context_update", "user/message", "assistant/block_start", "assistant/block_delta", "assistant/block_end",
@@ -1802,6 +1835,24 @@ function requireSessionSummaries(value: unknown): SessionSummary[] {
  * @returns 已检查的 Project 摘要数组。
  * @throws TypeError 当结果缺少必需字段时抛出。
  */
+/**
+ * 校验主进程返回的权限表摘要。
+ * @param value IPC 查询结果或推送。
+ * @returns 仅包含 UI 显示字段的状态。
+ * @throws TypeError 项目身份、路径或状态无效。
+ */
+function requireCommandPermissionsStatus(value: unknown): ProjectCommandPermissionsStatusSummary {
+  if (!isRecord(value) || !isProjectId(value.projectId) || typeof value.filePath !== "string" ||
+      !value.filePath || value.backupPath !== value.filePath + ".bak" ||
+      (value.status !== "ready" && value.status !== "invalid")) throw new TypeError("项目权限表状态无效")
+  const { projectId, status, filePath, backupPath, reason, message, errorSignature } = value
+  if (status === "ready") return { projectId, status, filePath, backupPath }
+  if ((reason !== "missing" && reason !== "not_file" && reason !== "read_error" &&
+      reason !== "invalid_json" && reason !== "invalid_schema") ||
+      typeof message !== "string" || typeof errorSignature !== "string") throw new TypeError("项目权限表错误状态无效")
+  return { projectId, status, filePath, backupPath, reason, message, errorSignature }
+}
+
 function requireProjectSummaries(value: unknown): ProjectSummary[] {
   if (!Array.isArray(value) || !value.every((item) =>
     isRecord(item) && isProjectId(item.projectId) && item.projectId !== "default" &&

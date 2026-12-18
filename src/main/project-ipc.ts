@@ -2,7 +2,9 @@
 
 import { initializeSkillSource } from "../../runtime/skill/src/index.ts"
 import { randomUUID } from "node:crypto"
-import { mkdir, rm, stat } from "node:fs/promises"
+import { lstat, mkdir, rm, stat, writeFile } from "node:fs/promises"
+import { emptyCommandPermissions } from "../../runtime/tools/src/shell/command-permissions.ts"
+import { summarizeCommandPermissions, type ProjectCommandPermissionStore } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import { basename, dirname, isAbsolute, join, normalize, parse, resolve } from "node:path"
 
 import { requireProjectId } from "../../runtime/session/src/project-id.ts"
@@ -109,13 +111,30 @@ function readNonDefaultProjectWorkspace(databasePath: string, projectId: unknown
  * @param ipcMain 主进程 IPC 注册端口。
  * @param dialog 系统目录选择窗口端口。
  * @param paths 启动时已初始化的配置路径。
+ * @param permissions 桌面端共享权限表缓存。
+ * @param showItemInFolder 在系统文件管理器中定位已知项目的配置文件或目录。
  * @throws Error 当 channel 已注册时由 IPC 实现抛出；请求错误由各 handler 处理。
  */
 export function registerProjectIpcHandlers(
   ipcMain: import("./session-ipc.ts").IpcMainHandlePort,
   dialog: DirectoryDialogPort,
   paths: Pick<ConfigFilePaths, "rootDir" | "workspaceDatabasePath">,
+  permissions?: ProjectCommandPermissionStore,
+  showItemInFolder?: (path: string) => void,
 ): void {
+  if (permissions) {
+    const projectForPermissions = (value: unknown) => {
+      const projectId = requireProjectId(value)
+      return projectId === "default" ? projectId : readProjectWorkspace(paths.workspaceDatabasePath, projectId).id
+    }
+    ipcMain.handle(PROJECT_IPC_CHANNELS.getProjectCommandPermissionsStatus, async (_event, projectId: unknown) =>
+      summarizeCommandPermissions(await permissions.getOrLoad(projectForPermissions(projectId))))
+    ipcMain.handle(PROJECT_IPC_CHANNELS.openProjectCommandPermissionsFolder, async (_event, projectId: unknown) => {
+      const state = await permissions.getOrLoad(projectForPermissions(projectId))
+      const file = await lstat(state.filePath).catch(() => undefined)
+      showItemInFolder?.(file?.isFile() ? state.filePath : dirname(state.filePath))
+    })
+  }
   ipcMain.handle(PROJECT_IPC_CHANNELS.selectDirectory, async (): Promise<DirectorySelection | null> => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] })
     if (result.canceled) return null
@@ -151,6 +170,7 @@ export function registerProjectIpcHandlers(
       created = true
       await mkdir(join(projectDirectory, "workspace"))
       await initializeSkillSource(join(projectDirectory, "skills"))
+      await writeFile(join(projectDirectory, "permissions.json"), JSON.stringify(emptyCommandPermissions(), null, 2) + "\n", { flag: "wx" })
       const project = {
         version: 1 as const,
         id: projectId,
