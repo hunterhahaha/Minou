@@ -117,10 +117,14 @@ async function main() {
         await context.toolPermissions.approve(name, "persistent", { type: "network" }, execution)
         return { status: "success", content: [{ type: "text", text: "逐项审批完成" }] }
       }
+      const longPattern = "$paths = @(" + "'C:\\Program Files\\Git\\cmd\\git.exe',".repeat(12) + "); Get-Command git"
       const decision = args.command.startsWith("pwd &&")
         ? await context.processRuntime.requestApproval(name, "待批准 git push", execution, {
           command: args.command, shell: "bash", executionScope: "sandbox", autoAllowedCount: 1, degradedToFullCommand: false,
-          candidates: [{ shell: "bash", matchType: "prefix", pattern: "git push", entry: "Bash(git push)" }],
+          candidates: [
+            { shell: "bash", matchType: "prefix", pattern: "git push", entry: "Bash(git push)" },
+            { shell: "bash", matchType: "exact", pattern: longPattern, entry: `Bash(${longPattern})` },
+          ],
         })
         : await context.toolPermissions.approve(name, "temporary", { command: args.command }, execution)
       return decision === "approved" || decision === "approved_and_persist" ? { status: "success", content: [{ type: "text", text: "离线工具完成" }] }
@@ -279,6 +283,17 @@ async function main() {
   assert.equal(await evaluate("document.querySelector('.approval-body pre').textContent"), "pwd && git push origin main")
   assert.equal(await evaluate("document.querySelector('.command-approval-options input').checked"), true)
   assert.match(await evaluate("document.querySelector('.approval-popover').textContent"), /1 条子命令将自动放行/)
+  assert.equal(await evaluate("document.querySelectorAll('.command-approval-candidates small').length"), 0, "候选规则不显示前缀或精确标签")
+  assert.equal(await evaluate("(() => { const box = document.querySelector('.command-approval-candidates'); return box.scrollHeight > box.clientHeight && box.clientHeight <= 85 })()"), true, "长候选规则在限高滑动窗口内滚动")
+  const expandedHeight = await evaluate("document.querySelector('.approval-popover').getBoundingClientRect().height")
+  await evaluate("document.querySelector('.approval-collapse-button').click()")
+  await until(() => evaluate("document.querySelector('.approval-popover')?.dataset.collapsed === 'true'"))
+  assert.equal(await evaluate("document.querySelector('.approval-collapse-button').getAttribute('aria-expanded')"), "false")
+  const collapsedHeight = await evaluate("document.querySelector('.approval-popover').getBoundingClientRect().height")
+  assert.ok(collapsedHeight < expandedHeight / 2, `收起后高度应显著缩小: ${collapsedHeight} vs ${expandedHeight}`)
+  await evaluate("document.querySelector('.approval-collapse-button').click()")
+  await until(() => evaluate("document.querySelector('.approval-popover')?.dataset.collapsed === undefined"))
+  assert.equal(await evaluate("document.querySelector('.approval-collapse-button').getAttribute('aria-expanded')"), "true")
   window.setContentSize(640, 540)
   await screenshot("electron-command-approval")
   await fits()

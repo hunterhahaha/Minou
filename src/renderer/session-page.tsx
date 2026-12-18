@@ -1,6 +1,6 @@
 /** 从工作区事件字典派生聊天页面；输入操作仅走 preload 的固定 Session API。 */
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
-import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronRight, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, FileChange, FileReference, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
@@ -55,9 +55,8 @@ function CommandApprovalChoices({ approval, busy, onDecision }: {
             <span>{label}
               {index === 1 && <>
                 {approval.degradedToFullCommand && <small>待授权子命令超过 4 条，已合并为整条精确规则</small>}
-                <span className="command-approval-candidates">{approval.candidates.map(candidate =>
-                  <span key={candidate.entry + candidate.matchType}><code>{candidate.pattern}{candidate.matchType === "prefix" ? " *" : ""}</code>
-                    <small>{candidate.matchType === "prefix" ? "前缀" : "精确"}</small></span>)}</span>
+                <span className="command-approval-candidates" tabIndex={0}>{approval.candidates.map(candidate =>
+                  <span key={candidate.entry + candidate.matchType}><code>{candidate.pattern}{candidate.matchType === "prefix" ? " *" : ""}</code></span>)}</span>
               </>}
             </span>
           </label>)}
@@ -380,6 +379,7 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   const composerRef = useRef<HTMLDivElement>(null)
   const approvalRef = useRef<HTMLElement>(null)
   const [submittedApprovalId, setSubmittedApprovalId] = useState<string | null>(null)
+  const [collapsedApprovalId, setCollapsedApprovalId] = useState<string | null>(null)
   const committedMessageIds = new Set(events.filter((event) => event.type === "user/message").map((event) => event.message.id))
   const pendingMessages = control?.pendingMessages.filter((message) => !committedMessageIds.has(message.messageId)) ?? []
   const approvalRequests = new Map(events.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
@@ -387,6 +387,7 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   const turnEnded = events.some((event) => event.type === "turn/end" && event.turn === control?.currentTurn)
   const pendingApproval = control?.phase === "running" && !turnEnded
     ? [...approvalRequests.values()].find((event) => event.turn === control.currentTurn && !approvalResults.has(event.approvalId)) : undefined
+  const approvalCollapsed = pendingApproval !== undefined && collapsedApprovalId === pendingApproval.approvalId
   const pendingQuestion = control?.phase === "running" && !turnEnded ? control.pendingAskUser : undefined
   const approvalArgs = pendingApproval?.arguments as { tty?: unknown; operation?: { tty?: unknown } } | undefined
   const terminalApproval = pendingApproval?.toolName === "shell" &&
@@ -504,17 +505,17 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
         if (!result.accepted) await state.load(projectId, sessionId, true)
       }} />}
       <div className="composer-anchor" ref={composerRef}>
-      {pendingApproval && <section className="approval-popover" role="dialog" aria-modal="false" aria-labelledby="approval-title" tabIndex={-1} ref={approvalRef} key={pendingApproval.approvalId} data-approval-id={pendingApproval.approvalId}>
+      {pendingApproval && <section className="approval-popover" role="dialog" aria-modal="false" aria-labelledby="approval-title" tabIndex={-1} ref={approvalRef} key={pendingApproval.approvalId} data-approval-id={pendingApproval.approvalId} data-collapsed={approvalCollapsed ? "true" : undefined}>
         {pendingApproval.commandApproval ? <>
           <div className="approval-heading"><IconShieldCheck size={19} /><div>
             <span>{pendingApproval.commandApproval.executionScope === "sandbox" ? "沙箱内" : "完全访问"}{terminalApproval && " · 交互终端"}</span>
             <strong id="approval-title">{shellNames[pendingApproval.commandApproval.shell]} 命令</strong>
-          </div></div>
+          </div><button type="button" className="approval-collapse-button" aria-expanded={!approvalCollapsed} aria-label={approvalCollapsed ? "展开审批" : "收起审批"} title={approvalCollapsed ? "展开审批" : "收起审批"} onClick={() => setCollapsedApprovalId(approvalCollapsed ? null : pendingApproval.approvalId)}>{approvalCollapsed ? <IconChevronUp size={15} aria-hidden="true" /> : <IconChevronDown size={15} aria-hidden="true" />}<span>{approvalCollapsed ? "展开" : "收起"}</span></button></div>
           <CommandApprovalChoices approval={pendingApproval.commandApproval}
             busy={Boolean(view.busy || submittedApprovalId === pendingApproval.approvalId)}
             onDecision={decision => void decide(pendingApproval, decision)} />
         </> : <>
-        <div className="approval-heading"><IconShieldCheck size={19} /><div><span>需要你的确认</span><strong id="approval-title">工具访问需要批准：{pendingApproval.toolName}</strong></div></div>
+        <div className="approval-heading"><IconShieldCheck size={19} /><div><span>需要你的确认</span><strong id="approval-title">工具访问需要批准：{pendingApproval.toolName}</strong></div><button type="button" className="approval-collapse-button" aria-expanded={!approvalCollapsed} aria-label={approvalCollapsed ? "展开审批" : "收起审批"} title={approvalCollapsed ? "展开审批" : "收起审批"} onClick={() => setCollapsedApprovalId(approvalCollapsed ? null : pendingApproval.approvalId)}>{approvalCollapsed ? <IconChevronUp size={15} aria-hidden="true" /> : <IconChevronDown size={15} aria-hidden="true" />}<span>{approvalCollapsed ? "展开" : "收起"}</span></button></div>
         <div className="approval-body">
           {pendingApproval.reason && <p>{pendingApproval.reason}</p>}
           <pre className="process-content"><code className="language-text">{printable(pendingApproval.arguments)}</code></pre>
