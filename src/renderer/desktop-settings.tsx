@@ -1,9 +1,9 @@
-/** 设置弹窗内的桌面关闭偏好表单。 */
-import { type FormEvent, useEffect, useRef, useState } from "react"
+/** 设置页面内的桌面关闭偏好表单。 */
+import { useEffect, useRef, useState } from "react"
 import { isCloseBehavior, type CloseBehavior, type CloseSettings } from "../preload/window-api.ts"
 
 /**
- * 读取和保存桌面关闭偏好，保存失败后保留表单选择。
+ * 读取并即时保存桌面关闭偏好，保存失败后恢复原选项并展示错误提示。
  * @param props.onBusyChange 保存期间保护外层页面返回和分区切换。
  * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns 通用设置分区内容。
@@ -30,23 +30,25 @@ export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (bus
   }, [loadingAttempt])
 
   /**
-   * 提交当前选择，等待主进程确认持久化成功。
-   * @param event 设置表单的提交事件。
-   * @returns 保存或展示错误完成后的 Promise。
+   * 选项变动时立即提交主进程持久化；失败时恢复为已保存选项并提示错误。
+   * @param nextBehavior 用户新选择的关闭窗口行为。
+   * @returns 保存或回滚完成后的 Promise。
    */
-  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault()
-    if (!settings || behavior === settings.behavior || savingRef.current) return
+  async function saveBehavior(nextBehavior: CloseBehavior): Promise<void> {
+    if (!settings || nextBehavior === settings.behavior || savingRef.current) return
+    const previous = settings.behavior
     savingRef.current = true
     onBusyChange(true)
     setSaving(true)
+    setBehavior(nextBehavior)
     setSaveError(false)
     try {
-      const value = await window.minouWindow.setCloseBehavior(behavior)
+      const value = await window.minouWindow.setCloseBehavior(nextBehavior)
       setSettings(value)
       setBehavior(value.behavior)
       onNotify("已保存。")
     } catch {
+      setBehavior(previous)
       setSaveError(true)
     } finally {
       savingRef.current = false
@@ -62,13 +64,12 @@ export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (bus
       <button className="settings-secondary-button" type="button" onClick={() => { setLoadError(false); setLoadingAttempt((attempt) => attempt + 1) }}>重试</button>
     </div>}
     {!settings && !loadError && <p className="settings-state" role="status">正在读取窗口关闭设置…</p>}
-    {settings && <form className="desktop-settings-form" onSubmit={(event) => void save(event)}>
+    {settings && <div className="desktop-settings-form">
       <div className="settings-card">
         <label className="settings-field settings-row settings-row-inline">
           <span className="settings-row-copy">关闭窗口时</span>
           <select className="settings-row-control" value={behavior} disabled={saving} aria-describedby="desktop-close-hint" onChange={(event) => {
-            if (isCloseBehavior(event.currentTarget.value)) setBehavior(event.currentTarget.value)
-            setSaveError(false)
+            if (isCloseBehavior(event.currentTarget.value)) void saveBehavior(event.currentTarget.value)
           }}>
             <option value="tray">关闭到托盘</option>
             <option value="quit">退出 Minou</option>
@@ -81,9 +82,6 @@ export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (bus
         </label>
       </div>
       {saveError && <p className="project-dialog-error" role="alert">无法保存窗口关闭设置，请重试。</p>}
-      <div className="settings-form-footer">
-        <button className="settings-primary-button" type="submit" disabled={saving || behavior === settings.behavior}>{saving ? "保存中…" : "保存"}</button>
-      </div>
-    </form>}
+    </div>}
   </section>
 }

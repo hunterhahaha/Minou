@@ -1,5 +1,5 @@
-/** 设置弹窗内的 MXC 沙箱环境变量配置。 */
-import { type FormEvent, useEffect, useId, useRef, useState } from "react"
+/** 设置页面内的 MXC 沙箱环境变量配置。 */
+import { useEffect, useId, useRef, useState } from "react"
 import { IconPlus, IconX } from "@tabler/icons-react"
 import {
   isMxcEnvironmentConfig,
@@ -22,16 +22,6 @@ type VariableValidationResult =
  */
 function isMxcEnvironmentMode(value: string): value is MxcEnvironmentMode {
   return value === "inherit-filtered" || value === "sdk-default"
-}
-
-/**
- * 比较两份自定义排除变量名单是否按顺序完全一致。
- * @param left 当前草稿中的排除变量名列表。
- * @param right 主进程已保存的排除变量名列表。
- * @returns 长度与逐项名称完全一致时返回 true。
- */
-function sameExcludedVariables(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((item, index) => item === right[index])
 }
 
 /**
@@ -78,7 +68,8 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
   const [variableError, setVariableError] = useState<string | null>(null)
   const [loadError, setLoadError] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [saveStatus, setSaveStatus] = useState<"saving" | "saved" | "error">()
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState(false)
   const savingRef = useRef(false)
   const mountedRef = useRef(true)
   const variableInputRef = useRef<HTMLInputElement>(null)
@@ -102,7 +93,7 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
       setExcludedVariables([...value.excludedVariables])
       setVariableInput("")
       setVariableError(null)
-      setSaveStatus(undefined)
+      setSaveError(false)
     }).catch(() => {
       if (active) setLoadError(true)
     })
@@ -113,74 +104,76 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
     ? null
     : validateExcludedVariableDraft(variableInput, excludedVariables).error
   const inlineVariableError = variableError ?? liveVariableError
-  const nextConfig: MxcEnvironmentConfig = { mode, excludedVariables: [...excludedVariables] }
-  const valid = isMxcEnvironmentConfig(nextConfig)
-  const changed = config !== null && (
-    mode !== config.mode || !sameExcludedVariables(excludedVariables, config.excludedVariables)
-  )
-  const saving = saveStatus === "saving"
 
   /**
-   * 校验并将当前输入的大写变量名加入自定义排除名单。
+   * 立即提交新的 MXC 环境变量配置至主进程；失败时恢复为原已保存配置并展示错误。
+   * @param nextConfig 待持久化的完整 MXC 配置。
+   * @returns 保存成功返回 true；校验失败或写入失败返回 false。
    */
-  function addVariable(): void {
-    if (savingRef.current) return
+  async function persist(nextConfig: MxcEnvironmentConfig): Promise<boolean> {
+    if (!config || !isMxcEnvironmentConfig(nextConfig) || savingRef.current) return false
+    savingRef.current = true
+    onBusyChange(true)
+    setSaving(true)
+    setSaveError(false)
+    setMode(nextConfig.mode)
+    setExcludedVariables([...nextConfig.excludedVariables])
+    try {
+      const saved = await window.minou.setMxcEnvironmentConfig(nextConfig)
+      if (!mountedRef.current) return true
+      setConfig(saved)
+      setMode(saved.mode)
+      setExcludedVariables([...saved.excludedVariables])
+      onNotify("已保存，将在新启动的 MXC 进程中生效。")
+      return true
+    } catch {
+      if (mountedRef.current) {
+        setMode(config.mode)
+        setExcludedVariables([...config.excludedVariables])
+        setSaveError(true)
+      }
+      return false
+    } finally {
+      savingRef.current = false
+      if (mountedRef.current) setSaving(false)
+      onBusyChange(false)
+    }
+  }
+
+  /**
+   * 校验并将当前输入的大写变量名加入自定义排除名单并立即保存。
+   */
+  async function addVariable(): Promise<void> {
+    if (!config || savingRef.current) return
     const result = validateExcludedVariableDraft(variableInput, excludedVariables)
     if (result.value === null) {
       setVariableError(result.error)
       variableInputRef.current?.focus()
       return
     }
-    setExcludedVariables((current) => [...current, result.value])
-    setVariableInput("")
     setVariableError(null)
-    setSaveStatus(undefined)
-    variableInputRef.current?.focus()
+    const ok = await persist({ mode: config.mode, excludedVariables: [...config.excludedVariables, result.value] })
+    if (ok && mountedRef.current) {
+      setVariableInput("")
+      variableInputRef.current?.focus()
+    }
   }
 
   /**
-   * 从自定义排除名单移除指定变量名，并将键盘焦点平滑移至相邻移除按钮或输入框。
+   * 从自定义排除名单移除指定变量名并立即保存，保存后将键盘焦点平滑移至相邻移除按钮或输入框。
    * @param name 待移除的完整大写变量名。
    * @param index 待移除项当前所在索引，用于计算焦点回落位置。
    */
-  function removeVariable(name: string, index: number): void {
-    if (savingRef.current) return
-    setExcludedVariables((current) => current.filter((item) => item !== name))
+  async function removeVariable(name: string, index: number): Promise<void> {
+    if (!config || savingRef.current) return
     setVariableError(null)
-    setSaveStatus(undefined)
-    requestAnimationFrame(() => {
-      const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>(".mxc-variable-remove")
-      if (buttons?.length) buttons[Math.min(index, buttons.length - 1)].focus()
-      else variableInputRef.current?.focus()
-    })
-  }
-
-  /**
-   * 提交当前模式与自定义排除名单，等待主进程确认并返回最终生效配置。
-   * @param event 表单提交事件。
-   * @returns 保存成功同步状态或失败保留草稿后解析。
-   */
-  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault()
-    if (!config || !valid || !changed || savingRef.current) return
-    savingRef.current = true
-    onBusyChange(true)
-    setSaveStatus("saving")
-    try {
-      const saved = await window.minou.setMxcEnvironmentConfig(nextConfig)
-      if (!mountedRef.current) return
-      setConfig(saved)
-      setMode(saved.mode)
-      setExcludedVariables([...saved.excludedVariables])
-      setVariableInput("")
-      setVariableError(null)
-      setSaveStatus(undefined)
-      onNotify("已保存，将在新启动的 MXC 进程中生效。")
-    } catch {
-      if (mountedRef.current) setSaveStatus("error")
-    } finally {
-      savingRef.current = false
-      onBusyChange(false)
+    const ok = await persist({ mode: config.mode, excludedVariables: config.excludedVariables.filter((item) => item !== name) })
+    if (ok && mountedRef.current) {
+      requestAnimationFrame(() => {
+        const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>(".mxc-variable-remove")
+        if (buttons?.length) buttons[Math.min(index, buttons.length - 1)].focus()
+        else variableInputRef.current?.focus()
+      })
     }
   }
 
@@ -188,7 +181,7 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
     <div className="settings-page-heading">
       <div>
         <h3>MXC 沙箱</h3>
-        <p>配置 MXC 沙箱进程的环境变量策略。更改仅影响保存后新启动的 MXC 进程。</p>
+        <p>配置 MXC 沙箱进程的环境变量策略。更改立即保存并影响新启动的 MXC 进程。</p>
       </div>
     </div>
     {loadError && <div className="settings-state settings-state-error" role="alert">
@@ -196,7 +189,7 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
       <button className="settings-secondary-button" type="button" onClick={() => { setLoadError(false); setLoadAttempt((attempt) => attempt + 1) }}>重试</button>
     </div>}
     {!config && !loadError && <p className="settings-state" role="status">正在读取 MXC 沙箱设置…</p>}
-    {config && <form className="desktop-settings-form" onSubmit={(event) => void save(event)} noValidate>
+    {config && <div className="desktop-settings-form">
       <div className="settings-card">
         <label className="settings-field settings-row settings-row-inline">
           <span className="settings-row-copy">环境变量模式</span>
@@ -207,8 +200,10 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
             disabled={saving}
             aria-describedby={modeHintId}
             onChange={(event) => {
-              if (isMxcEnvironmentMode(event.currentTarget.value)) setMode(event.currentTarget.value)
-              setSaveStatus(undefined)
+              const next = event.currentTarget.value
+              if (isMxcEnvironmentMode(next) && next !== config.mode) {
+                void persist({ mode: next, excludedVariables: [...config.excludedVariables] })
+              }
             }}
           >
             <option value="sdk-default">使用 MXC 默认环境</option>
@@ -242,9 +237,15 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
                 setVariableError(null)
               }}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                if (event.nativeEvent.isComposing) return
+                if (event.key === "Enter") {
                   event.preventDefault()
-                  addVariable()
+                  void addVariable()
+                } else if (event.key === "Escape" && variableInput !== "") {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setVariableInput("")
+                  setVariableError(null)
                 }
               }}
             />
@@ -252,7 +253,7 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
               className="settings-secondary-button mxc-variable-add-button"
               type="button"
               disabled={saving}
-              onClick={addVariable}
+              onClick={() => { void addVariable() }}
             >
               <IconPlus size={16} stroke={1.7} aria-hidden="true" />
               添加
@@ -274,7 +275,7 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
                     className="mxc-variable-remove"
                     aria-label={`移除环境变量 ${name}`}
                     disabled={saving}
-                    onClick={() => removeVariable(name, index)}
+                    onClick={() => { void removeVariable(name, index) }}
                   >
                     <IconX size={14} aria-hidden="true" />
                   </button>
@@ -283,13 +284,7 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
         </div>
       </div>
 
-      {!valid && <p className="project-dialog-error" role="alert">当前 MXC 沙箱配置无效，请检查模式和排除名单。</p>}
-      {saveStatus === "error" && <p className="project-dialog-error" role="alert">无法保存 MXC 沙箱设置，请重试。</p>}
-      <div className="settings-form-footer">
-        <button className="settings-primary-button" type="submit" disabled={saving || !valid || !changed}>
-          {saving ? "保存中…" : "保存"}
-        </button>
-      </div>
-    </form>}
+      {saveError && <p className="project-dialog-error" role="alert">无法保存 MXC 沙箱设置，已恢复原值，请重试。</p>}
+    </div>}
   </section>
 }

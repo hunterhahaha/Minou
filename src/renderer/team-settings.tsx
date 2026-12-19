@@ -1,9 +1,9 @@
-/** 设置弹窗内的 Team 轮询配置。 */
-import { type FormEvent, useEffect, useRef, useState } from "react"
+/** 设置页面内的 Team 轮询配置。 */
+import { useEffect, useRef, useState } from "react"
 import { isTeamWakeupConfig, MIN_TEAM_POLLING_INTERVAL, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 
 /**
- * 编辑全局 Team 轮询间隔，以主进程保存结果为准。
+ * 编辑全局 Team 轮询间隔，按回车或失焦时自动校验并保存，校验或写入失败恢复原值。
  * @param props.onBusyChange 保存期间保护页面返回和分区切换。
  * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns 团队协作设置内容。
@@ -13,8 +13,10 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
   const [draft, setDraft] = useState<string>()
   const [loadError, setLoadError] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [saveStatus, setSaveStatus] = useState<"saving" | "saved" | "error">()
+  const [saving, setSaving] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const savingRef = useRef(false)
+  const skipBlurRef = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -26,32 +28,40 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
     return () => { active = false }
   }, [loadAttempt])
 
-  const parsed = { pollingInterval: draft === undefined ? config?.pollingInterval : Number(draft) }
-  const valid = isTeamWakeupConfig(parsed)
-  const changed = valid && parsed.pollingInterval !== config?.pollingInterval
-  const saving = saveStatus === "saving"
-
   /**
-   * 提交有效草稿，保存失败时保留输入。
-   * @param event 表单提交事件。
-   * @returns 保存结果已反映到表单后解析。
+   * 失焦或回车时校验当前输入并提交主进程；无效或保存失败时恢复为原值并提示原因。
+   * @param rawValue 触发失焦时的输入框原文。
+   * @returns 校验回滚或主进程保存完成后解析。
    */
-  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault()
-    if (!valid || !changed || savingRef.current) return
+  async function commit(rawValue: string): Promise<void> {
+    if (!config || savingRef.current) return
+    const trimmed = rawValue.trim()
+    if (trimmed === String(config.pollingInterval)) {
+      setDraft(undefined)
+      setErrorMessage(null)
+      return
+    }
+    const parsed = { pollingInterval: trimmed === "" ? Number.NaN : Number(trimmed) }
+    if (!isTeamWakeupConfig(parsed)) {
+      setDraft(undefined)
+      setErrorMessage(`请输入不少于 ${MIN_TEAM_POLLING_INTERVAL} 秒的安全整数，已恢复原值。`)
+      return
+    }
     savingRef.current = true
     onBusyChange(true)
-    setSaveStatus("saving")
+    setSaving(true)
+    setErrorMessage(null)
     try {
       const saved = await window.minou.setTeamWakeupConfig(parsed)
       setConfig(saved)
       setDraft(undefined)
-      setSaveStatus(undefined)
       onNotify("已保存并应用。")
     } catch {
-      setSaveStatus("error")
+      setDraft(undefined)
+      setErrorMessage("无法保存团队唤醒设置，已恢复原值，请重试。")
     } finally {
       savingRef.current = false
+      setSaving(false)
       onBusyChange(false)
     }
   }
@@ -65,7 +75,7 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
       <button className="settings-secondary-button" type="button" onClick={() => { setLoadError(false); setLoadAttempt((attempt) => attempt + 1) }}>重试</button>
     </div>}
     {!config && !loadError && <p className="settings-state" role="status">正在读取团队唤醒设置…</p>}
-    {config && <form className="desktop-settings-form" onSubmit={(event) => void save(event)}>
+    {config && <div className="desktop-settings-form">
       <div className="settings-card">
         <label className="settings-field settings-row settings-row-inline">
           <span className="settings-row-copy">轮询间隔（秒）</span>
@@ -73,16 +83,32 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
             aria-describedby="team-wakeup-pollingInterval" value={draft ?? String(config.pollingInterval)}
             onChange={(event) => {
               setDraft(event.currentTarget.value)
-              setSaveStatus(undefined)
+              setErrorMessage(null)
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === "Enter") {
+                event.preventDefault()
+                skipBlurRef.current = true
+                void commit(event.currentTarget.value)
+                event.currentTarget.blur()
+              } else if (event.key === "Escape") {
+                event.preventDefault()
+                event.stopPropagation()
+                skipBlurRef.current = true
+                setDraft(undefined)
+                setErrorMessage(null)
+                event.currentTarget.blur()
+              }
+            }}
+            onBlur={(event) => {
+              if (skipBlurRef.current) { skipBlurRef.current = false; return }
+              void commit(event.currentTarget.value)
             }} />
-          <span id="team-wakeup-pollingInterval" className="settings-field-hint">空闲的 Router 和成员按此间隔检查未读 Issue，至少 {MIN_TEAM_POLLING_INTERVAL} 秒。</span>
+          <span id="team-wakeup-pollingInterval" className="settings-field-hint">空闲的 Router 和成员按此间隔检查未读 Issue，至少 {MIN_TEAM_POLLING_INTERVAL} 秒。按回车或失焦自动保存。</span>
         </label>
       </div>
-      {!valid && <p className="project-dialog-error" role="alert">请输入不少于 {MIN_TEAM_POLLING_INTERVAL} 秒的安全整数。</p>}
-      {saveStatus === "error" && <p className="project-dialog-error" role="alert">无法保存团队唤醒设置，请重试。</p>}
-      <div className="settings-form-footer">
-        <button className="settings-primary-button" type="submit" disabled={saving || !changed}>{saving ? "保存中…" : "保存"}</button>
-      </div>
-    </form>}
+      {errorMessage && <p className="project-dialog-error" role="alert">{errorMessage}</p>}
+    </div>}
   </section>
 }

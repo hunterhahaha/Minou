@@ -34,17 +34,18 @@ async function openSettings() {
   await until("!!document.querySelector('[name=shellPath]')")
 }
 
-async function fill(name, value) {
+async function fill(name, value, commit = true) {
   await evaluate(`(() => {
     const field = document.querySelector('[name=' + ${JSON.stringify(name)} + ']')
+    field.focus()
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, ${JSON.stringify(value)})
     field.dispatchEvent(new Event('input', { bubbles: true }))
+    if (${commit}) field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })()`)
 }
 
-async function save(success) {
-  await evaluate("document.querySelector('.desktop-settings-form button[type=submit]').click()")
-  await until(success ? "document.querySelector('.settings-toast[role=status]')?.textContent === '已保存。'" : "!!document.querySelector('#shell-error')")
+async function waitSaved() {
+  await until("document.querySelector('.settings-toast[role=status]')?.textContent === '已保存。'")
 }
 
 async function main() {
@@ -70,10 +71,11 @@ async function main() {
   await openSettings()
   assert.equal(await evaluate("document.querySelector('[name=shellTimeoutMs]').value"), "120000")
   await fill("shellPath", executable)
+  await waitSaved()
   await fill("shellTimeoutMs", "0")
-  assert.equal(await evaluate("document.querySelector('.desktop-settings-form button[type=submit]').disabled"), true)
+  await until("document.querySelector('[name=shellTimeoutMs]').value === '120000' && document.querySelector('#shell-timeout-hint')?.getAttribute('role') === 'alert'")
   await fill("shellTimeoutMs", "3210")
-  await save(true)
+  await waitSaved()
   await until("!document.querySelector('.settings-toast')")
   const expected = { userMessageMode: "queue", shellTimeoutMs: 3210, shellPath: executable }
   assert.deepEqual(config.runtime, expected)
@@ -83,7 +85,7 @@ async function main() {
   await writeFile(nonExecutable, "not executable", { mode: 0o600 })
   for (const invalid of [nonExecutable, process.execPath, executable + " -c", join(profile, "missing", windows ? "cmd.exe" : "sh")]) {
     await fill("shellPath", invalid)
-    await save(false)
+    await until(`!!document.querySelector('#shell-error') && document.querySelector('[name=shellPath]').value === ${JSON.stringify(executable)}`)
     assert.equal(await readFile(paths.configPath, "utf8"), snapshot)
     assert.deepEqual(config.runtime, expected)
   }
@@ -97,12 +99,12 @@ async function main() {
   assert.equal(await evaluate("document.querySelector('[name=shellPath]').value"), executable)
   assert.ok(await evaluate("document.querySelector('#shell-error').textContent"))
   await fill("shellPath", "")
-  await save(true)
+  await waitSaved()
   await until("!document.querySelector('.settings-toast')")
   assert.deepEqual(restarted, { userMessageMode: "queue", shellTimeoutMs: 3210 })
   assert.deepEqual((await init()).config.runtime, restarted)
   assert.ok(resolveShell(restarted.shellPath).path)
-  console.log("Shell 设置保存、失效、重载与清除通过")
+  console.log("Shell 设置自动保存、校验回滚、失效、重载与清除通过")
 }
 
 const watchdog = setTimeout(() => app.exit(1), 60000)

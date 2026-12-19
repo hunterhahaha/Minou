@@ -89,12 +89,12 @@ async function assertBusyProtection() {
     const section = document.querySelector('[aria-label="MXC 沙箱设置"]')
     const close = document.querySelector('[aria-label="返回对话"]')
     const navs = [...document.querySelectorAll('.settings-nav-option')]
-    const submit = section?.querySelector('button[type="submit"]')
+    const modeSelect = section?.querySelector('[aria-label="环境变量模式"]')
     return section?.getAttribute('aria-busy') === 'true' &&
       Boolean(close?.disabled) &&
-      navs.every((node) => node.disabled) &&
-      submit?.textContent.trim() === '保存中…'
-  })()`), true, "保存中应锁定外层关闭和分区导航")
+      Boolean(modeSelect?.disabled) &&
+      navs.every((node) => node.disabled)
+  })()`), true, "保存中应锁定外层关闭、控件和分区导航")
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
   assert.equal(await evaluate(`Boolean(document.querySelector('.settings-dialog'))`), true, "保存中按 Escape 不应关闭设置")
 }
@@ -156,13 +156,20 @@ async function main() {
   await until("重试后加载完成", () => evaluate(`Boolean(document.querySelector('[aria-label="环境变量模式"]')) && document.querySelector('[aria-label="MXC 沙箱设置"]')?.getAttribute('aria-busy') === 'false'`))
   assert.equal(await evaluate(`document.querySelector('[aria-label="环境变量模式"]')?.value`), "sdk-default")
   assert.deepEqual(await renderedVariables(), [])
-  assert.equal(await evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] button[type="submit"]')?.disabled`), true)
+  assert.equal(await evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] button[type="submit"]')`), null)
   assert.match(await evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"]')?.textContent ?? ''`), /新启动的 MXC 进程/)
 
-  // 切换至继承过滤模式
+  // 切换至继承过滤模式（自动保存并验证忙碌保护）
+  saveGate = new Promise((done) => { releaseSave = done })
+  const beforeWrites = writes
   await selectMode("inherit-filtered")
+  await until("进入保存请求", () => writes === beforeWrites + 1)
+  await assertBusyProtection()
+  releaseSave()
+  saveGate = undefined
+  await until("保存成功反馈", () => evaluate(`document.querySelector('.settings-toast[role="status"]')?.textContent.includes('已保存')`))
+  await idle()
   assert.equal(await evaluate(`document.querySelector('[aria-label="环境变量模式"]')?.value`), "inherit-filtered")
-  assert.equal(await evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] button[type="submit"]')?.disabled`), false)
 
   // 拒绝小写、通配符、空白与空输入
   await fillVariable("openai_api_key")
@@ -187,9 +194,10 @@ async function main() {
   await clickButtonText("添加")
   assert.match(await evaluate(`document.querySelector('.settings-inline-error')?.textContent ?? ''`), /请输入/)
 
-  // 添加合法大写变量名（含首尾空白规范化与 Windows 标点）并验证去重
+  // 添加合法大写变量名（含首尾空白规范化与 Windows 标点）并自动保存、验证去重
   await fillVariable("OPENAI_API_KEY")
   await clickButtonText("添加")
+  await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY"])
   assert.equal(await evaluate(`document.querySelector('[aria-label="新增排除变量名"]')?.value`), "")
 
@@ -199,10 +207,12 @@ async function main() {
     node.focus()
     node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })()`)
+  await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "MY_CUSTOM_TOKEN"])
 
   await fillVariable("PROGRAMFILES(X86)")
   await clickButtonText("添加")
+  await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "MY_CUSTOM_TOKEN", "PROGRAMFILES(X86)"])
 
   await fillVariable("OPENAI_API_KEY")
@@ -211,39 +221,31 @@ async function main() {
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "MY_CUSTOM_TOKEN", "PROGRAMFILES(X86)"], "重复变量名应被去重拒绝")
   await fillVariable("")
 
-  // 删除规则并检查焦点保持在交互控件内
+  // 删除规则自动保存并检查焦点保持在交互控件内
   await click('[aria-label="移除环境变量 MY_CUSTOM_TOKEN"]')
+  await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "PROGRAMFILES(X86)"])
   await evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   assert.equal(await evaluate(`document.activeElement?.getAttribute('aria-label')`), "移除环境变量 PROGRAMFILES(X86)")
 
-  // 切换模式保留自定义名单
+  // 切换模式保留自定义名单并即时持久化
   await selectMode("sdk-default")
+  await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "PROGRAMFILES(X86)"], "切回默认环境模式应保留自定义名单")
   await selectMode("inherit-filtered")
+  await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "PROGRAMFILES(X86)"], "切回继承过滤模式应保留自定义名单")
 
-  // 保存失败保留草稿且不改写主进程配置
+  // 保存失败恢复原状态且不改写主进程配置
   const originalConfig = await readFile(paths.configPath, "utf8")
   await writeFile(paths.configPath, "{")
-  await click('[aria-label="MXC 沙箱设置"] button[type="submit"]')
-  await until("保存失败告警", () => evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] [role="alert"]')?.textContent.includes('无法保存')`))
-  assert.equal(await evaluate(`document.querySelector('[aria-label="环境变量模式"]')?.value`), "inherit-filtered")
+  await selectMode("sdk-default")
+  await until("保存失败告警并恢复原模式", () => evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] [role="alert"]')?.textContent.includes('无法保存') && document.querySelector('[aria-label="环境变量模式"]')?.value === 'inherit-filtered'`))
+  await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "PROGRAMFILES(X86)"])
-  assert.deepEqual(runtime.getMxcEnvironmentConfig(), { mode: "sdk-default", excludedVariables: [] })
+  assert.deepEqual(runtime.getMxcEnvironmentConfig(), { mode: "inherit-filtered", excludedVariables: ["OPENAI_API_KEY", "PROGRAMFILES(X86)"] })
   await writeFile(paths.configPath, originalConfig)
 
-  // 保存中忙碌保护与真实持久化成功
-  saveGate = new Promise((done) => { releaseSave = done })
-  const beforeWrites = writes
-  await click('[aria-label="MXC 沙箱设置"] button[type="submit"]')
-  await until("进入保存请求", () => writes === beforeWrites + 1)
-  await assertBusyProtection()
-  releaseSave()
-  saveGate = undefined
-  await until("保存成功反馈", () => evaluate(`document.querySelector('.settings-toast[role="status"]')?.textContent.includes('已保存')`))
-  await idle()
-  assert.equal(await evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] button[type="submit"]')?.disabled`), true)
   assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")).mxcEnvironment, {
     mode: "inherit-filtered",
     excludedVariables: ["OPENAI_API_KEY", "PROGRAMFILES(X86)"],
@@ -259,10 +261,10 @@ async function main() {
   assert.equal(await evaluate(`document.querySelector('[aria-label="环境变量模式"]')?.value`), "inherit-filtered")
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "PROGRAMFILES(X86)"])
 
-  // 在 sdk-default 下保存同样保留自定义名单，重开可回读
+  // 在 sdk-default 下自动保存同样保留自定义名单，重开可回读
   await selectMode("sdk-default")
-  await click('[aria-label="MXC 沙箱设置"] button[type="submit"]')
   await until("默认模式保存成功", () => evaluate(`document.querySelector('.settings-toast[role="status"]')?.textContent.includes('已保存')`))
+  await idle()
   await click('[aria-label="返回对话"]')
   await until("第二次关闭设置", () => evaluate(`!document.querySelector('.settings-dialog')`))
   await click(".sidebar-settings")

@@ -671,25 +671,24 @@ async function main() {
   const polling = "document.querySelector('input[name=pollingInterval]')"
   await until("只加载轮询间隔设置", () => evaluate(`${polling}?.value === '60' && document.querySelectorAll('[aria-label="团队协作设置"] input').length === 1`))
   assert.deepEqual(await evaluate("window.minou.getTeamWakeupConfig()"), { pollingInterval: 60 })
-  const setPolling = (value) => evaluate(`(() => {
+  const setPolling = (value, commit = true) => evaluate(`(() => {
     const input = ${polling}
+    input.focus()
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)})
     input.dispatchEvent(new Event('input', { bubbles: true }))
+    if (${commit}) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })()`)
-  const submit = '[aria-label="团队协作设置"] button[type=submit]'
-  await setPolling("29")
-  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(submit)}).disabled`), true)
+  await setPolling("29", true)
+  await until("非法轮询间隔恢复原值并提示", () => evaluate(`${polling}.value === '60' && Boolean(document.querySelector('[aria-label="团队协作设置"] [role=alert]'))`))
   await assert.rejects(evaluate("window.minou.setTeamWakeupConfig({ pollingInterval: 29 })"), /配置无效/)
   await assert.rejects(evaluate("window.minou.setTeamWakeupConfig({ pollingInterval: 30, unreadThreshold: 3 })"), /配置无效/)
-  await setPolling("45")
   const originalConfig = await readFile(paths.configPath, "utf8")
   await writeFile(paths.configPath, "{")
-  await click(submit)
-  await until("保存失败提示", () => evaluate(`document.querySelector('[aria-label="团队协作设置"] [role=alert]')?.textContent.includes('无法保存')`))
-  assert.equal(await evaluate(polling + ".value"), "45")
+  await setPolling("45", true)
+  await until("保存失败提示并恢复原值", () => evaluate(`document.querySelector('[aria-label="团队协作设置"] [role=alert]')?.textContent.includes('无法保存') && ${polling}.value === '60'`))
   assert.deepEqual(await evaluate("window.minou.getTeamWakeupConfig()"), { pollingInterval: 60 })
   await writeFile(paths.configPath, originalConfig)
-  await click(submit)
+  await setPolling("45", true)
   await until("保存成功反馈", () => evaluate(`document.querySelector('.settings-toast[role="status"]')?.textContent.includes('已保存')`))
   assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")).teamWakeup, { pollingInterval: 45 })
   assert.deepEqual(await evaluate("window.minou.getTeamWakeupConfig()"), { pollingInterval: 45 })
