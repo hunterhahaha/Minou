@@ -153,25 +153,18 @@ async function main() {
   assert.deepEqual(startedModels, [{ ...first, reasoningLevel: "high" }], "首条消息使用成功保存的模型与页面选择的推理等级")
   // 使用真实设置页面创建非思考模型，再编辑能力与默认配置。
   await evaluate("document.querySelector('.sidebar-settings').click()")
-  await until(() => evaluate("Boolean(document.querySelector('.provider-models-section'))"))
-  await evaluate("[...document.querySelectorAll('.provider-list-item')].find(node => node.textContent.includes('first-provider')).click()")
-  await until(() => evaluate("document.querySelector('.provider-detail-heading h3')?.textContent === 'first-provider'"))
+  await until(() => evaluate("Boolean(document.querySelector('.settings-resource-card'))"))
   assert.equal(await evaluate(`(() => {
-    const content = document.querySelector('.model-settings-page')
-    const sidebar = content.querySelector('.provider-sidebar')
-    const rows = [...sidebar.querySelectorAll('.provider-list-item')]
-    const height = matchMedia('(pointer: coarse)').matches ? 44 : 30
-    return Math.abs(sidebar.getBoundingClientRect().top - content.getBoundingClientRect().top) <= 1 &&
-      rows.length === 2 && rows.every(row => {
-        const name = row.querySelector('.provider-list-name').getBoundingClientRect()
-        const count = row.querySelector('.provider-list-model-count')
-        const countBounds = count.getBoundingClientRect()
-        const rightInset = row.getBoundingClientRect().right - countBounds.right
-        return row.offsetHeight === height && Number.isInteger(Number(count.textContent)) &&
-          Math.abs((name.top + name.bottom) - (countBounds.top + countBounds.bottom)) <= 2 &&
-          Math.abs(rightInset - parseFloat(getComputedStyle(row).paddingRight)) <= 1
-      })
-  })()`), true, "供应商选项为紧凑单行，模型数量在行内靠右")
+    const card = document.querySelector('.model-settings-page .settings-resource-card')
+    const rows = [...card.querySelectorAll('.settings-resource-row:not(.settings-resource-add)')]
+    return rows.length === 2 && rows.every(row => {
+      const name = row.querySelector('.provider-list-name')
+      const count = row.querySelector('.provider-list-model-count')
+      return Boolean(name?.textContent.trim()) && /\\d+ 个模型/.test(count?.textContent ?? '')
+    }) && Boolean(card.querySelector('.settings-resource-add'))
+  })()`), true, "供应商列表采用单列资源卡片，包含模型数量与底部添加入口")
+  await evaluate("[...document.querySelectorAll('.settings-resource-row')].find(node => node.textContent.includes('first-provider')).click()")
+  await until(() => evaluate("document.querySelector('.provider-detail-heading h3')?.textContent === 'first-provider' && Boolean(document.querySelector('.provider-models-section'))"))
   await evaluate("[...document.querySelectorAll('.provider-models-section button')].find(node => node.textContent.includes('新建模型')).click()")
   await until(() => evaluate("Boolean(document.querySelector('.new-model-form'))"))
   assert.equal(await evaluate("document.querySelector('.new-model-form [aria-label=支持思考]').checked"), false)

@@ -329,7 +329,7 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
   const [loadError, setLoadError] = useState<string | null>(null)
   const [providers, setProviders] = useState<ProviderSummary[]>([])
   const providersRef = useRef<ProviderSummary[]>([])
-  const [page, setPage] = useState<"create" | "manage">("create")
+  const [page, setPage] = useState<"list" | "detail" | "create">("list")
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   /** 同步守住各分区请求期间的关闭和导航路径。 */
@@ -390,7 +390,7 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
         : loaded[0]?.providerId ?? null
       commitProviders(loaded)
       setSelectedProviderId(nextSelected)
-      setPage(loaded.length > 0 ? "manage" : "create")
+      setPage((current) => current === "detail" && nextSelected !== null ? "detail" : "list")
       setLoadState("ready")
     } catch (error) {
       console.error("加载设置中的供应商失败", error)
@@ -423,7 +423,8 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
     ]
     commitProviders(next)
     setSelectedProviderId(provider.providerId)
-    setPage("manage")
+    setPage("detail")
+    notify("供应商已创建。")
   }
 
   /**
@@ -541,70 +542,97 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
             <button type="button" className="settings-secondary-button" onClick={() => { void loadProviders() }}>重试</button>
           </div>}
           {loadState === "ready" && page === "create" && <CreateProviderForm
-            hasProviders={providers.length > 0}
-            onCancel={() => setPage("manage")}
+            hasProviders={true}
+            onCancel={() => setPage("list")}
             onCreated={handleProviderCreated}
             onCreatingChange={handleCreatingChange}
           />}
-          {loadState === "ready" && page === "manage" && <div className="provider-management">
-            <aside className="provider-sidebar" aria-label="供应商列表">
-              <div className="provider-sidebar-heading">
-                <h3>供应商</h3>
+          {loadState === "ready" && page === "detail" && selectedProvider !== undefined && <>
+            <div className="settings-page-heading settings-detail-heading">
+              <button type="button" className="settings-detail-back" disabled={creating} onClick={() => setPage("list")}>
+                <IconArrowLeft size={16} stroke={1.6} aria-hidden="true" />
+                <span>返回供应商列表</span>
+              </button>
+              <div className="settings-detail-title-row provider-detail-heading">
+                <h3>{selectedProvider.name}</h3>
+                <span className="provider-protocol-badge">{protocolLabels[selectedProvider.protocol]}</span>
+              </div>
+            </div>
+            <ProviderDetail
+              key={selectedProvider.providerId}
+              provider={selectedProvider}
+              onProfileSaved={(name, url) => patchProvider(selectedProvider.providerId, {
+                name,
+                ...(url === "" ? { baseURL: undefined } : { baseURL: url }),
+              })}
+              onModelSaved={(modelId, update) => handleModelSaved(selectedProvider.providerId, modelId, update)}
+              onModelCreated={(model) => handleModelCreated(selectedProvider.providerId, model)}
+              onModelDeleted={loadProviders}
+              onCreatingChange={handleCreatingChange}
+              onNotify={notify}
+            />
+          </>}
+          {loadState === "ready" && (page === "list" || (page === "detail" && selectedProvider === undefined)) && <>
+            <div className="settings-page-heading">
+              <div>
+                <h3>模型</h3>
+                <p>管理模型供应商、API Key 与可用模型。变更会立即同步到对话模型选择器。</p>
+              </div>
+            </div>
+            <div className="settings-list-page">
+              <div className="settings-list-section-header">
+                <h4>已配置供应商</h4>
+              </div>
+              <div className="settings-card settings-resource-card" role="region" aria-label="供应商列表">
+                {providers.map((provider) => {
+                  const subtitle = provider.baseURL
+                    ? `${protocolLabels[provider.protocol]} · ${provider.baseURL}`
+                    : protocolLabels[provider.protocol]
+                  return <button
+                    key={provider.providerId}
+                    type="button"
+                    className="settings-resource-row"
+                    aria-label={`${provider.name}，${provider.models.length} 个模型`}
+                    title={`${provider.name} · ${subtitle} · ${provider.models.length} 个模型`}
+                    disabled={creating}
+                    onClick={() => { setSelectedProviderId(provider.providerId); setPage("detail") }}
+                  >
+                    <span className="settings-resource-icon" aria-hidden="true">
+                      <IconCpu size={18} stroke={1.6} />
+                    </span>
+                    <span className="settings-resource-copy">
+                      <span className="settings-resource-title provider-list-name">{provider.name}</span>
+                      <span className="settings-resource-subtitle">
+                        <span className="settings-resource-subtitle-text">{subtitle}</span>
+                      </span>
+                    </span>
+                    <span className="settings-resource-meta">
+                      <span className="settings-resource-count provider-list-model-count">{provider.models.length} 个模型</span>
+                      <IconChevronRight size={16} stroke={1.6} aria-hidden="true" />
+                    </span>
+                  </button>
+                })}
                 <button
-                  className="settings-icon-button"
                   type="button"
+                  className="settings-resource-row settings-resource-add"
                   aria-label="新增供应商"
-                  title="新增供应商"
                   disabled={creating}
                   onClick={() => setPage("create")}
                 >
-                  <IconPlus size={18} stroke={1.7} aria-hidden="true" />
+                  <span className="settings-resource-icon settings-resource-icon-add" aria-hidden="true">
+                    <IconPlus size={18} stroke={1.7} />
+                  </span>
+                  <span className="settings-resource-title">添加供应商</span>
                 </button>
               </div>
-              {providers.length === 0
-                ? <p className="settings-empty-note">暂无供应商</p>
-                : <ul className="provider-list">{providers.map((provider) => <li key={provider.providerId}>
-                    <button
-                      type="button"
-                      className={provider.providerId === selectedProviderId ? "provider-list-item provider-list-item-active" : "provider-list-item"}
-                      aria-current={provider.providerId === selectedProviderId ? "true" : undefined}
-                      aria-label={`${provider.name}，${provider.models.length} 个模型`}
-                      title={provider.name}
-                      disabled={creating}
-                      onClick={() => setSelectedProviderId(provider.providerId)}
-                    >
-                      <span className="provider-list-name">{provider.name}</span>
-                      <span className="provider-list-model-count">{provider.models.length}</span>
-                    </button>
-                  </li>)}</ul>}
-            </aside>
-            <section className="provider-detail-panel" aria-label="供应商详情">
-              {selectedProvider === undefined
-                ? <div className="settings-empty-detail">
-                    <h3>选择供应商</h3>
-                    <p>从左侧选择一个供应商，查看连接信息与模型。</p>
-                  </div>
-                : <ProviderDetail
-                    key={selectedProvider.providerId}
-                    provider={selectedProvider}
-                    onProfileSaved={(name, url) => patchProvider(selectedProvider.providerId, {
-                      name,
-                      ...(url === "" ? { baseURL: undefined } : { baseURL: url }),
-                    })}
-                    onModelSaved={(modelId, update) => handleModelSaved(selectedProvider.providerId, modelId, update)}
-                    onModelCreated={(model) => handleModelCreated(selectedProvider.providerId, model)}
-                    onModelDeleted={loadProviders}
-                    onCreatingChange={handleCreatingChange}
-                    onNotify={notify}
-                  />}
-            </section>
-          </div>}
+            </div>
+          </>}
         </section>}
         {section === "general" && <DesktopSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "team" && <TeamSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "shell" && <ShellSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "mxc" && <MxcSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
-        {section === "search" && <section className="settings-dialog-content" aria-label="搜索服务设置"><WebSearchSettings onBusyChange={handleCreatingChange} /></section>}
+        {section === "search" && <section className="settings-dialog-content" aria-label="搜索服务设置"><WebSearchSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
         {section === "mcp" && <section className="settings-dialog-content" aria-label="MCP 设置"><McpSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
         {section === "skills" && <section className="settings-dialog-content" aria-label="技能设置"><SkillSettings projects={projects} onReloadProjects={onReloadProjects} skillsByScope={skillsByScope} onSkillsChange={onSkillsChange} onBusyChange={handleCreatingChange} /></section>}
         </div>
@@ -706,12 +734,13 @@ function CreateProviderForm({
   }
 
   return <div className="provider-create-page">
-    <div className="settings-page-heading">
-      <div>
-        <h3>创建供应商</h3>
-      </div>
-      {hasProviders && <button className="settings-secondary-button" type="button" disabled={creating}
-        onClick={() => { if (!creatingRef.current) onCancel() }}>返回供应商列表</button>}
+    <div className="settings-page-heading settings-detail-heading">
+      {hasProviders && <button className="settings-detail-back" type="button" disabled={creating}
+        onClick={() => { if (!creatingRef.current) onCancel() }}>
+        <IconArrowLeft size={16} stroke={1.6} aria-hidden="true" />
+        <span>返回供应商列表</span>
+      </button>}
+      <h3>添加供应商</h3>
     </div>
     <form className="provider-create-form" onSubmit={(event) => { void submit(event) }}>
       <div className="provider-form-grid settings-card">
@@ -936,11 +965,6 @@ function ProviderDetail({
   }
 
   return <div className="provider-detail">
-    <div className="provider-detail-heading" inert={newModelDialogOpen}>
-      <h3>{provider.name}</h3>
-      <span className="provider-protocol-badge">{protocolLabels[provider.protocol]}</span>
-    </div>
-
     <div className="provider-detail-form settings-card" inert={newModelDialogOpen}>
       <label className="settings-field">
         <span>供应商名称</span>

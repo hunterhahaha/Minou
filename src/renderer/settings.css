@@ -9,13 +9,9 @@
 .web-search-status, .web-search-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 .web-search-delete { margin-top: var(--space-6); padding-top: var(--space-4); border-top: 1px solid var(--border); }
 .web-search-delete p { overflow-wrap: anywhere; }
-/* 搜索卡片仅展示名称与真实启用状态；选中身份继续由原按钮管理。 */
-.web-search-settings .web-search-provider-card { gap: 4px; padding: 8px 10px; }
-.web-search-provider-card .provider-list-name { color: var(--text-strong); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
-.web-search-provider-status { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--muted); background: var(--canvas); font-size: var(--font-size-caption); line-height: var(--line-height-caption); }
-.web-search-provider-status::before { content: ""; width: 6px; height: 6px; flex: none; border: 1px solid currentColor; border-radius: 50%; }
-.web-search-provider-status[data-enabled="true"] { color: var(--text); }
-.web-search-provider-status[data-enabled="true"]::before { border-color: var(--success); background: var(--success); }
+/* 搜索卡片复用单列资源行，状态文本与圆点并排展示。 */
+.web-search-settings .web-search-provider-status { color: var(--muted); }
+.web-search-settings .web-search-provider-status[data-enabled="true"] { color: var(--text); }
 .project-dialog-backdrop, .new-model-dialog-backdrop, .search-backdrop { position: fixed; inset: var(--titlebar-height, 36px) 0 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 28px; background: var(--scrim); backdrop-filter: blur(4px); }
 .project-dialog, .new-model-dialog, .search-dialog { border: 0; color: var(--text); background: var(--surface-gradient); box-shadow: var(--shadow); outline: none; }
 .project-dialog { display: flex; flex-direction: column; width: min(530px, 100%); max-height: 100%; padding: var(--space-6); overflow: auto; border-radius: var(--radius-dialog); }
@@ -236,8 +232,29 @@
 .model-settings-page .provider-list-item, .mcp-sidebar .provider-list-item { flex-direction: row; align-items: center; gap: var(--space-2); min-height: 30px; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); }
 .model-settings-page .provider-list-name, .mcp-sidebar .provider-list-name { flex: 1; min-width: 0; }
 .model-settings-page .provider-list-model-count, .mcp-sidebar .provider-list-model-count { flex: none; margin-inline-start: auto; }
-.mcp-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .5; }
-.mcp-status-dot[data-connected="true"] { background: var(--success); opacity: 1; }
+.mcp-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .55; }
+.mcp-status-dot[data-status="connected"] { background: var(--success); opacity: 1; }
+.mcp-status-dot[data-status="error"] { background: var(--error); opacity: 1; }
+.settings-list-page { display: flex; flex-direction: column; gap: 14px; width: 100%; padding: 20px 28px 28px; }
+.settings-list-section-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 32px; }
+.settings-list-section-header h4 { margin: 0; color: var(--text-strong); font-size: var(--font-size-prose); line-height: var(--line-height-ui); font-weight: 600; }
+.settings-resource-card { padding: 0; overflow: hidden; }
+.settings-resource-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 60px; padding: 12px 16px; border: 0; border-radius: 0; color: var(--text); background: transparent; text-align: left; }
+.settings-resource-row + .settings-resource-row { border-top: 1px solid var(--border-subtle); }
+.settings-resource-row:hover:not(:disabled) { background: var(--hover); }
+.settings-resource-row:focus-visible { outline-offset: -2px; }
+.settings-resource-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 9px; color: var(--secondary); background: var(--surface-muted); }
+.settings-resource-icon-add { border: 1px dashed var(--border-strong); background: transparent; }
+.settings-resource-copy { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.settings-resource-title { color: var(--text-strong); font-size: var(--font-size-ui); line-height: var(--line-height-ui); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-resource-subtitle { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: var(--font-size-note); line-height: var(--line-height-note); }
+.settings-resource-subtitle-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-resource-meta { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--muted); font-size: var(--font-size-note); line-height: var(--line-height-note); }
+.settings-resource-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.settings-detail-heading { flex-direction: column; align-items: flex-start; gap: 8px; }
+.settings-detail-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; }
+.settings-detail-back { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; margin-inline-start: -8px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); color: var(--secondary); background: transparent; font-size: var(--font-size-ui); line-height: var(--line-height-ui); }
+.settings-detail-back:hover:not(:disabled) { color: var(--text-strong); background: var(--hover); }
 .provider-detail-panel { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 .provider-detail { display: flex; flex-direction: column; gap: 16px; width: 100%; padding: 20px 28px 28px; }
 .provider-detail-heading { align-items: center; } .provider-detail-heading h3 { margin-bottom: 0; }
@@ -324,9 +341,10 @@
 }
 @media (max-width: 480px) {
   .settings-page-heading { flex-direction: column; padding: 18px 16px 14px; }
-  .desktop-settings-form, .provider-create-form, .web-search-settings .provider-detail-panel { padding: 18px 16px; }
+  .desktop-settings-form, .provider-create-form, .web-search-settings .provider-detail-panel, .settings-list-page { padding: 18px 16px; }
   .mcp-toolbar { padding: 16px 16px 12px; }
   .skill-settings, .provider-detail, .mcp-detail { padding: 18px 16px; }
+  .settings-resource-row { padding: 12px; }
   .settings-field-actions, .mcp-pair-row { flex-wrap: wrap; } .mcp-pair-row input { flex-basis: calc(50% - 24px); }
 }
 @media (pointer: coarse) {

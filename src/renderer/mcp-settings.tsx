@@ -1,6 +1,6 @@
 /** MCP 设置页面：整份配置显式保存，运行资源只通过 preload API 管理。 */
 import { type FormEvent, useEffect, useRef, useState } from "react"
-import { IconPlus, IconRefresh, IconX } from "@tabler/icons-react"
+import { IconArrowLeft, IconChevronRight, IconPlugConnected, IconPlus, IconRefresh, IconX } from "@tabler/icons-react"
 import type { MCPConfig } from "../../runtime/mcp/src/types.ts"
 import type { MCPServerSummary } from "../preload/session-api.ts"
 
@@ -144,6 +144,7 @@ interface McpSettingsProps {
  */
 export function McpSettings({ onBusyChange, onNotify }: McpSettingsProps) {
   const [servers, setServers] = useState<MCPServerSummary[]>([])
+  const [view, setView] = useState<"list" | "detail">("list")
   const [selected, setSelected] = useState<string | null>(null)
   const [draft, setDraft] = useState<McpDraft>(() => draftFromConfig())
   const [busy, setBusy] = useState(false)
@@ -155,25 +156,41 @@ export function McpSettings({ onBusyChange, onNotify }: McpSettingsProps) {
   try { parseDraft(draft, servers, selected) } catch (failure) { validation = (failure as Error).message }
 
   /**
-   * 切换当前编辑的 MCP 项，缺省时初始化新增草稿。
+   * 进入指定 MCP 项的详情编辑页，缺省时初始化新增草稿。
    *
    * @param server 要编辑的项；省略时开始新增。
    */
-  function choose(server?: MCPServerSummary): void {
+  function openDetail(server?: MCPServerSummary): void {
     if (pending.current) return
     setSelected(server?.config.name ?? null)
     setDraft(draftFromConfig(server?.config))
     setError(null)
+    setView("detail")
+  }
+
+  /**
+   * 退出详情表单返回 MCP 列表页；受保护请求进行中时忽略操作。
+   */
+  function backToList(): void {
+    if (pending.current) return
+    setError(null)
+    setView("list")
   }
 
   /**
    * 执行一次查询或变更；错误保留草稿，并尽力重新读取已持久化状态。
    * @param action 对应的窄化 preload 请求。
-   * @param preferred 操作成功后优先选中的名称。
+   * @param preferred 操作成功后优先选中的名称；传 null 时停留在或回到列表视图。
    * @param message 成功提示；连接错误另由当前 Server 的状态说明。
+   * @param nextView 操作成功后的目标视图；缺省保持当前视图。
    * @returns 本次请求及页面同步完成。
    */
-  async function perform(action: () => Promise<MCPServerSummary[]>, preferred: string | null, message: string | null): Promise<void> {
+  async function perform(
+    action: () => Promise<MCPServerSummary[]>,
+    preferred: string | null,
+    message: string | null,
+    nextView?: "list" | "detail",
+  ): Promise<void> {
     if (pending.current) return
     pending.current = true
     setBusy(true)
@@ -182,9 +199,10 @@ export function McpSettings({ onBusyChange, onNotify }: McpSettingsProps) {
     try {
       const next = await action()
       setServers(next)
-      const target = next.find((server) => server.config.name === preferred) ?? next[0]
+      const target = preferred === null ? undefined : next.find((server) => server.config.name === preferred)
       setSelected(target?.config.name ?? null)
       setDraft(draftFromConfig(target?.config))
+      if (nextView) setView(nextView)
       if (message) onNotify(message)
       setLoaded(true)
     } catch (failure) {
@@ -209,47 +227,25 @@ export function McpSettings({ onBusyChange, onNotify }: McpSettingsProps) {
     event.preventDefault()
     if (validation || pending.current) return
     const config = parseDraft(draft, servers, selected)
-    await perform(() => selected === null ? window.minou.createMcpServer(config) : window.minou.updateMcpServer(selected, config), config.name, "配置已保存。")
+    await perform(
+      () => selected === null ? window.minou.createMcpServer(config) : window.minou.updateMcpServer(selected, config),
+      config.name,
+      "配置已保存。",
+      "detail",
+    )
   }
 
-  return <div className="mcp-settings" aria-busy={busy}>
-    <div className="mcp-toolbar">
-      <h3>MCP 服务器</h3>
-      <div className="settings-field-actions">
-        <button type="button" className="settings-secondary-button" aria-label="刷新 MCP" disabled={busy} onClick={() => { void perform(() => window.minou.reloadMcpServers(), selected, "已重新加载全部 MCP 连接。") }}>
-          <IconRefresh size={15} aria-hidden="true" />{busy ? "处理中…" : "刷新"}
+  if (view === "detail") {
+    return <div className="mcp-settings" aria-busy={busy}>
+      <div className="settings-page-heading settings-detail-heading">
+        <button type="button" className="settings-detail-back" disabled={busy} onClick={backToList}>
+          <IconArrowLeft size={16} stroke={1.6} aria-hidden="true" />
+          <span>返回 MCP 列表</span>
         </button>
-        <button type="button" className="settings-primary-button" aria-label="新增 MCP" disabled={busy} onClick={() => choose()}><IconPlus size={15} aria-hidden="true" />新增</button>
+        <h3>{selected === null ? "添加服务器" : current?.config.name ?? "编辑 MCP"}</h3>
       </div>
-    </div>
-    {error && <p className="mcp-message settings-inline-error" role="alert">{error}</p>}
-    {!loaded && <p className="mcp-message" role="status">{busy ? "正在加载 MCP…" : "列表未加载，可点击刷新重试。"}</p>}
-    <div className="mcp-management">
-      <aside className="mcp-sidebar" aria-label="MCP 列表">
-        <div className="provider-sidebar-heading"><h3>MCP 列表</h3></div>
-        {!servers.length && loaded && <p className="settings-empty-note">暂无 MCP 服务器</p>}
-        <ul className="provider-list">{servers.map((server) => {
-          const connected = server.status === "connected"
-          const status = statusLabel(server)
-          return <li key={server.config.name}>
-            <button
-              type="button"
-              className={`provider-list-item${selected === server.config.name ? " provider-list-item-active" : ""}`}
-              aria-current={selected === server.config.name ? "true" : undefined}
-              aria-label={`${server.config.name}，${status}，${server.toolCount} 个工具`}
-              title={`${server.config.name} · ${status} · ${server.toolCount} 个工具`}
-              disabled={busy}
-              onClick={() => choose(server)}
-            >
-              <span className="provider-list-name">{server.config.name}</span>
-              <span className="provider-list-model-count">{server.toolCount}</span>
-              <span className="mcp-status-dot" data-connected={connected} aria-hidden="true" />
-            </button>
-          </li>
-        })}</ul>
-      </aside>
+      {error && <p className="mcp-message settings-inline-error" role="alert">{error}</p>}
       <section className="mcp-detail" aria-label="MCP 配置">
-        <div className="mcp-detail-heading"><h3>{selected === null ? "新增 MCP" : "编辑 MCP"}</h3></div>
         {current && <p className="mcp-connection-state" role={current.error ? "alert" : "status"}>
           {current.error ? `配置已保存，但运行状态异常：${current.error.message}` : `${statusLabel(current)} · ${current.toolCount} 个工具`}
         </p>}
@@ -278,13 +274,77 @@ export function McpSettings({ onBusyChange, onNotify }: McpSettingsProps) {
             </div>
             {validation && <p className="settings-inline-error">{validation}</p>}
             <div className="settings-form-footer">
-              {selected !== null && <button type="button" className="settings-danger-button" aria-label="删除 MCP" onClick={() => { void perform(() => window.minou.deleteMcpServer(selected), null, "MCP 已删除。") }}>删除</button>}
-              <button type="button" className="settings-secondary-button" onClick={() => choose(current)}>取消修改</button>
+              {selected !== null && <button type="button" className="settings-danger-button" aria-label="删除 MCP" onClick={() => { void perform(() => window.minou.deleteMcpServer(selected), null, "MCP 已删除。", "list") }}>删除</button>}
+              <button type="button" className="settings-secondary-button" onClick={() => { if (current) openDetail(current); else backToList() }}>取消修改</button>
               <button type="submit" className="settings-primary-button" aria-label="保存 MCP" disabled={validation !== null}>{busy ? "正在保存…" : "保存"}</button>
             </div>
           </fieldset>
         </form>
       </section>
+    </div>
+  }
+
+  return <div className="mcp-settings" aria-busy={busy}>
+    <div className="settings-page-heading">
+      <div>
+        <h3>MCP 服务器</h3>
+        <p>你的智能体可以使用的服务器。配置更改将立即同步连接状态。</p>
+      </div>
+    </div>
+    <div className="settings-list-page">
+      {error && <p className="settings-inline-error" role="alert">{error}</p>}
+      {!loaded && <p className="settings-state" role="status">{busy ? "正在加载 MCP…" : "列表未加载，可点击刷新重试。"}</p>}
+      <div className="settings-list-section-header">
+        <h4>你的服务器</h4>
+        <button type="button" className="settings-secondary-button" aria-label="刷新 MCP" disabled={busy} onClick={() => { void perform(() => window.minou.reloadMcpServers(), null, "已重新加载全部 MCP 连接。") }}>
+          <IconRefresh size={15} aria-hidden="true" />{busy ? "处理中…" : "刷新"}
+        </button>
+      </div>
+      <div className="settings-card settings-resource-card" role="region" aria-label="MCP 列表">
+        {servers.map((server) => {
+          const status = statusLabel(server)
+          const dotState = server.error || server.status === "error" ? "error" : server.status === "connected" ? "connected" : "idle"
+          const subtitle = server.error
+            ? server.error.message
+            : `${status} · ${server.config.transport === "stdio" ? "stdio" : "Streamable HTTP"}`
+          return <button
+            key={server.config.name}
+            type="button"
+            className="settings-resource-row"
+            aria-label={`${server.config.name}，${status}，${server.toolCount} 个工具`}
+            title={`${server.config.name} · ${subtitle} · ${server.toolCount} 个工具`}
+            disabled={busy}
+            onClick={() => openDetail(server)}
+          >
+            <span className="settings-resource-icon" aria-hidden="true">
+              <IconPlugConnected size={18} stroke={1.6} />
+            </span>
+            <span className="settings-resource-copy">
+              <span className="settings-resource-title provider-list-name">{server.config.name}</span>
+              <span className="settings-resource-subtitle">
+                <span className="mcp-status-dot" data-status={dotState} aria-hidden="true" />
+                <span className="settings-resource-subtitle-text">{subtitle}</span>
+              </span>
+            </span>
+            <span className="settings-resource-meta">
+              <span className="settings-resource-count">{server.toolCount} 个工具</span>
+              <IconChevronRight size={16} stroke={1.6} aria-hidden="true" />
+            </span>
+          </button>
+        })}
+        <button
+          type="button"
+          className="settings-resource-row settings-resource-add"
+          aria-label="新增 MCP"
+          disabled={busy || !loaded}
+          onClick={() => openDetail()}
+        >
+          <span className="settings-resource-icon settings-resource-icon-add" aria-hidden="true">
+            <IconPlus size={18} stroke={1.7} />
+          </span>
+          <span className="settings-resource-title">添加服务器</span>
+        </button>
+      </div>
     </div>
   </div>
 }
