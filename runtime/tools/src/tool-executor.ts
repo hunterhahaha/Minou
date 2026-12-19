@@ -8,6 +8,7 @@
 import { isAbortError } from "../../error/src/abort.ts"
 import { CANCELLED, normalizeError } from "../../error/src/normalizer.ts"
 import type { AppError } from "../../error/src/types.ts"
+import type { MCPManager } from "../../mcp/src/manager.ts"
 import {
   isPlainRecord,
   type RenderRegistry,
@@ -37,14 +38,21 @@ export const TOOL_RENDER_FAILED = "TOOL_RENDER_FAILED"
  * 使用指定注册表创建可直接注入 AgentLoop 的统一工具执行函数。
  * @param toolRegistry 保存工具定义、参数检查器和业务函数的注册表。
  * @param renderRegistry 保存同名结果整理器的注册表。
+ * @param mcpManager 用于卸载会话中已失效的动态工具。
  * @returns 与 AgentLoop `ExecuteToolCall` 契约一致的异步函数。
  */
 export function createExecuteToolCall(
   toolRegistry: ToolRegistry,
   renderRegistry: RenderRegistry,
+  mcpManager?: MCPManager,
 ): ExecuteToolCall {
   return async (toolName, toolArguments, context) => {
-    const tool = toolRegistry.get(toolName)
+    let tool = toolRegistry.get(toolName)
+    if (tool === undefined && mcpManager && toolName.startsWith("mcp_")) {
+      const removed = await mcpManager.unloadUnavailableTool(toolName, context)
+      if (removed) return renderCommonError(removed)
+      tool = toolRegistry.get(toolName)
+    }
     if (tool === undefined) {
       return renderCommonError({
         source: "tool",

@@ -14,7 +14,7 @@ import { SessionRuntimeGlobal } from "../../../src/main/session-runtime-global.t
 import { initializeConfigFiles } from "../../../src/main/config-files.ts"
 import { ToolRegistry, RenderRegistry } from "../../tools/src/index.ts"
 import { createReloadableServer } from "../../mcp/test/reloadable-server.ts"
-import { testTool } from "../../mcp/test/helpers.ts"
+import { eventually, testTool } from "../../mcp/test/helpers.ts"
 import type { MCPConfig } from "../../mcp/src/types.ts"
 import type { ModelRef, UnifiedToolDefinition } from "../../model/src/types.ts"
 import type { SessionEvent } from "../../session/src/events.ts"
@@ -107,7 +107,80 @@ async function main(): Promise<void> {
     await (await runtime.continueSession(input)).completion
     assert.deepEqual(await context(), [])
     assert.equal(visible.length, 8)
-    console.log("mcp-reconfigure.test.ts: 同名 Schema 刷新、实际执行、历史快照与重启恢复通过")
+
+    const active = { ...config, name: "automatic" }
+    fixture.state.tools = [testTool("sample"), testTool("keep"), testTool("remove")]
+    await global.mcpManager.applyConfigurations([active])
+    const [sample, keep, remove] = global.mcpManager.listTools().map(tool => tool.name)
+    let action: { name: string; arguments: object }
+    let modelTools: UnifiedToolDefinition[] = []
+    global.createTurnModelAdapter = async () => {
+      let sent = false
+      return { contextWindow: 128000, maxOutputTokens: 1000, stream: async function* (request) {
+        modelTools = splitSystemMessage(request).tools
+        if (sent) { yield { type: "stream_end", completion: "finished" }; return }
+        sent = true
+        yield { type: "block_start", index: 0, blockType: "tool_call" }
+        yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: "automatic", ...action } }
+        yield { type: "stream_end", completion: "tool_calls" }
+      } }
+    }
+    /** 在同一持久化会话重新启动一轮并读取该轮日志。 */
+    const invoke = async (name: string, args: object) => {
+      action = { name, arguments: args }
+      runtime = createRuntime()
+      await (await runtime.continueSession(input)).completion
+      const events = await runtime.readEvents() as SessionEvent[]
+      const turn = events.filter(event => event.type === "turn/start").at(-1)!.turn
+      return events.filter(event => "turn" in event && event.turn === turn)
+    }
+    await invoke("mcp_load_tools", { names: [sample, keep, remove] })
+    const success = (await invoke(sample, { value: "good" })).find(event => event.type === "tool/result")
+    assert.equal(success?.result.status, "success")
+    const calls = fixture.state.calls
+    const firstHash = global.mcpManager.getTool(sample)!.definitionHash
+    const changedDescription = "Large description ".repeat(4000)
+    fixture.state.tools[0] = testTool("sample", changedDescription)
+    await fixture.notify()
+    await eventually(() => global.mcpManager.getTool(sample)?.definitionHash !== firstHash)
+    /** 确认日志中动态调用的增量和错误有序且只写一次。 */
+    const assertChange = (events: SessionEvent[], codes: string[], removed: string, errorCode: string) => {
+      const changes = events.filter(event => event.type === "mcp/tools_added" || event.type === "mcp/tools_removed" || event.type === "tool/result")
+      assert.deepEqual(changes.map(event => event.type), codes)
+      assert.ok(changes[0].type === "mcp/tools_removed")
+      assert.deepEqual(changes[0].toolNames, [removed])
+      assert.ok(changes.every(event => event.toolCallEventId === changes[0].toolCallEventId))
+      const result = changes.at(-1)!
+      assert.ok(result.type === "tool/result" && result.result.status === "error")
+      assert.equal(result.result.error.code, errorCode)
+    }
+    const reloadTypes = ["mcp/tools_removed", "mcp/tools_added", "tool/result"]
+    const changed = await invoke(sample, { value: 42 })
+    assertChange(changed, reloadTypes, sample, "MCP_TOOL_DEFINITION_CHANGED")
+    const added = changed.find(event => event.type === "mcp/tools_added")!
+    assert.equal(added.tools[0].entry.definitionHash, global.mcpManager.getTool(sample)?.definitionHash)
+    assert.ok(added.tools[0].entry.lastCalledAt > 0 && added.tools[0].entry.estimatedTokens > 6400)
+    assert.ok(modelTools.some(tool => tool.name === keep))
+    assert.ok(modelTools.some(tool => tool.name === remove))
+    assert.equal(modelTools.find(tool => tool.name === sample)?.description, changedDescription)
+
+    const previousHash = added.tools[0].entry.definitionHash
+    fixture.state.tools[0] = { ...fixture.state.tools[0], inputSchema: { type: "object", properties: { value: { type: "integer" } }, required: ["value"] } }
+    fixture.state.tools.pop()
+    await fixture.notify()
+    await eventually(() => global.mcpManager.getTool(sample)?.definitionHash !== previousHash && !global.mcpManager.getTool(remove))
+    assertChange(await invoke(sample, { value: "old" }), reloadTypes, sample, "MCP_TOOL_DEFINITION_CHANGED")
+    assertChange(await invoke(remove, {}), ["mcp/tools_removed", "tool/result"], remove, "MCP_TOOL_UNAVAILABLE")
+    assert.equal(modelTools.some(tool => tool.name === remove), false)
+    assert.equal(fixture.state.calls, calls)
+    const untracked = (await invoke(remove, {})).filter(event => event.type === "tool/result" || event.type === "mcp/tools_removed")
+    assert.equal(untracked.length, 1)
+    assert.ok(untracked[0].type === "tool/result" && untracked[0].result.status === "error")
+    assert.equal(untracked[0].result.error.code, "TOOL_NOT_FOUND")
+    await global.mcpManager.applyConfigurations([])
+    assertChange(await invoke(keep, {}), ["mcp/tools_removed", "tool/result"], keep, "MCP_TOOL_UNAVAILABLE")
+    await invoke("mcp_list_tools", {})
+    console.log("mcp-reconfigure.test.ts: 显式刷新、动态卸载与重载、预算隔离、事务关联和会话恢复通过")
   } finally {
     runtime.close(); await global.disposeProcessTools(); await fixture.close()
     assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep))

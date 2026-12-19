@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { MCPManager } from "../src/index.ts"
+import { computeMCPToolDefinitionHash, MCPManager } from "../src/manager.ts"
+import { createReloadableServer } from "./reloadable-server.ts"
+import { setTimeout as delay } from "node:timers/promises"
 import type { SessionLoadedMCPTool } from "../src/types.ts"
 import { checkConfig } from "../../../src/main/config-schema.ts"
 import { createExecuteToolCall, registerMCPTools, ToolRegistry, RenderRegistry } from "../../tools/src/index.ts"
@@ -39,7 +41,11 @@ async function testHTTP(): Promise<void> {
     readLoadedTools: async () => structuredClone(loaded),
     writeLoadedTools: async (value) => { loaded = structuredClone(value) },
     readSandboxMode: async () => mode,
-    requestApproval: async () => { approvals++; return decision },
+    requestApproval: async (_name, _reason, _context, payload) => {
+      assert.equal(payload.canPersist, false)
+      approvals++
+      return decision
+    },
   }
   const context: ToolCallContext = { turn: 1, step: 1, blockId: "b", toolCallId: "c", signal: new AbortController().signal, mcpRuntime: runtime }
   process.env.MCP_TEST_TOKEN = "fixture-private-value"
@@ -121,7 +127,7 @@ async function testHTTP(): Promise<void> {
       return "approved"
     }
     const beforeSchemaChange = fixture.state.calls.length
-    assert.match(JSON.stringify(await execute(names[0], { value: "old-schema" }, context)), /INVALID_TOOL_ARGUMENTS/)
+    assert.match(JSON.stringify(await execute(names[0], { value: "old-schema" }, context)), /MCP_TOOL_DEFINITION_CHANGED/)
     assert.equal(fixture.state.calls.length, beforeSchemaChange)
     runtime.requestApproval = approval
     mode = "full-access"
@@ -206,6 +212,53 @@ function testRender(): void {
   assert.deepEqual(renderMCPResult({ source: "mcp", code: "X", message: "fixed" }).content, [{ type: "text", text: "X: fixed" }])
 }
 
+/** 从无通知的服务观察哈希与目录变更，并验证轮询的清理和串行行为。 */
+async function testPolling(): Promise<void> {
+  assert.equal(new MCPManager(() => 1).pollIntervalMs, 60_000)
+  const hash = computeMCPToolDefinitionHash(undefined, { type: "object", properties: { b: {}, a: { type: "string", title: "Value" } } })
+  assert.match(hash, /^[a-f0-9]{64}$/)
+  assert.equal(hash, computeMCPToolDefinitionHash(undefined, { properties: { a: { title: "Value", type: "string" }, b: {} }, type: "object" }))
+  assert.notEqual(hash, computeMCPToolDefinitionHash("", { type: "object", properties: { b: {}, a: { title: "Value", type: "string" } } }))
+  assert.notEqual(hash, computeMCPToolDefinitionHash(undefined, { type: "object" }))
+  const fixture = await createReloadableServer([testTool("edit"), testTool("remove")])
+  const manager = new MCPManager(() => 1, { pollIntervalMs: 20 })
+  const config = { name: "poll", enabled: true, transport: "streamable-http" as const, url: fixture.url }
+  let published = 0
+  let release: (() => void) | undefined
+  manager.onCatalogChanged(() => { published++ })
+  try {
+    await manager.initialize([config])
+    const initial = manager.getServerToolSnapshots(config.name)
+    const baseline = fixture.state.lists
+    await eventually(() => fixture.state.lists >= baseline + 2)
+    assert.equal(published, 1)
+    fixture.state.tools = [testTool("edit", "description only"), testTool("add")]
+    await eventually(() => published === 2)
+    const updated = manager.getServerToolSnapshots(config.name)
+    assert.deepEqual(updated.map(tool => tool.originalToolName), ["edit", "add"])
+    assert.notEqual(updated[0].definitionHash, initial[0].definitionHash)
+    fixture.state.listGate = new Promise<void>(resolve => { release = resolve })
+    const before = fixture.state.lists
+    await eventually(() => fixture.state.lists > before)
+    await delay(100)
+    assert.equal(fixture.state.lists, before + 1)
+    release!()
+    await manager.applyConfigurations([])
+    const retired = fixture.state.lists
+    await delay(80)
+    assert.equal(fixture.state.lists, retired)
+    await manager.applyConfigurations([config])
+    await manager.dispose()
+    const disposed = fixture.state.lists
+    await delay(80)
+    assert.equal(fixture.state.lists, disposed)
+  } finally {
+    release?.()
+    await manager.dispose()
+    await fixture.close()
+  }
+}
+
 /** @returns 本地 MCP 管理、调用与配置断言完成。 @throws AssertionError 行为偏离契约。 */
-async function main(): Promise<void> { testConfig(); testRender(); await testHTTP(); await testStdio(); await testFailures(); console.log("manager.test.ts: MCP 配置、SDK 传输、搜索、预算、审批和取消通过") }
+async function main(): Promise<void> { testConfig(); testRender(); await testHTTP(); await testStdio(); await testFailures(); await testPolling(); console.log("manager.test.ts: MCP 配置、SDK 传输、搜索、预算、审批、轮询、哈希和取消通过") }
 void main().catch((error: unknown) => { console.error(error); process.exitCode = 1 })

@@ -169,6 +169,9 @@ Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 nod
 - [project-context.ts](../src/main/project-context.ts) 从数据库读取 Project，选择首个关联目录作为 cwd；没有关联目录时使用内置 workspace。当前 cwd 下的 AGENTS.md、项目 `sessions/<group>/memory/MEMORY.md` 和启用 Skill 组成基线，`<workspace_info>` 附带 `memoryDirectory`；允许根包括内置 workspace 与关联目录（记忆目录单独由 `FileToolRuntimeContext.memory` 授权，不并入 Shell 允许根）。
 - Skill 启用项按名称合并，Project 同名来源覆盖 Global，禁用的 Project 项也可屏蔽 Global；描述进入上下文，正文通过 `skill_load` 按需读取。来源历史按 scope + path 区分，已有来源的状态变化静默同步。
 - MCPManager 共享连接和完整 Catalog，各 Session 单独记录载入身份。`tool_search` 搜索并载入，或经 `mcp_list_tools` / `mcp_load_tools` 载入。预算为模型窗口的 5%，按最近调用记录淘汰；单批自身超预算时仍整批载入。实际载入和淘汰产生有序增量。同一次载入先提交移除、再提交带定义快照的新增，事件提交后同步 Session Meta。显式重新载入同名工具也提交当前定义快照，覆盖后续请求中的旧定义；新载入计数不包含刷新项。模型请求使用历史定义，真正执行仍由当前 Catalog 校验工具和参数。
+- 已连接 Server 每 60 秒轮询完整工具目录，也响应目录变更通知，两条入口共用串行刷新和超时控制。等价目录跳过发布，刷新失败保留上次目录，断开或退出时清理定时器。定义标识由描述和递归按对象键排序的 Schema 计算 SHA-256。
+- 执行动态工具时先核对 Session 载入状态。工具下线时提交移除与错误结果，定义变化时在同一事件事务提交移除、最新定义与错误结果，再同步 Session Meta。重载保留调用时间，更新工具自身的 Token 估算，模型在下一步使用新定义。该分支不执行预算淘汰，项目权限按独立文件管理。
+- 定义一致且参数有效时，项目拒绝规则优先于任何 Session 权限模式；完全访问直接放行其余调用。其他模式再检查项目的手写放行与已批准定义哈希，需要时走现有审批。桌面人工审批可单次批准、持久化当前定义、持久化审批时冻结的 Server 工具清单或拒绝。发送前复核连接实例、当前定义和参数。
 - 项目记忆存放在 `sessions/<group>/memory/`：`MEMORY.md` 索引以 `<memory_md>` 注入系统提示固定基线，每次 Turn 前结合 `memory_md.snapshot` 对比磁盘变化（变更行比例 ≤ 30% 且 Diff 更短时下发 unified diff，否则全量下发 `<memory_md_update>`）；具体知识按平铺 `name`/`description`/`type` YAML 叶子文件存放，模型通过 `glob`、`grep`、`read`、 `write`、`edit` 直接访问，由 [memory 模块](../runtime/memory/src/index.ts) 施加目录读写锁、跨进程 `.memory.lock`、`MemorySessionTracker` 乐观哈希防冲突、200 条索引上限及非空 `MEMORY.md` 仅允许 `edit` 校验；Team Member 仅只读，记忆修改不记入 `turn/file_changes`，Turn 结束后后台将未引用叶子归档至 `memory/_archive/`。
 - Event Log 是已执行事实的恢复依据，SessionState 据此修复 Meta、`contextstate.json`、`agents_md.snapshot` 与 `memory_md.snapshot`，不能把页面缓存作为持久化事实。
 

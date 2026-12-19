@@ -240,10 +240,47 @@ export function isShellCommandApproval(value: unknown): value is ShellCommandApp
   })
 }
 
+/** 人工 MCP 审批与持久化使用的工具定义快照。 */
+export interface McpToolApprovalPayload {
+  /** 连接配置的 Server 身份。 */ serverId: string
+  /** 发起调用的原始工具名。 */ originalToolName: string
+  /** 发起调用时的定义哈希。 */ definitionHash: string
+  /** 审批发起时该 Server 的完整工具清单。 */ serverTools: Array<{ originalToolName: string; definitionHash: string }>
+  /** 项目权限表就绪，可提供持久化选项。 */ canPersist: boolean
+}
+
+/** @param name 模型工具名。 @returns 是否属于动态 MCP 工具的命名空间。 */
+export function isDynamicMcpToolName(name: unknown): name is string {
+  return typeof name === "string" && name.length > 4 && name.startsWith("mcp_") && name !== "mcp_list_tools" && name !== "mcp_load_tools"
+}
+
+/**
+ * 校验 MCP 审批负载及其与冻结工具清单的关联。
+ * @param value 审批事件中的负载。
+ * @returns 负载完整、工具条目唯一且包含当前定义时为真。
+ */
+export function isMcpToolApprovalPayload(value: unknown): value is McpToolApprovalPayload {
+  const isRecord = (input: unknown): input is Record<string, unknown> =>
+    typeof input === "object" && input !== null && !Array.isArray(input)
+  const isName = (input: unknown): input is string => typeof input === "string" && input.trim().length > 0
+  const isHash = (input: unknown): input is string => typeof input === "string" && /^[0-9a-f]{64}$/.test(input)
+  if (!isRecord(value) || !isName(value.serverId) || !isName(value.originalToolName) || !isHash(value.definitionHash) ||
+      typeof value.canPersist !== "boolean" || !Array.isArray(value.serverTools)) return false
+  const snapshot = new Map<string, string>()
+  for (const entry of value.serverTools as unknown[]) {
+    if (!isRecord(entry) || !isName(entry.originalToolName) || !isHash(entry.definitionHash) ||
+        snapshot.has(entry.originalToolName)) return false
+    snapshot.set(entry.originalToolName, entry.definitionHash)
+  }
+  return snapshot.get(value.originalToolName) === value.definitionHash
+}
+
 /** 工具执行前的审批请求。 */
 export interface ApprovalRequestEvent extends EventBase {
   /** 就绪项目的人工命令审批数据。 */
   commandApproval?: ShellCommandApprovalPayload
+  /** 动态 MCP 工具的调用定义、Server 快照及持久化能力。 */
+  mcpApproval?: McpToolApprovalPayload
   /** 本项显式授权的生效范围；其他审批按原有工具契约处理。 */
   permissionScope?: import("../../tools/src/security/permissions.ts").ApprovalScope
   type: "approval/request"
@@ -261,7 +298,7 @@ export interface ApprovalRequestEvent extends EventBase {
 }
 
 /** 人工或模型决定及调用取消状态。 */
-export type ApprovalDecision = "approved" | "approved_and_persist" | "denied" | "cancelled"
+export type ApprovalDecision = "approved" | "approved_and_persist" | "approved_and_persist_server" | "denied" | "cancelled"
 
 /** 审批结果；恢复未完成审批时补写 `cancelled`。 */
 export interface ApprovalResultEvent extends EventBase {

@@ -3,7 +3,7 @@ import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, use
 import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
-import type { ApprovalDecision, FileChange, FileReference, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
+import type { ApprovalDecision, FileChange, FileReference, McpToolApprovalPayload, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { stepKey } from "../../runtime/session/src/events.ts"
 import type { ProviderSummary, SandboxMode, SessionSettingsPatch } from "../preload/session-api.ts"
 import { errorMessage, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
@@ -65,6 +65,62 @@ function CommandApprovalChoices({ approval, busy, onDecision }: {
     <div className="approval-actions">
       <span role="status">{busy ? "正在确认…" : "↑/↓ 切换 · Enter 确认 · Esc 拒绝"}</span>
       <button className="settings-primary-button" disabled={busy} type="button" onClick={() => onDecision(commandApprovalOptions[selected])}>确认</button>
+    </div>
+  </div>
+}
+
+/**
+ * 显示 MCP 参数及审批时冻结的 Server 工具清单。
+ * @param props 审批快照、参数、忙碌状态和提交回调。
+ * @returns 与审批浮层共用布局和键盘约定的选项。
+ */
+function McpApprovalChoices({ approval, args, busy, onDecision }: {
+  approval: McpToolApprovalPayload
+  args: unknown
+  busy: boolean
+  onDecision: (decision: Exclude<ApprovalDecision, "cancelled">) => void
+}) {
+  const [selected, setSelected] = useState(0)
+  const optionGroup = useId()
+  const options = approval.canPersist
+    ? [["approved", "允许本次"], ["approved_and_persist", "始终允许此工具"],
+      ["approved_and_persist_server", "始终允许此 MCP server"], ["denied", "拒绝本次"]] as const
+    : [["approved", "允许本次"], ["denied", "拒绝本次"]] as const
+  return <div className="command-approval-choices mcp-approval-choices" onKeyDown={(event) => {
+    if (busy || event.nativeEvent.isComposing || !event.currentTarget.contains(document.activeElement)) return
+    if (!["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === "Escape") onDecision("denied")
+    else if (event.key === "Enter") onDecision(options[selected][0])
+    else {
+      const next = (selected + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length
+      setSelected(next)
+      event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]')[next]?.focus()
+    }
+  }}>
+    <div className="approval-body">
+      <pre className="process-content" tabIndex={0} aria-label="MCP 工具参数"><code className="language-text">{printable(args)}</code></pre>
+      {!approval.canPersist && <p>当前权限配置不可持久化。</p>}
+      <fieldset className="command-approval-options" disabled={busy}>
+        <legend className="command-approval-legend">选择 MCP 审批结果</legend>
+        {options.map(([decision, label], index) =>
+          <label key={decision} className="command-approval-option">
+            <input type="radio" value={decision} name={optionGroup} checked={selected === index} onChange={() => setSelected(index)} />
+            <span>{label}
+              {decision === "approved_and_persist_server" && <>
+                <small>审批时的 {approval.serverTools.length} 个工具</small>
+                <span className="command-approval-candidates" tabIndex={0} aria-label="本次授权涵盖的工具">
+                  {approval.serverTools.map(tool => <span key={tool.originalToolName}><code>{tool.originalToolName}</code></span>)}
+                </span>
+              </>}
+            </span>
+          </label>)}
+      </fieldset>
+    </div>
+    <div className="approval-actions">
+      <span role="status">{busy ? "正在确认…" : "↑/↓ 切换 · Enter 确认 · Esc 拒绝"}</span>
+      <button className="settings-primary-button" disabled={busy} type="button" onClick={() => onDecision(options[selected][0])}>确认</button>
     </div>
   </div>
 }
@@ -245,7 +301,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     if (event.type === "app/error") return <p className="chat-error" role="alert">{event.error.message}</p>
     if (event.type === "approval/result") {
       const request = approvalRequests.get(event.approvalId)
-      return <details className="chat-detail approval-result" data-approval-id={event.approvalId}><summary><IconShieldCheck size={15} />审批{event.decision === "approved_and_persist" ? "已批准并选择保存规则" : event.decision === "approved" ? "已批准" : event.decision === "denied" ? "已拒绝" : "已取消"}{request ? " · " + request.toolName : ""}</summary>
+      return <details className="chat-detail approval-result" data-approval-id={event.approvalId}><summary><IconShieldCheck size={15} />审批{event.decision === "approved_and_persist" || event.decision === "approved_and_persist_server" ? "已批准并选择保存规则" : event.decision === "approved" ? "已批准" : event.decision === "denied" ? "已拒绝" : "已取消"}{request ? " · " + request.toolName : ""}</summary>
         {request?.reason && <p>{request.reason}</p>}
         <pre className="process-content"><code className="language-text">{request ? printable(request.arguments) : event.decision}</code></pre>
       </details>
@@ -416,7 +472,7 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
     observer.observe(page); observer.observe(composer)
     if (composer.parentElement) observer.observe(composer.parentElement)
     if (!composer.contains(document.activeElement)) {
-      (pendingApproval.commandApproval ? dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked') ?? dialog : dialog).focus()
+      (pendingApproval.commandApproval || pendingApproval.mcpApproval ? dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked') ?? dialog : dialog).focus()
     }
     return () => { observer.disconnect() }
   }, [key, pendingApproval?.approvalId])
@@ -463,7 +519,7 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
    */
   async function decide(event: Extract<SessionEvent, { type: "approval/request" }>, decision: Exclude<ApprovalDecision, "cancelled">): Promise<void> {
     if (pendingApproval?.approvalId !== event.approvalId || submittedApprovalId === event.approvalId) return
-    const returnFocus = Boolean(event.commandApproval && approvalRef.current?.contains(document.activeElement))
+    const returnFocus = Boolean((event.commandApproval || event.mcpApproval) && approvalRef.current?.contains(document.activeElement))
     await operate(async () => {
       const result = await window.minou.decideSessionApproval(projectId, sessionId, event.approvalId, decision)
       if (result.accepted) {
@@ -506,16 +562,23 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
       }} />}
       <div className="composer-anchor" ref={composerRef}>
       {pendingApproval && <section className="approval-popover" role="dialog" aria-modal="false" aria-labelledby="approval-title" tabIndex={-1} ref={approvalRef} key={pendingApproval.approvalId} data-approval-id={pendingApproval.approvalId} data-collapsed={approvalCollapsed ? "true" : undefined}>
-        {pendingApproval.commandApproval ? <>
-          <div className="approval-heading"><IconShieldCheck size={19} /><div>
-            <span>{pendingApproval.commandApproval.executionScope === "sandbox" ? "沙箱内" : "完全访问"}{terminalApproval && " · 交互终端"}</span>
-            <strong id="approval-title">{shellNames[pendingApproval.commandApproval.shell]} 命令</strong>
-          </div><button type="button" className="approval-collapse-button" aria-expanded={!approvalCollapsed} aria-label={approvalCollapsed ? "展开审批" : "收起审批"} title={approvalCollapsed ? "展开审批" : "收起审批"} onClick={() => setCollapsedApprovalId(approvalCollapsed ? null : pendingApproval.approvalId)}>{approvalCollapsed ? <IconChevronUp size={15} aria-hidden="true" /> : <IconChevronDown size={15} aria-hidden="true" />}<span>{approvalCollapsed ? "展开" : "收起"}</span></button></div>
+        <div className="approval-heading"><IconShieldCheck size={19} /><div>
+          <span>{pendingApproval.commandApproval
+            ? <>{pendingApproval.commandApproval.executionScope === "sandbox" ? "沙箱内" : "完全访问"}{terminalApproval && " · 交互终端"}</>
+            : pendingApproval.mcpApproval ? `MCP Server · ${pendingApproval.mcpApproval.serverId}` : "需要你的确认"}</span>
+          <strong id="approval-title">{pendingApproval.commandApproval
+            ? `${shellNames[pendingApproval.commandApproval.shell]} 命令`
+            : pendingApproval.mcpApproval?.originalToolName ?? `工具访问需要批准：${pendingApproval.toolName}`}</strong>
+        </div><button type="button" className="approval-collapse-button" aria-expanded={!approvalCollapsed} aria-label={approvalCollapsed ? "展开审批" : "收起审批"} title={approvalCollapsed ? "展开审批" : "收起审批"} onClick={() => setCollapsedApprovalId(approvalCollapsed ? null : pendingApproval.approvalId)}>{approvalCollapsed ? <IconChevronUp size={15} aria-hidden="true" /> : <IconChevronDown size={15} aria-hidden="true" />}<span>{approvalCollapsed ? "展开" : "收起"}</span></button></div>
+        {pendingApproval.commandApproval ?
           <CommandApprovalChoices approval={pendingApproval.commandApproval}
             busy={Boolean(view.busy || submittedApprovalId === pendingApproval.approvalId)}
             onDecision={decision => void decide(pendingApproval, decision)} />
-        </> : <>
-        <div className="approval-heading"><IconShieldCheck size={19} /><div><span>需要你的确认</span><strong id="approval-title">工具访问需要批准：{pendingApproval.toolName}</strong></div><button type="button" className="approval-collapse-button" aria-expanded={!approvalCollapsed} aria-label={approvalCollapsed ? "展开审批" : "收起审批"} title={approvalCollapsed ? "展开审批" : "收起审批"} onClick={() => setCollapsedApprovalId(approvalCollapsed ? null : pendingApproval.approvalId)}>{approvalCollapsed ? <IconChevronUp size={15} aria-hidden="true" /> : <IconChevronDown size={15} aria-hidden="true" />}<span>{approvalCollapsed ? "展开" : "收起"}</span></button></div>
+        : pendingApproval.mcpApproval ?
+          <McpApprovalChoices approval={pendingApproval.mcpApproval} args={pendingApproval.arguments}
+            busy={Boolean(view.busy || submittedApprovalId === pendingApproval.approvalId)}
+            onDecision={decision => void decide(pendingApproval, decision)} />
+        : <>
         <div className="approval-body">
           {pendingApproval.reason && <p>{pendingApproval.reason}</p>}
           <pre className="process-content"><code className="language-text">{printable(pendingApproval.arguments)}</code></pre>

@@ -33,8 +33,8 @@ export class SessionRuntimeGlobal {
   readonly shellRouter: ShellRouter
   /** 运行期按对话懒加载的内存文件读取状态表，不跨重启持久化。 */
   readonly readFileStates = new SessionReadFileStateStore()
-  /** 桌面端按项目共享的命令权限表。 */
-  readonly commandPermissions?: ProjectCommandPermissionStore
+  /** 桌面端按项目共享的命令和 MCP 权限表。 */
+  readonly commandPermissions: ProjectCommandPermissionStore
   /** 全应用共享连接与目录，Session 载入状态由各自 SessionState 保存。 */
   readonly mcpManager = new MCPManager(estimateLocalTokens)
   /**
@@ -75,7 +75,7 @@ export class SessionRuntimeGlobal {
       const state = loadFileAccessState(this.paths, projectId, sessionId)
       return { ...state, cwd: state.roots[1] ?? state.roots[0] }
     }
-    if (sandbox !== undefined) this.commandPermissions = new ProjectCommandPermissionStore(paths.rootDir)
+    this.commandPermissions = new ProjectCommandPermissionStore(paths.rootDir)
     registerShellTools(toolRegistry, renderRegistry, this.shellRouter, loadProcessAccess, sandbox, this.commandPermissions)
     if (sandbox !== undefined) registerPermissionTool(toolRegistry, renderRegistry)
     registerMCPTools(toolRegistry, renderRegistry, this.mcpManager)
@@ -83,7 +83,7 @@ export class SessionRuntimeGlobal {
     registerTeamTools(toolRegistry, renderRegistry)
     registerUpdatePlanTool(toolRegistry, renderRegistry)
     registerAskUserTool(toolRegistry, renderRegistry)
-    this.toolExecutor = createExecuteToolCall(toolRegistry, renderRegistry)
+    this.toolExecutor = createExecuteToolCall(toolRegistry, renderRegistry, this.mcpManager)
   }
 
   /** @returns 当前生效的 MXC 环境配置副本，仅包含模式和变量名称。 */
@@ -122,7 +122,7 @@ export class SessionRuntimeGlobal {
    */
   async disposeProcessTools(): Promise<void> {
     this.readFileStates.clear()
-    this.commandPermissions?.dispose()
+    this.commandPermissions.dispose()
     const results = await Promise.allSettled([this.shellRouter.dispose(), this.mcpManager.dispose()])
     const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason)
     if (errors.length) throw new AggregateError(errors, "部分进程工具清理失败")

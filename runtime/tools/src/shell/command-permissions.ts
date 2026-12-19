@@ -20,6 +20,12 @@ export interface MatchRuleBuckets {
 }
 /** 各作用域独立的磁盘规则。 */
 export type ScopeRuleBuckets = Record<CommandExecutionScope, MatchRuleBuckets>
+/** 项目内按 Server 和原始工具名匹配的 MCP 策略。 */
+export interface ProjectMcpPermissions {
+  /** 手写放行规则，支持整台 Server 的通配符。 */ allow: Record<string, string[]>
+  /** 手写拒绝规则，优先于放行和已批准定义。 */ deny: Record<string, string[]>
+  /** 用户已批准的精确工具定义哈希。 */ approved: Record<string, Record<string, string>>
+}
 /** V1 项目权限表的完整磁盘结构。 */
 export interface ProjectCommandPermissionsDocument {
   /** 磁盘结构版本。 */
@@ -28,6 +34,8 @@ export interface ProjectCommandPermissionsDocument {
   allow: ScopeRuleBuckets
   /** 各作用域优先阻止的命令。 */
   deny: ScopeRuleBuckets
+  /** 与 Shell 规则共用文件的 MCP 权限。 */
+  mcp: ProjectMcpPermissions
 }
 
 /** 审批展示及写回使用的规则。 */
@@ -61,7 +69,26 @@ const matchTypes = ["prefix", "exact"] as const
 export function emptyCommandPermissions(): ProjectCommandPermissionsDocument {
   const scope = (): MatchRuleBuckets => ({ prefix: [], exact: [] })
   const effect = (): ScopeRuleBuckets => ({ sandbox: scope(), unrestricted: scope(), any: scope() })
-  return { version: 1, allow: effect(), deny: effect() }
+  return { version: 1, allow: effect(), deny: effect(), mcp: { allow: {}, deny: {}, approved: {} } }
+}
+
+/**
+ * 按拒绝、手写允许、已批准哈希的顺序匹配项目规则。
+ * @param document 已校验的项目权限表。
+ * @param serverId Server 配置身份。
+ * @param originalToolName 远端工具名。
+ * @param definitionHash 当前工具定义的哈希。
+ * @returns 直接拒绝、放行或需要审批。
+ */
+export function evaluateMcpPermission(document: ProjectCommandPermissionsDocument, serverId: string,
+  originalToolName: string, definitionHash: string): "deny" | "allow" | "prompt" {
+  const { deny, allow, approved } = document.mcp
+  const matches = (entries: Record<string, string[]>) => Object.hasOwn(entries, serverId) &&
+    (entries[serverId].includes("*") || entries[serverId].includes(originalToolName))
+  if (matches(deny)) return "deny"
+  if (matches(allow) || (Object.hasOwn(approved, serverId) && Object.hasOwn(approved[serverId], originalToolName) &&
+      approved[serverId][originalToolName] === definitionHash)) return "allow"
+  return "prompt"
 }
 
 /**
@@ -140,7 +167,7 @@ export function parseCommandEntry(entry: unknown, matchType: CommandMatchType): 
  */
 function diagnoseRecord(value: unknown, path: string, keys: readonly string[]): string | undefined {
   const label = path || "根节点"
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isJsonObject(value)) {
     return `${label} 必须是 JSON 对象`
   }
   const actual = Object.keys(value)
@@ -156,13 +183,40 @@ function diagnoseRecord(value: unknown, path: string, keys: readonly string[]): 
  * @returns 规范快照或精确错误描述。
  */
 export function diagnoseCommandPermissions(value: unknown): CommandPermissionsValidationResult {
-  const rootError = diagnoseRecord(value, "", ["version", ...effects])
+  const rootError = diagnoseRecord(value, "", ["version", ...effects, "mcp"])
   if (rootError) return { ok: false, message: rootError }
   const root = value as Record<string, unknown>
   if (root.version !== 1) {
     return { ok: false, message: `version 必须为 1（当前为 ${JSON.stringify(root.version)}）` }
   }
   const document = emptyCommandPermissions()
+  const mcpError = diagnoseRecord(root.mcp, "mcp", [...effects, "approved"])
+  if (mcpError) return { ok: false, message: mcpError }
+  const mcp = root.mcp as Record<string, unknown>
+  for (const section of [...effects, "approved"] as const) {
+    const table = mcp[section]
+    if (!isJsonObject(table)) return { ok: false, message: `mcp.${section} 必须是 JSON 对象` }
+    for (const [serverId, entries] of Object.entries(table)) {
+      const path = `mcp.${section}[${JSON.stringify(serverId)}]`
+      if (!serverId.trim()) return { ok: false, message: `${path} 的 Server ID 不能为空` }
+      if (section === "approved") {
+        if (!isJsonObject(entries)) return { ok: false, message: `${path} 必须是 JSON 对象` }
+        for (const [tool, hash] of Object.entries(entries)) {
+          const toolPath = `${path}[${JSON.stringify(tool)}]`
+          if (!tool.trim()) return { ok: false, message: `${toolPath} 的原始工具名不能为空` }
+          if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) {
+            return { ok: false, message: `${toolPath} 必须是 64 位小写十六进制 SHA-256` }
+          }
+        }
+      } else {
+        if (!Array.isArray(entries)) return { ok: false, message: `${path} 必须是数组` }
+        for (const [index, tool] of entries.entries()) {
+          if (typeof tool !== "string" || !tool.trim()) return { ok: false, message: `${path}[${index}] 必须是非空原始工具名或 "*"` }
+        }
+      }
+    }
+  }
+  document.mcp = structuredClone(mcp) as unknown as ProjectMcpPermissions
   const rules: CommandPermissionRule[] = []
   for (const effect of effects) {
     const table = root[effect]
@@ -190,6 +244,13 @@ export function diagnoseCommandPermissions(value: unknown): CommandPermissionsVa
     }
   }
   return { ok: true, document, rules }
+}
+
+/** @param value 待检查的磁盘值。 @returns 是否为可包含规则的普通 JSON 对象。 */
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
 }
 
 /**

@@ -64,12 +64,7 @@ export function registerMCPTools(tools: ToolRegistry, renders: RenderRegistry, m
       const tool = manager.getTool(name)!
       registerTool<Record<string, unknown>, MCPToolCallResult>(tools, renders, {
         kind: "mcp", mcp: { serverId: tool.serverId, originalToolName: tool.originalToolName }, definition: { ...tool.definition, name: tool.name },
-        validateArguments: (input) => {
-          const current = manager.getTool(name)
-          if (!current) return invalid("MCP 工具当前不可用。")
-          const check = current.validate(input)
-          return check.valid ? { success: true, data: check.data! } : invalid("MCP 工具参数不符合当前 Schema。")
-        },
+        validateArguments: (input) => isPlainRecord(input) ? { success: true, data: input } : invalid("MCP 工具参数必须是普通对象。"),
         execute: (input, context) => manager.executeMCPTool(name, input, context), render: renderMCPResult,
       })
       registered.add(name)

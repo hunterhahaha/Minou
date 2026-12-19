@@ -23,7 +23,7 @@ const MODEL: ModelRef = { providerId: "offline", modelId: "offline", name: "Offl
 const MESSAGE = [{ type: "text" as const, text: "initial user" }]
 const HIGH = 102400
 const MCP: UnifiedToolDefinition = { name: "mcp_remote_read", description: "remote", inputSchema: { type: "object" } }
-const LOADED = [{ name: MCP.name, serverId: "remote", originalToolName: "read", estimatedTokens: 37, lastCalledAt: 123 }]
+const LOADED = [{ name: MCP.name, serverId: "remote", originalToolName: "read", definitionHash: "a".repeat(64), estimatedTokens: 37, lastCalledAt: 123 }]
 
 /**
  * 构造完整文本或工具调用响应，并用普通输入与缓存桶组合指定的完整输入量。

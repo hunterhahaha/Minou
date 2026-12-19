@@ -318,7 +318,7 @@ async function verifyDeferredTools(model: ModelConfig): Promise<void> {
      */
     function addTool(index: number, definition: UnifiedToolDefinition): void {
       append({ ...scope, type: "mcp/tools_added", toolCallEventId: ids[index], tools: [{
-        definition, entry: { name: definition.name, serverId: "fixture", originalToolName: definition.name, estimatedTokens: 10, lastCalledAt: 0 },
+        definition, entry: { name: definition.name, serverId: "fixture", originalToolName: definition.name, definitionHash: "a".repeat(64), estimatedTokens: 10, lastCalledAt: 0 },
       }] })
     }
 

@@ -100,6 +100,8 @@
 
 STDIO 环境使用 SDK 默认环境加显式 `env`。HTTP Bearer 在连接时从宿主环境读取，变量缺失或为空会使该服务连接失败。MCPManager 对同名输入以后项为准；设置 IPC 在创建、改名时另行要求名称唯一。设置保存串行执行，先原子替换配置，再同步同一个 Manager；连接失败不撤销已保存配置。刷新重读配置后重建连接，可能中断正在运行的调用。
 
+每个已连接的 Server 每 60 秒轮询 `listTools`，与目录变更通知共用同一串行刷新队列。该轮失败时保留上一份完整目录，目录内容等价时跳过发布。
+
 源码：[config-schema.ts](../src/main/config-schema.ts)、[config-files.ts](../src/main/config-files.ts)、[mcp-ipc.ts](../src/main/mcp-ipc.ts)、[MCPManager](../runtime/mcp/src/manager.ts)。
 
 ## providers.sqlite
@@ -262,6 +264,20 @@ JMESPath 输出只检查顶层为数组，直接包装成 `{ results }`；条目
 
 Project 的更新时间由写入方提供，列表按更新时间倒序排列；对话索引保存名称、创建和更新时间，不保存 Skill 或会话正文。Session 正文和 Meta 分别在另外两份共享数据库中。
 
+## 项目 permissions.json
+
+桌面启动和新建项目分别为 default 分组和项目准备 `sessions/<project-id>/permissions.json`。文件版本为 1，顶层有 `version`、Shell 命令的 `allow`、`deny` 以及必填的 `mcp`。Shell 的 `allow` 和 `deny` 均包含 `sandbox`、`unrestricted` 和 `any` 三个作用域，各自有 `prefix` 和 `exact` 数组。
+
+`mcp` 初始为 `{"allow": {}, "deny": {}, "approved": {}}`。三张表的键都是配置中的非空 Server ID。
+
+| 字段 | 值与效果 |
+| --- | --- |
+| `mcp.deny` | 原始工具名数组，`"*"` 匹配整台 Server。命中即拒绝，包括完全访问模式。 |
+| `mcp.allow` | 原始工具名数组，`"*"` 匹配整台 Server。未命中拒绝时可直接放行。 |
+| `mcp.approved` | 原始工具名到 64 位小写十六进制 SHA-256 的映射。未命中手写规则时仅放行定义哈希一致的工具。 |
+
+持久化审批只合并 `mcp.approved`。选择整台 Server 会写入审批发起时冻结的各工具哈希，随后新增的工具和定义变更仍按当前规则评估。项目内会话共用同一串行写入队列，保存前重读并校验文件，再原子替换。文件缺失、损坏或宿主没有权限表时，需人工审批的调用只提供单次允许和拒绝。审批等待期间文件变为无效时，已批准的调用仍在工具和连接复核通过时执行，保留原文件。
+
 ## events.sqlite 与 meta.sqlite
 
 ### 已提交事件
@@ -310,7 +326,7 @@ Meta 不等同于 Event Log：名称和运行设置有自己的写入入口，Us
 SessionState 基于已校验日志修复派生状态。成功 Summary 的 `summary/end` 带覆盖范围与完整基线。恢复时使用该记录修复基线文件，并从 Meta 的 MCP 游标之后补应用已提交的增量。缺少 Meta 时从完整日志重建载入集合。
 
 
-MCP 的 `mcp/tools_added` 保存载入记录和当时的工具定义，`mcp/tools_removed` 保存移出的工具名。两类事件都带原始工具调用事件身份。同次载入的移除和新增按序在一笔 SQLite 事务里提交。
+MCP 的 `mcp/tools_added` 保存载入记录、定义哈希和当时的工具定义，`mcp/tools_removed` 保存移出的工具名。两类事件都带原始工具调用事件身份。载入、工具下线触发的卸载或定义变化触发的重载按移除、新增、`tool/result` 的顺序在一笔 SQLite 事务中提交。重载与卸载均保留项目级授权记录。
 
 完整内容块只保存在 `assistant/block_end.block`。`assistant/message.message` 保存消息 ID 和角色，事件同时携带模型及可用的 Usage、上下文窗口和结束原因。支持原生回放的 Adapter 在块上保存可选的 `replay`，其中 `name` 和 `protocol` 来自端点规则，`payloadJson` 保存对应协议的原生数据。桌面 IPC 剔除 `replay`，CLI stdout 输出已提交的事件。
 

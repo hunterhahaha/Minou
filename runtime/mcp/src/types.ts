@@ -51,6 +51,7 @@ export interface MCPCatalogTool {
   /** 所属配置 name。 */ serverId: string
   /** SDK tools/call 所需原始名称。 */ originalToolName: string
   /** 当前远端工具的模型定义。 */ definition: UnifiedToolDefinition
+  /** 描述与参数 Schema 的规范化 SHA-256。 */ definitionHash: string
   /** 从远端 Schema 编译的业务参数检查器。 */ validate: JsonSchemaValidator<Record<string, unknown>>
 }
 
@@ -59,6 +60,7 @@ export interface SessionLoadedMCPTool {
   /** 对应 Catalog 的模型名称。 */ name: string
   /** 所属配置 name。 */ serverId: string
   /** 远端原始工具名称。 */ originalToolName: string
+  /** 模型已载入的描述与参数 Schema 的 SHA-256。 */ definitionHash: string
   /** 当前定义的本地 Token 估算。 */ estimatedTokens: number
   /** 最近真正发起调用的时间戳；从未调用为 0。 */ lastCalledAt: number
 }

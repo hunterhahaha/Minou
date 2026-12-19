@@ -711,7 +711,7 @@ export function registerSessionIpcHandlers(
   })
   ipcMain.handle(SESSION_IPC_CHANNELS.decideSessionApproval, async (_event, rawProjectId, rawSessionId, rawApprovalId, decision) => {
     const projectId = requireProjectId(rawProjectId), sessionId = requireSessionId(rawSessionId), approvalId = requireSessionId(rawApprovalId)
-    if (decision !== "approved" && decision !== "approved_and_persist" && decision !== "denied") throw new TypeError("审批决定无效")
+    if (decision !== "approved" && decision !== "approved_and_persist" && decision !== "approved_and_persist_server" && decision !== "denied") throw new TypeError("审批决定无效")
     return serial(keyOf(projectId, sessionId), () => withRuntime(projectId, sessionId, async (runtime) => {
       const accepted = runtime.decideApproval(approvalId, decision)
       try { await publishState(projectId, runtime) }

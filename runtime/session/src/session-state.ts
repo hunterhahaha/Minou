@@ -722,6 +722,7 @@ export function isLoadedMCPTools(value: unknown): value is SessionLoadedMCPTool[
   return value.every((entry: unknown) => {
     if (!isRecord(entry) || typeof entry.name !== "string" || !entry.name.startsWith("mcp_") || names.has(entry.name)
       || typeof entry.serverId !== "string" || entry.serverId.length === 0 || typeof entry.originalToolName !== "string" || entry.originalToolName.length === 0
+      || typeof entry.definitionHash !== "string" || !/^[0-9a-f]{64}$/.test(entry.definitionHash)
       || !Number.isSafeInteger(entry.estimatedTokens) || (entry.estimatedTokens as number) < 0
       || !Number.isSafeInteger(entry.lastCalledAt) || (entry.lastCalledAt as number) < 0) return false
     names.add(entry.name)

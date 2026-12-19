@@ -474,7 +474,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (updates.length) await sessionState.repairDerivedState(await log.readEvents() as SessionEvent[])
     await sessionState.synchronizeSkillStatus(baseline.skills.entries)
     checkStopped()
-    const executeTool = createExecuteToolCall(tools, renders)
+    const executeTool = createExecuteToolCall(tools, renders, mcp)
     /**
      * 记录本次审批，并按沙箱模式交给模型审核或匹配现有自动批准名单。
      * @param name 触发审批的注册名。

@@ -82,14 +82,24 @@ export class ProjectCommandPermissionStore {
   /**
    * 首次读取并监视项目权限表，随后返回内存快照。
    * @param projectId 已由宿主确认的项目分组身份。
+   * @param fresh 为真时串行重读磁盘，避免使用监视器防抖期间的旧规则。
    * @returns 首次读取期间共享同一个 Promise。
    * @throws Error 实例已释放或项目身份非法。
    */
-  getOrLoad(projectId: string): Promise<ProjectCommandPermissionsState> {
+  getOrLoad(projectId: string, fresh = false): Promise<ProjectCommandPermissionsState> {
     if (this.disposed) throw new Error("项目权限表已释放")
     if (!/^[a-zA-Z0-9_-]+$/.test(projectId)) throw new Error("项目身份无效")
     let entry = this.entries.get(projectId)
-    if (entry?.pending) return entry.pending
+    if (entry?.pending && !fresh) return entry.pending
+    if (entry && fresh) {
+      const current = entry
+      if (!current.watcher) this.attach(projectId, current)
+      return this.enqueue(current, async () => {
+        const loaded = await this.read(projectId)
+        await this.publish(current, loaded)
+        return loaded.state
+      })
+    }
     if (entry?.loaded) {
       if (!entry.watcher) this.attach(projectId, entry)
       if (entry.watcher && entry.watcherFailed) {
@@ -121,6 +131,52 @@ export class ProjectCommandPermissionStore {
    */
   async appendAllowRules(projectId: string, scope: ActiveExecutionScope, candidates: readonly CommandApprovalCandidate[],
     checkAccess: () => void = () => undefined): Promise<{ persisted: boolean; downgraded: boolean }> {
+    return this.updateDocument(projectId, checkAccess, document => {
+      for (const candidate of candidates) {
+        const canonical = serializeCommandEntry(candidate.shell, candidate.pattern)
+        const rule = parseCommandEntry(canonical, candidate.matchType)
+        if (!rule) throw new TypeError("命令审批规则无效")
+        const bucket = document.allow[scope][candidate.matchType]
+        const key = commandRuleKey(rule)
+        if (!bucket.some(value => {
+          const previous = parseCommandEntry(value, candidate.matchType)
+          return previous && commandRuleKey(previous) === key
+        })) bucket.push(canonical)
+      }
+    })
+  }
+
+  /**
+   * 将审批快照并入项目中该 Server 的已批准定义。
+   * @param projectId 当前项目身份。
+   * @param serverId 当前 Server 身份。
+   * @param entries 审批发起时冻结的一个或多个工具定义。
+   * @param checkAccess 提交前重新核对审批调用与取消信号。
+   * @returns 写盘状态；文件损坏或实例释放时降级为单次批准。
+   * @throws Error 审批失效、定义数据非法或无法原子写入。
+   */
+  async upsertMcpApprovedTools(projectId: string, serverId: string,
+    entries: ReadonlyArray<{ originalToolName: string; definitionHash: string }>,
+    checkAccess: () => void = () => undefined): Promise<{ persisted: boolean; downgraded: boolean }> {
+    return this.updateDocument(projectId, checkAccess, document => {
+      const approved = document.mcp.approved
+      const previous = Object.hasOwn(approved, serverId) ? approved[serverId] : {}
+      Object.defineProperty(approved, serverId, { enumerable: true, configurable: true, writable: true,
+        value: { ...previous, ...Object.fromEntries(entries.map(({ originalToolName, definitionHash }) => [originalToolName, definitionHash])) } })
+    })
+  }
+
+  /**
+   * 在项目写入队列中重读、校验和原子替换磁盘文件。
+   * @param projectId 已校验的项目身份。
+   * @param checkAccess 提交前的调用权限检查。
+   * @param mutate 在一份独立文档中更新已批准条目。
+   * @returns 实际替换状态与降级状态。
+   * @throws Error 校验、权限或写盘失败。
+   */
+  private async updateDocument(projectId: string, checkAccess: () => void,
+    mutate: (document: ProjectCommandPermissionsDocument) => void): Promise<{ persisted: boolean; downgraded: boolean }> {
+    if (this.disposed) return { persisted: false, downgraded: true }
     await this.getOrLoad(projectId)
     const entry = this.entries.get(projectId)
     if (!entry || this.disposed) return { persisted: false, downgraded: true }
@@ -130,31 +186,24 @@ export class ProjectCommandPermissionStore {
         checkAccess()
         const latest = await this.read(projectId)
         await this.publish(entry, latest)
+        if (this.disposed) break
         checkAccess()
         if (latest.state.status === "invalid") return { persisted: false, downgraded: true }
-        const document = structuredClone(latest.state.document)
-        for (const candidate of candidates) {
-          const canonical = serializeCommandEntry(candidate.shell, candidate.pattern)
-          const rule = parseCommandEntry(canonical, candidate.matchType)
-          if (!rule) throw new TypeError("命令审批规则无效")
-          const bucket = document.allow[scope][candidate.matchType]
-          const key = commandRuleKey(rule)
-          if (!bucket.some(value => {
-            const previous = parseCommandEntry(value, candidate.matchType)
-            return previous && commandRuleKey(previous) === key
-          })) bucket.push(canonical)
-        }
-        if (encode(document) === encode(latest.state.document)) return { persisted: false, downgraded: false }
-        const updated = validateCommandPermissions(document)!
-        const { filePath, backupPath } = latest.state
+        const document = JSON.parse(latest.source!) as ProjectCommandPermissionsDocument
+        const previous = encode(document)
+        mutate(document)
         const source = encode(document)
+        if (source === previous) return { persisted: false, downgraded: false }
+        const updated = validateCommandPermissions(document)
+        if (!updated) throw new TypeError("审批权限记录无效")
+        const { filePath, backupPath } = latest.state
         const temp = this.tempPath(filePath)
         let created = false
         try {
           await this.writeTemporary(temp, source)
           created = true
-          checkAccess()
           if (this.disposed) break
+          checkAccess()
           let current: Stats
           try { current = lstatSync(filePath) }
           catch (error) { if (this.isMissing(error)) continue; throw error }

@@ -7,7 +7,8 @@ import type { MCPLoadResult } from "../../mcp/src/manager.ts"
  */
 
 import type { AppError } from "../../error/src/types.ts"
-import type { ApprovalDecision, ShellCommandApprovalPayload } from "../../session/src/events.ts"
+import type { ApprovalDecision, McpToolApprovalPayload, ShellCommandApprovalPayload } from "../../session/src/events.ts"
+import type { ProjectCommandPermissionStore } from "./shell/project-permission-store.ts"
 import type { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
 import type { SessionLoadedMCPTool } from "../../mcp/src/types.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
@@ -65,6 +66,7 @@ export interface ToolCallContext {
 export interface MCPToolRuntimeContext {
   /** 当前所属分组。 */ projectId: string
   /** 当前 Session 身份。 */ sessionId: string
+  /** 桌面宿主按项目共享的权限表；CLI 可省略。 */ commandPermissions?: ProjectCommandPermissionStore
   /** 当前 Turn 固定的上下文窗口；未装配模型规格时不能载入工具。 */ contextWindow?: number
   /**
    * 从当前 Session Meta 读取并校验独立的 MCP 载入状态。
@@ -91,10 +93,11 @@ export interface MCPToolRuntimeContext {
    * @param toolName 模型侧名称。
    * @param reason 审批原因。
    * @param context 完整调用身份。
+   * @param mcpApproval 本次工具和 Server 的审批快照。
    * @returns 审批或取消结果。
    * @throws Error 审批事件写入失败。
    */
-  requestApproval(toolName: string, reason: string, context: ToolExecutionContext<object>): Promise<ApprovalDecision>
+  requestApproval(toolName: string, reason: string, context: ToolExecutionContext<object>, mcpApproval: McpToolApprovalPayload): Promise<ApprovalDecision>
 }
 
 /** 进程工具的 Session 边界；不包含文件变更追踪器。 */

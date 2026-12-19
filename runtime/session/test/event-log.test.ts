@@ -404,7 +404,7 @@ async function testMcpBatch(root: string): Promise<void> {
   const changes: McpToolChangeInput[] = [
     { ...source, type: "mcp/tools_removed", toolNames: ["old-tool"] },
     { ...source, type: "mcp/tools_added", tools: [{
-      entry: { name: "new-tool", serverId: "server", originalToolName: "tool", estimatedTokens: 1, lastCalledAt: 0 },
+      entry: { name: "new-tool", serverId: "server", originalToolName: "tool", definitionHash: "a".repeat(64), estimatedTokens: 1, lastCalledAt: 0 },
       definition: { name: "new-tool", inputSchema: { type: "object" } },
     }] },
   ]

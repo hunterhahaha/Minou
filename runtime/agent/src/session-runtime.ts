@@ -66,8 +66,8 @@ import type { TeamIdentity } from "../../session/src/team-store.ts"
 import { skillSourceKey } from "../../skill/src/context.ts"
 import { createFileSessionState, isLoadedMCPTools, isUnifiedToolDefinition, validateCurrentBaseline } from "../../session/src/session-state.ts"
 import { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
-import type { ApprovalDecision, FileChange, ShellCommandApprovalPayload } from "../../session/src/events.ts"
-import { isShellCommandApproval } from "../../session/src/events.ts"
+import type { ApprovalDecision, FileChange, McpToolApprovalPayload, ShellCommandApprovalPayload } from "../../session/src/events.ts"
+import { isDynamicMcpToolName, isMcpToolApprovalPayload, isShellCommandApproval } from "../../session/src/events.ts"
 import type {
   CurrentSessionBaseline,
   FileSessionState,
@@ -459,7 +459,7 @@ export class SessionRuntime implements SessionRepairPorts {
   /** 按 Turn 保存的临时文件净变化追踪器，变化事件提交成功后移除。 */
   private readonly fileTrackers = new Map<number, TurnFileChangeTracker>()
   /** 等待宿主决定的审批解析函数，以 approvalId 关联当前请求。 */
-  private readonly pendingApprovals = new Map<string, { settle: (decision: ApprovalDecision) => void; canPersist: boolean }>()
+  private readonly pendingApprovals = new Map<string, { settle: (decision: ApprovalDecision) => void; canPersist: boolean; canPersistServer: boolean }>()
   /** 活动询问及其一次性完成入口。 */
   private pendingQuestion?: { request: PendingAskUser; finish(result?: AskUserResult): void }
   /** 审批串行队尾任务，保证当前审批记录完成后再开始下一次审批。 */
@@ -822,6 +822,7 @@ export class SessionRuntime implements SessionRepairPorts {
           mcpRuntime: {
             projectId: this.projectGroupId,
             sessionId: this.sessionId,
+            commandPermissions: this.global.commandPermissions,
             contextWindow: adapter.contextWindow,
             readLoadedTools: () => this.sessionState.readLoadedMCPTools(),
             writeLoadedTools: async (tools, batch) => {
@@ -841,7 +842,8 @@ export class SessionRuntime implements SessionRepairPorts {
               }
             },
             readSandboxMode: async () => (await this.sessionState.readSettings()).sandboxMode,
-            requestApproval,
+            requestApproval: (toolName, reason, toolContext, mcpApproval) =>
+              this.requestToolApproval(toolName, reason, toolContext, adapter, model, undefined, undefined, mcpApproval),
           },
           toolPermissions: {
             grant: (items) => this.sessionState.grantToolPermissions(items),
@@ -922,7 +924,8 @@ export class SessionRuntime implements SessionRepairPorts {
   decideApproval(approvalId: string, decision: Exclude<ApprovalDecision, "cancelled">): boolean {
     const pending = this.pendingApprovals.get(approvalId)
     if (pending === undefined) return false
-    if (decision === "approved_and_persist" && !pending.canPersist) throw new TypeError("此审批不能保存命令权限")
+    if ((decision === "approved_and_persist" && !pending.canPersist) ||
+        (decision === "approved_and_persist_server" && !pending.canPersistServer)) throw new TypeError("此审批不支持所选持久化范围")
     this.pendingApprovals.delete(approvalId)
     pending.settle(decision)
     return true
@@ -1025,6 +1028,7 @@ export class SessionRuntime implements SessionRepairPorts {
    * @param model 当前 Turn 固定的模型引用。
    * @param permission 显式工具申请的生效范围与本审批项的详情。
    * @param commandApproval 项目命令权限表生成的候选，供人工审批展示和决定。
+   * @param mcpApproval 动态 MCP 工具审批的定义与持久化范围。
    * @returns 明确决定或取消。
    * @throws Error 缺少调用身份、读取设置失败或人工审批事件保存失败时传播，始终释放审批串行锁。
    */
@@ -1036,7 +1040,11 @@ export class SessionRuntime implements SessionRepairPorts {
     model: ModelRef,
     permission?: { scope: import("../../tools/src/security/permissions.ts").ApprovalScope; details: object },
     commandApproval?: ShellCommandApprovalPayload,
+    mcpApproval?: McpToolApprovalPayload,
   ): Promise<ApprovalDecision> {
+    if (mcpApproval && (commandApproval || permission || !isDynamicMcpToolName(toolName) || !isMcpToolApprovalPayload(mcpApproval))) {
+      throw new TypeError("MCP 审批快照无效")
+    }
     const previous = this.approvalTail
     let release!: () => void
     this.approvalTail = new Promise<void>((resolve) => { release = resolve })
@@ -1061,7 +1069,8 @@ export class SessionRuntime implements SessionRepairPorts {
         this.pendingApprovals.delete(approvalId)
         settle("cancelled")
       }
-      this.pendingApprovals.set(approvalId, { canPersist: commandApproval !== undefined, settle: (value) => {
+      const canPersistServer = mcpApproval?.canPersist === true
+      this.pendingApprovals.set(approvalId, { canPersist: commandApproval !== undefined || canPersistServer, canPersistServer, settle: (value) => {
         context.signal.removeEventListener("abort", abort)
         settle(value)
       } })
@@ -1074,6 +1083,7 @@ export class SessionRuntime implements SessionRepairPorts {
           toolName, arguments: approvalArguments,
           ...(permission && { permissionScope: permission.scope }),
           ...(commandApproval && { commandApproval }),
+          ...(mcpApproval && { mcpApproval }),
           reason,
         })
       } catch (error) {
@@ -2069,6 +2079,10 @@ function validateSessionEvent(sessionId: string, value: unknown, index: number):
       if (event.commandApproval !== undefined && (event.toolName !== "shell" || !isShellCommandApproval(event.commandApproval))) {
         corrupted(sessionId, "审批命令规则无效")
       }
+      if (event.mcpApproval !== undefined && (!isDynamicMcpToolName(event.toolName) ||
+          event.permissionScope !== undefined || !isMcpToolApprovalPayload(event.mcpApproval))) {
+        corrupted(sessionId, "MCP 审批快照无效")
+      }
       if (event.permissionScope !== undefined && event.permissionScope !== "persistent" &&
           event.permissionScope !== "temporary" && event.permissionScope !== "unrestricted") {
         corrupted(sessionId, "审批授权范围无效")
@@ -2087,6 +2101,7 @@ function validateSessionEvent(sessionId: string, value: unknown, index: number):
       requireTurnAndStep(sessionId, event, index)
       requireStringField(sessionId, event, "approvalId", index)
       if (event.decision !== "approved" && event.decision !== "approved_and_persist" &&
+          event.decision !== "approved_and_persist_server" &&
           event.decision !== "denied" && event.decision !== "cancelled") {
         corrupted(sessionId, `第 ${index + 1} 条事件的 approval decision 无效`)
       }
@@ -2451,8 +2466,9 @@ async function repairApprovalsAndToolResults(
       if (event.turn !== request.turn || event.step !== request.step) {
         corrupted(sessionId, `approval/result 与 request 身份不匹配：${event.approvalId}`)
       }
-      if (event.decision === "approved_and_persist" && !request.commandApproval) {
-        corrupted(sessionId, "非命令审批不能持久化项目规则")
+      if ((event.decision === "approved_and_persist" && !request.commandApproval && !request.mcpApproval?.canPersist) ||
+          (event.decision === "approved_and_persist_server" && !request.mcpApproval?.canPersist)) {
+        corrupted(sessionId, "审批决定的持久化范围无效")
       }
       if (decisions.has(event.approvalId)) corrupted(sessionId, `approval/result 重复：${event.approvalId}`)
       decisions.set(event.approvalId, event)
@@ -2551,7 +2567,7 @@ function validateMcpChanges(sessionId: string, events: SessionEvent[]): void {
       const call = calls.get(event.toolCallEventId)
       const key = event.toolCallEventId + "/" + event.type
       if (call?.block.type !== "tool_call" || call.turn !== event.turn || call.step !== event.step ||
-        (call.block.name !== "tool_search" && call.block.name !== "mcp_load_tools") || seen.has(key) ||
+        (call.block.name !== "tool_search" && call.block.name !== "mcp_load_tools" && !isDynamicMcpToolName(call.block.name)) || seen.has(key) ||
         (event.type === "mcp/tools_removed" && seen.has(event.toolCallEventId + "/mcp/tools_added")) ||
         (event.type === "mcp/tools_added" && seen.has(event.toolCallEventId + "/mcp/tools_removed") &&
           (previous?.type !== "mcp/tools_removed" || previous.toolCallEventId !== event.toolCallEventId))) {

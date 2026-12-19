@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { ApprovalDecision, ShellCommandApprovalPayload } from "../../session/src/events.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
 import { createExecuteToolCall, registerShellTools, RenderRegistry, ShellRouter, ToolRegistry, type ShellStart, type ToolCallContext } from "../src/index.ts"
-import { commandCandidate, diagnoseCommandPermissions, emptyCommandPermissions, formatJsonSyntaxError, parseCommandEntry, validateCommandPermissions } from "../src/shell/command-permissions.ts"
+import { commandCandidate, diagnoseCommandPermissions, emptyCommandPermissions, evaluateMcpPermission, formatJsonSyntaxError, parseCommandEntry, validateCommandPermissions } from "../src/shell/command-permissions.ts"
 import { splitCommand } from "../src/shell/command-prefix-tree.ts"
 import { ProjectCommandPermissionStore } from "../src/shell/project-permission-store.ts"
 
@@ -61,6 +61,26 @@ function validateRules(): void {
   assert.equal(validateCommandPermissions({ ...emptyCommandPermissions(), extra: true }), undefined)
   const missing = { ...emptyCommandPermissions(), allow: { sandbox: { prefix: [], exact: [] } } }
   assert.equal(validateCommandPermissions(missing), undefined)
+  const hash = "a".repeat(64)
+  const mcp = emptyCommandPermissions()
+  mcp.mcp = { allow: { server: ["tool"] }, deny: { server: ["*"] }, approved: { server: { tool: hash } } }
+  assert.deepEqual(validateCommandPermissions(mcp)?.document, mcp)
+  assert.equal(evaluateMcpPermission(mcp, "server", "tool", hash), "deny")
+  mcp.mcp.deny = {}
+  assert.equal(evaluateMcpPermission(mcp, "server", "tool", "b".repeat(64)), "allow")
+  mcp.mcp.allow = {}
+  assert.equal(evaluateMcpPermission(mcp, "server", "tool", hash), "allow")
+  assert.equal(evaluateMcpPermission(mcp, "server", "tool", "b".repeat(64)), "prompt")
+  assert.equal(evaluateMcpPermission(mcp, "__proto__", "tool", hash), "prompt")
+  for (const [badMcp, expected] of [
+    [{ ...mcp.mcp, allow: { server: [""] } }, /mcp\.allow\["server"\]\[0\].*非空/],
+    [{ ...mcp.mcp, deny: { "": ["*"] } }, /mcp\.deny\[""\].*不能为空/],
+    [{ ...mcp.mcp, approved: { server: { tool: hash.toUpperCase() } } }, /mcp\.approved\["server"\]\["tool"\].*小写/],
+  ] as const) {
+    const diagnosis = diagnoseCommandPermissions({ ...mcp, mcp: badMcp })
+    assert.ok(!diagnosis.ok)
+    assert.match(diagnosis.message, expected)
+  }
 }
 
 /** 通过工具注册入口、文件监听与可控进程后端验证权限流程。 */
@@ -279,6 +299,28 @@ async function main(): Promise<void> {
     await Promise.all(["git fetch", "git commit"].map(command =>
       store.appendAllowRules("default", "sandbox", [commandCandidate("bash", splitCommand("bash", command)[0])])))
     assert.deepEqual((await readDocument()).allow.sandbox.prefix.slice(-2).sort(), ["Bash(git commit)", "Bash(git fetch)"])
+    const rules = await readDocument()
+    rules.mcp.allow = { remote: ["*"] }
+    rules.mcp.deny = { remote: ["restricted"] }
+    const previousHash = "a".repeat(64)
+    const currentHash = "b".repeat(64)
+    rules.mcp.approved = { remote: { changed: previousHash }, other: { tool: previousHash } }
+    await writeFile(filePath, JSON.stringify(rules))
+    assert.deepEqual(await Promise.all([
+      store.upsertMcpApprovedTools("default", "remote", [{ originalToolName: "changed", definitionHash: currentHash }]),
+      store.upsertMcpApprovedTools("default", "remote", [{ originalToolName: "__proto__", definitionHash: previousHash }]),
+    ]), [{ persisted: true, downgraded: false }, { persisted: true, downgraded: false }])
+    rules.mcp.approved.remote.changed = currentHash
+    Object.defineProperty(rules.mcp.approved.remote, "__proto__", { enumerable: true, value: previousHash })
+    const merged = await readFile(filePath, "utf8")
+    assert.deepEqual(JSON.parse(merged), rules)
+    assert.equal(await readFile(filePath + ".bak", "utf8"), merged)
+    await writeFile(filePath, "{broken")
+    assert.deepEqual(await store.upsertMcpApprovedTools("default", "remote", [{ originalToolName: "tool", definitionHash: currentHash }]),
+      { persisted: false, downgraded: true })
+    assert.equal(await readFile(filePath, "utf8"), "{broken")
+    await writeFile(filePath, merged)
+    await store.getOrLoad("default", true)
 
     // Even an injected desktop store is ignored when the host uses the CLI path.
     const cliTools = new ToolRegistry(), cliRenders = new RenderRegistry()
@@ -286,6 +328,7 @@ async function main(): Promise<void> {
     decision = "approved"
     assert.equal(resultCode(await createExecuteToolCall(cliTools, cliRenders)("shell", { command: "pwd" }, { ...context, signal: signal.signal })), "success")
     store.dispose()
+    assert.deepEqual(await store.upsertMcpApprovedTools("default", "remote", []), { persisted: false, downgraded: true })
     assert.throws(() => store.getOrLoad("default"), /已释放/)
   } finally {
     store.dispose()

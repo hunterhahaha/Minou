@@ -34,7 +34,10 @@ async function main(): Promise<void> {
     assert.equal(readSessionMeta(paths.metaDatabasePath, "default", "mcp-state"), undefined)
     await state.initializeSession()
     assert.deepEqual(await state.readLoadedMCPTools(), [])
-    const entry: SessionLoadedMCPTool = { name: "mcp_s_t", serverId: "s", originalToolName: "t", estimatedTokens: 10, lastCalledAt: 0 }
+    const entry: SessionLoadedMCPTool = { name: "mcp_s_t", serverId: "s", originalToolName: "t", definitionHash: "a".repeat(64), estimatedTokens: 10, lastCalledAt: 0 }
+    for (const definitionHash of [undefined, 0, "", "a".repeat(63), "A".repeat(64), "z".repeat(64)]) {
+      await assert.rejects(state.writeLoadedMCPTools([{ ...entry, definitionHash } as SessionLoadedMCPTool]), /MCP 更新无效/)
+    }
     const definitions = [{ name: entry.name, description: "test", inputSchema: { type: "object", properties: {} } }]
     updateSessionMetaName(paths.metaDatabasePath, "default", "mcp-state", "保持名称")
     const [added] = await log.appendMcpToolChanges([{ type: "mcp/tools_added", turn: 1, step: 1,

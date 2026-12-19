@@ -1,6 +1,7 @@
 /** 真实 Electron、preload 与 Runtime 的审批浮窗验证；使用离线工具和隔离临时数据。 */
 const assert = require("node:assert/strict")
-const { mkdtemp, rm, unlink, writeFile } = require("node:fs/promises")
+const { mkdtemp, readFile, rm, unlink, writeFile } = require("node:fs/promises")
+const { createServer } = require("node:http")
 const { tmpdir } = require("node:os")
 const { join, resolve, sep } = require("node:path")
 const { app, BrowserWindow, ipcMain } = require("electron")
@@ -9,12 +10,14 @@ const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js
 const { registerSessionIpcHandlers } = require("../../dist/src/main/session-ipc.js")
 const { registerStartupDataIpcHandlers } = require("../../dist/src/main/startup-data-ipc.js")
 const { registerProjectIpcHandlers } = require("../../dist/src/main/project-ipc.js")
-const { ProjectCommandPermissionStore } = require("../../dist/runtime/tools/src/shell/project-permission-store.js")
+const { SessionRuntimeGlobal } = require("../../dist/src/main/session-runtime-global.js")
+const { ToolRegistry, RenderRegistry } = require("../../dist/runtime/tools/src/index.js")
 const { SessionRuntime } = require("../../dist/runtime/agent/src/session-runtime.js")
 const { PROJECT_COMMAND_PERMISSIONS_UPDATED, SESSION_IPC_CHANNELS: channels, STARTUP_DATA_IPC_CHANNELS } = require("../../dist/src/preload/session-api.js")
 const model = { providerId: "approval-provider", protocol: "responses", modelId: "approval-model", name: "离线审批模型", reasoningLevel: "medium" }
 let window, profile, failed = false, toolCount = 2, failDecision = false, decisionCalls = 0
-let permissionStore
+let processTools, mcpServer, mcpNames
+let mcpCalls = 0
 let autoReviews = 0
 let holdUpdates = false
 const heldUpdates = []
@@ -24,7 +27,10 @@ app.on("window-all-closed", () => {})
 async function until(predicate) {
   const deadline = Date.now() + 10000
   while (!(await predicate())) {
-    if (Date.now() > deadline) throw new Error("审批浮窗验证等待超时")
+    if (Date.now() > deadline) {
+      const state = window && !window.isDestroyed() ? await evaluate("document.querySelector('main')?.innerText") : ""
+      throw new Error(`审批浮窗验证等待超时：${state ?? ""}\n${failures.map(String).join("\n")}\n${rendererErrors.join("\n")}`)
+    }
     await new Promise(done => setTimeout(done, 20))
   }
 }
@@ -45,14 +51,43 @@ async function screenshot(name) {
   await writeFile(join(process.cwd(), "dist", name + ".png"), (await window.webContents.capturePage()).toPNG())
 }
 /** @returns 新对话已经到达真实 Runtime 的审批等待点。 */
-async function startApproval() {
+async function startApproval(waitForApproval = true) {
   await until(() => evaluate("Boolean(document.querySelector('.new-chat'))"))
   await evaluate("document.querySelector('.new-chat').click()")
   await until(() => evaluate("Boolean(document.querySelector('[aria-label=\"任务描述\"]'))"))
   await type("任务描述", "检查工具审批")
   await until(() => evaluate("document.querySelector('[aria-label=\"发送消息\"]')?.disabled === false"))
   await evaluate("document.querySelector('[aria-label=\"发送消息\"]').click()")
-  await until(() => evaluate("Boolean(document.querySelector('.approval-popover')) && !document.querySelector('.approval-actions .settings-primary-button').disabled"))
+  if (waitForApproval) await until(() => evaluate("Boolean(document.querySelector('.approval-popover')) && !document.querySelector('.approval-actions .settings-primary-button').disabled"))
+}
+
+/** @returns 本机 MCP 夹具地址，供真实 Runtime 发现和调用工具。 */
+async function startMcpServer() {
+  mcpServer = createServer((request, response) => {
+    void (async () => {
+      if (request.method !== "POST") { response.writeHead(405).end(); return }
+      const chunks = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      const message = JSON.parse(Buffer.concat(chunks).toString())
+      if (message.id === undefined) { response.writeHead(202).end(); return }
+      let result
+      if (message.method === "initialize") {
+        result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} },
+          serverInfo: { name: "approval-fixture", version: "1" } }
+      } else if (message.method === "tools/list") {
+        result = { tools: ["sample", "sibling"].map(name => ({
+          name, description: "Approval fixture", inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+        })) }
+      } else if (message.method === "tools/call") {
+        mcpCalls++
+        result = { content: [{ type: "text", text: "MCP fixture called" }] }
+      }
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }))
+    })().catch(() => { if (!response.headersSent) response.writeHead(500); response.end() })
+  })
+  await new Promise((resolve) => mcpServer.listen(0, "127.0.0.1", resolve))
+  return `http://127.0.0.1:${mcpServer.address().port}/mcp`
 }
 /** @returns 浮窗保持在输入框上方，内容和操作均没有溢出。 */
 async function fits() {
@@ -73,14 +108,18 @@ async function main() {
   app.setPath("userData", join(profile, "electron"))
   const paths = await initializeConfigFiles(profile)
   const permissionFile = join(paths.rootDir, "sessions", "default", "permissions.json")
-  const pristine = await require("node:fs/promises").readFile(permissionFile, "utf8")
-  permissionStore = new ProjectCommandPermissionStore(paths.rootDir)
+  const pristine = await readFile(permissionFile, "utf8")
+  processTools = new SessionRuntimeGlobal(paths, new ToolRegistry(), new RenderRegistry(), null)
+  const permissionStore = processTools.commandPermissions
   const locations = []
   await app.whenReady()
   registerWindowIpcHandlers(ipcMain, BrowserWindow)
   const global = {
+    commandPermissions: permissionStore,
     resolveProjectContext: () => ({ workspaceInfo: "offline", resolveCurrentBaseline: async () => ({
-      agentsmd: { path: join(profile, "AGENTS.md"), hash: "test", content: "offline test" }, skills: { content: "", entries: [], descriptions: {} }, mcp: [],
+      agentsmd: { path: join(profile, "AGENTS.md"), hash: "test", content: "offline test" },
+      memorymd: { path: join(profile, "MEMORY.md"), hash: "memory-test", content: "" },
+      skills: { content: "", entries: [], descriptions: {} }, mcp: [],
     }) }),
     estimateSkillTokens: () => 0, listToolDefinitions: () => [], interruptTerminals: () => [], disposeProcessTools: async () => {},
     createTurnModelAdapter: async () => {
@@ -95,7 +134,14 @@ async function main() {
           return
         }
         if (options?.timeoutMs !== undefined) return
-        if (++requests === 1) {
+        if (count === 4 && ++requests <= 2) {
+          const call = requests === 1
+            ? { name: "mcp_load_tools", arguments: { names: mcpNames } }
+            : { name: mcpNames[0], arguments: { value: "MCP 参数\n".repeat(28) } }
+          yield { type: "block_start", index: 0, blockType: "tool_call" }
+          yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: "mcp-" + requests, ...call } }
+          yield { type: "stream_end", completion: "tool_calls" }
+        } else if (count !== 4 && ++requests === 1) {
           const longPath = join(profile, "长参数与路径".repeat(40))
           const call = count === 2
             ? { name: "request_permissions", arguments: { path: { read: [longPath], write: [] }, network: true } }
@@ -111,6 +157,7 @@ async function main() {
       } }
     },
     executeTool: async (name, args, context) => {
+      if (name.startsWith("mcp_")) return processTools.executeTool(name, args, context)
       const execution = { ...context, validatedArguments: args }
       if (name === "request_permissions") {
         await context.toolPermissions.approve(name, "persistent", { type: "read", path: args.path.read[0] }, execution)
@@ -166,7 +213,7 @@ async function main() {
   await startApproval()
   const route = await evaluate("location.hash")
   const firstId = await evaluate("document.querySelector('.approval-popover').dataset.approvalId")
-  await assert.rejects(evaluate(`window.minou.decideSessionApproval('default', document.querySelector('.chat-page').dataset.sessionId, ${JSON.stringify(firstId)}, 'approved_and_persist')`), /不能保存命令权限/)
+  await assert.rejects(evaluate(`window.minou.decideSessionApproval('default', document.querySelector('.chat-page').dataset.sessionId, ${JSON.stringify(firstId)}, 'approved_and_persist')`), /不支持所选持久化范围/)
   decisionCalls--
   assert.equal(await evaluate("document.querySelectorAll('.chat-messages .approval-actions, .chat-messages .approval-card').length"), 0, "请求不在执行过程内渲染")
   assert.equal(await evaluate("document.querySelectorAll('.approval-popover').length"), 1)
@@ -368,13 +415,72 @@ async function main() {
   await until(() => evaluate(`Boolean(${dialog}) && ${dialog}.querySelector('[data-dialog-autofocus]')?.textContent === '新建权限表'`))
   await evaluate(`${dialog}.querySelector('[data-dialog-autofocus]').click()`)
   await until(() => evaluate(`!${dialog} && !document.querySelector('.command-permissions-warning')`))
+
+  await processTools.mcpManager.initialize([{ name: "local-ui", enabled: true, transport: "streamable-http", url: await startMcpServer() }])
+  mcpNames = processTools.mcpManager.listTools().map(tool => tool.name)
+  toolCount = 4
+  await startApproval()
+  assert.match(await evaluate("document.querySelector('.approval-heading').textContent"), /local-ui.*sample/)
+  assert.match(await evaluate("document.querySelector('.mcp-approval-choices pre').textContent"), /MCP 参数/)
+  assert.equal(await evaluate("(() => { const box = document.querySelector('.mcp-approval-choices pre'); return box.scrollHeight > box.clientHeight || box.scrollWidth > box.clientWidth })()"), true)
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.mcp-approval-choices input')].map(node => node.value)"),
+    ["approved", "approved_and_persist", "approved_and_persist_server", "denied"])
+  assert.match(await evaluate("document.querySelector('.mcp-approval-choices small').textContent"), /2 个工具/)
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.mcp-approval-choices .command-approval-candidates code')].map(node => node.textContent)"), ["sample", "sibling"])
+  await screenshot("electron-mcp-approval")
+  await fits()
+  window.setContentSize(640, 540)
+  await fits()
+  await evaluate("document.querySelector('.approval-collapse-button').click()")
+  assert.equal(await evaluate("document.querySelector('.approval-collapse-button').getAttribute('aria-expanded')"), "false")
+  await evaluate("document.querySelector('.approval-collapse-button').click()")
+  const choose = (key, isComposing = false) => evaluate(`(() => {
+    const option = document.querySelector('.mcp-approval-choices input:checked')
+    option.focus()
+    option.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, isComposing: ${isComposing} }))
+  })()`)
+  await choose("ArrowUp", true)
+  assert.equal(await evaluate("document.querySelector('.mcp-approval-choices input:checked').value"), "approved")
+  await choose("ArrowUp")
+  assert.equal(await evaluate("document.querySelector('.mcp-approval-choices input:checked').value"), "denied")
+  await choose("ArrowUp")
+  assert.equal(await evaluate("document.querySelector('.mcp-approval-choices input:checked').value"), "approved_and_persist_server")
+  await choose("Enter")
+  await until(() => mcpCalls === 1 && evaluate("!document.querySelector('.approval-popover') && document.querySelector('.session-phase')?.textContent === '准备就绪'"))
+  assert.equal((await readSession()).events.find(event => event.type === "approval/result").decision, "approved_and_persist_server")
+  const approvedMcp = JSON.parse(await readFile(permissionFile, "utf8")).mcp.approved["local-ui"]
+  assert.deepEqual(Object.keys(approvedMcp), ["sample", "sibling"])
+  assert.match(approvedMcp.sample, /^[0-9a-f]{64}$/)
+  assert.equal(await evaluate("document.activeElement.matches('.composer-editor')"), true)
+
+  window.setContentSize(1200, 800)
+  await startApproval(false)
+  await until(() => mcpCalls === 2 && evaluate("document.querySelector('.session-phase')?.textContent === '准备就绪'"))
+  assert.equal((await readSession()).events.some(event => event.type === "approval/request"), false)
+
+  await writeFile(permissionFile, "{broken MCP permissions")
+  await until(() => evaluate(`Boolean(${dialog})`))
+  await evaluate(`${dialog}.querySelector('[data-dialog-autofocus]').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))`)
+  await until(() => evaluate(`!${dialog}`))
+  await startApproval()
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.mcp-approval-choices input')].map(node => node.value)"), ["approved", "denied"])
+  assert.match(await evaluate("document.querySelector('.mcp-approval-choices').textContent"), /权限配置不可持久化/)
+  await choose("Escape")
+  await until(() => evaluate("!document.querySelector('.approval-popover') && document.querySelector('.session-phase')?.textContent === '准备就绪'"))
+  assert.equal((await readSession()).events.find(event => event.type === "approval/result").decision, "denied")
+  assert.equal(mcpCalls, 2)
+  assert.equal(await readFile(permissionFile, "utf8"), "{broken MCP permissions")
   assert.deepEqual(failures, [])
   assert.deepEqual(rendererErrors, [])
-  console.log("electron-approval: 人工审批浮窗、批准/拒绝/取消及新对话与已有对话的自动审核、权限持久化通过")
+  console.log("electron-approval: Shell 审批与自动审核、MCP 四选项、快照、键盘、免审批和损坏降级通过")
 }
 void main().catch(error => { console.error(error); failed = true }).finally(async () => {
   try {
-    permissionStore?.dispose()
+    await processTools?.disposeProcessTools()
+    if (mcpServer) {
+      mcpServer.closeAllConnections()
+      await new Promise(resolve => mcpServer.close(resolve))
+    }
     if (window && !window.isDestroyed()) window.destroy()
     if (profile) { assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep)); await rm(profile, { recursive: true, force: true, maxRetries: 0 }) }
   } catch (error) {

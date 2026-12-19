@@ -19,7 +19,7 @@ import { PROTOCOLS } from "../../runtime/model/src/types.ts"
 import type { Protocol, ModelRef, ReasoningField } from "../../runtime/model/src/types.ts"
 import { isReasoningField, isReasoningLevels } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, AssistantBlockStreamEvent, SessionEvent } from "../../runtime/session/src/events.ts"
-import { isShellCommandApproval } from "../../runtime/session/src/events.ts"
+import { isDynamicMcpToolName, isMcpToolApprovalPayload, isShellCommandApproval } from "../../runtime/session/src/events.ts"
 import type { ProjectCommandPermissionsRepairAction, ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import type { AppError } from "../../runtime/error/src/types.ts"
 import type { MCPConfig, MCPConnection } from "../../runtime/mcp/src/types.ts"
@@ -1068,7 +1068,7 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
      * @throws Error IPC 调用、后端处理或返回值校验失败时拒绝，页面负责保留当前状态并报告失败。
      */
     async decideSessionApproval(projectId: string, sessionId: string, approvalId: string, decision: Exclude<ApprovalDecision, "cancelled">): Promise<{ accepted: boolean }> {
-      if (decision !== "approved" && decision !== "approved_and_persist" && decision !== "denied") throw new TypeError("审批决定无效")
+      if (decision !== "approved" && decision !== "approved_and_persist" && decision !== "approved_and_persist_server" && decision !== "denied") throw new TypeError("审批决定无效")
       const value = await ipcRenderer.invoke(SESSION_IPC_CHANNELS.decideSessionApproval, projectId, sessionId, approvalId, decision)
       if (!isRecord(value) || typeof value.accepted !== "boolean") throw new TypeError("审批结果无效")
       return { accepted: value.accepted }
@@ -1703,6 +1703,8 @@ function isSessionEvent(value: unknown): value is SessionEvent {
   return isRecord(value) && typeof value.eventId === "string" && value.eventId.length > 0 &&
     (value.type !== "approval/request" || value.commandApproval === undefined ||
       (value.toolName === "shell" && isShellCommandApproval(value.commandApproval))) &&
+    (value.type !== "approval/request" || value.mcpApproval === undefined ||
+      (isDynamicMcpToolName(value.toolName) && value.permissionScope === undefined && isMcpToolApprovalPayload(value.mcpApproval))) &&
     typeof value.sessionId === "string" && typeof value.createdAt === "string" &&
     Number.isSafeInteger(value.seq) && (value.seq as number) > 0 &&
     ["context_update", "user/message", "assistant/block_start", "assistant/block_delta", "assistant/block_end",

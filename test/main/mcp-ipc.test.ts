@@ -30,7 +30,7 @@ class TestIpc {
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-mcp-ipc-"))
   const configPath = join(root, "config.json")
-  const initial = { version: 2, runtime: { userMessageMode: "insert" }, mcpServers: [] }
+  const initial = { version: 2, runtime: { userMessageMode: "insert", shellTimeoutMs: 90_000 }, mcpServers: [] }
   await writeFile(configPath, JSON.stringify(initial))
   const fixture = await createReloadableServer([testTool("sample")])
   const manager = new MCPManager(() => 1)
