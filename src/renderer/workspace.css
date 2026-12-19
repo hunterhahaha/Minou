@@ -25,6 +25,7 @@
   --hover: #ededf0; --selected: #e5e5ea; --text: #27272a; --text-strong: #1f1f23;
   --secondary: #4b4b53; --muted: #63636b; --border: #e5e5e8; --border-subtle: #efeff2; --border-strong: #d4d4d8;
   --accent: #18181b; --accent-hover: #27272a; --accent-soft: #ebebef; --on-accent: #ffffff;
+  --selection-bg: rgba(37, 99, 235, 0.20);
   --shell-gradient: var(--sidebar);
   --chrome-gradient: var(--sidebar);
   --sidebar-gradient: var(--sidebar);
@@ -48,6 +49,7 @@
   --text-strong: #fafafa; --secondary: #b4b4bd; --muted: #9d9da7; --border: #2e2e34;
   --border-subtle: #242429; --border-strong: #3f3f46; --accent: #f4f4f5; --accent-hover: #ffffff; --accent-soft: #2e2e35;
   --on-accent: #18181b;
+  --selection-bg: rgba(96, 165, 250, 0.32);
   --shell-gradient: var(--sidebar);
   --chrome-gradient: var(--sidebar);
   --sidebar-gradient: var(--sidebar);
@@ -87,7 +89,7 @@ button:hover:not(:disabled), button:active:not(:disabled) { box-shadow: none; }
 button:focus-visible, button:focus-visible:hover { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 input, select, textarea, summary { transition: background .15s, border-color .15s, box-shadow .15s; }
 input, textarea { caret-color: var(--accent); }
-::selection { color: var(--on-accent); background: var(--accent); }
+::selection { background: var(--selection-bg); }
 svg { flex-shrink: 0; vertical-align: middle; }
 kbd { font: var(--font-size-caption)/var(--line-height-caption) var(--font-ui); white-space: nowrap; }
 
