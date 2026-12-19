@@ -219,7 +219,7 @@ async function main() {
   await until(() => evaluate(`!${editor}.querySelector('.reasoning-level-list')`))
   await evaluate(`[...${editor}.querySelectorAll('button')].find(node => node.textContent === '保存推理配置').click()`)
   await until(() => evaluate(`!${editor}.querySelector('.model-save-status')`))
-  await evaluate("document.querySelector('[aria-label=关闭设置]').click()")
+  await evaluate("document.querySelector('[aria-label=返回对话]').click()")
   await until(() => evaluate("!document.querySelector('.settings-dialog')"))
   await selectModel(plain.name)
   await selected(plain.name)

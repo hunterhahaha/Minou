@@ -134,21 +134,21 @@ function statusLabel(server: MCPServerSummary): string {
 /** MCP 页面需要统一阻止外层关闭和导航的请求状态。 */
 interface McpSettingsProps {
   /** @param busy 配置查询或变更正在进行。 */ onBusyChange: (busy: boolean) => void
+  /** @param message 操作完成后的自动消失提示。 */ onNotify: (message: string) => void
 }
 
 /**
  * 展示有效配置、运行状态和完整配置表单，所有保存结果以主进程快照为准。
- * @param props 通知设置弹窗请求状态的回调。
+ * @param props 通知设置页面请求状态与轻量提示的回调。
  * @returns MCP 管理页面。
  */
-export function McpSettings({ onBusyChange }: McpSettingsProps) {
+export function McpSettings({ onBusyChange, onNotify }: McpSettingsProps) {
   const [servers, setServers] = useState<MCPServerSummary[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [draft, setDraft] = useState<McpDraft>(() => draftFromConfig())
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const current = servers.find((server) => server.config.name === selected)
   let validation: string | null = null
@@ -164,7 +164,6 @@ export function McpSettings({ onBusyChange }: McpSettingsProps) {
     setSelected(server?.config.name ?? null)
     setDraft(draftFromConfig(server?.config))
     setError(null)
-    setNotice(null)
   }
 
   /**
@@ -180,14 +179,13 @@ export function McpSettings({ onBusyChange }: McpSettingsProps) {
     setBusy(true)
     onBusyChange(true)
     setError(null)
-    setNotice(null)
     try {
       const next = await action()
       setServers(next)
       const target = next.find((server) => server.config.name === preferred) ?? next[0]
       setSelected(target?.config.name ?? null)
       setDraft(draftFromConfig(target?.config))
-      setNotice(message)
+      if (message) onNotify(message)
       setLoaded(true)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "MCP 操作失败，请重试。")
@@ -225,17 +223,30 @@ export function McpSettings({ onBusyChange }: McpSettingsProps) {
       </div>
     </div>
     {error && <p className="mcp-message settings-inline-error" role="alert">{error}</p>}
-    {notice && <p className="mcp-message" role="status">{notice}</p>}
     {!loaded && <p className="mcp-message" role="status">{busy ? "正在加载 MCP…" : "列表未加载，可点击刷新重试。"}</p>}
     <div className="mcp-management">
       <aside className="mcp-sidebar" aria-label="MCP 列表">
         <div className="provider-sidebar-heading"><h3>MCP 列表</h3></div>
         {!servers.length && loaded && <p className="settings-empty-note">暂无 MCP 服务器</p>}
-        <ul className="provider-list">{servers.map((server) => <li key={server.config.name}>
-          <button type="button" className={`provider-list-item${selected === server.config.name ? " provider-list-item-active" : ""}`} aria-current={selected === server.config.name ? "true" : undefined} disabled={busy} onClick={() => choose(server)}>
-            <span className="provider-list-name">{server.config.name}</span><span className="provider-list-model-count">{statusLabel(server)} · {server.toolCount} 个工具</span>
-          </button>
-        </li>)}</ul>
+        <ul className="provider-list">{servers.map((server) => {
+          const connected = server.status === "connected"
+          const status = statusLabel(server)
+          return <li key={server.config.name}>
+            <button
+              type="button"
+              className={`provider-list-item${selected === server.config.name ? " provider-list-item-active" : ""}`}
+              aria-current={selected === server.config.name ? "true" : undefined}
+              aria-label={`${server.config.name}，${status}，${server.toolCount} 个工具`}
+              title={`${server.config.name} · ${status} · ${server.toolCount} 个工具`}
+              disabled={busy}
+              onClick={() => choose(server)}
+            >
+              <span className="provider-list-name">{server.config.name}</span>
+              <span className="provider-list-model-count">{server.toolCount}</span>
+              <span className="mcp-status-dot" data-connected={connected} aria-hidden="true" />
+            </button>
+          </li>
+        })}</ul>
       </aside>
       <section className="mcp-detail" aria-label="MCP 配置">
         <div className="mcp-detail-heading"><h3>{selected === null ? "新增 MCP" : "编辑 MCP"}</h3></div>

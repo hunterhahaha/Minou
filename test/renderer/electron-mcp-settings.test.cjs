@@ -145,7 +145,7 @@ async function main() {
   let config = (await readConfigFile(paths.configPath)).mcpServers[0]
   assert.deepEqual(config.args.slice(-2), [" a b ", ""])
   assert.deepEqual(config.env, { MCP_EXPLICIT: " value ", EMPTY: "" })
-  await click('[aria-label="关闭设置"]')
+  await click('[aria-label="返回对话"]')
   await openMcp()
   assert.equal(await evaluate(`document.querySelector('[aria-label="启动参数 3"]').value`), " a b ")
   await type("MCP 名称", "local-renamed")
@@ -182,7 +182,7 @@ async function main() {
   listGate = new Promise((resolve) => { releaseList = resolve })
   await click('[aria-label="保存 MCP"]')
   await until(() => lists > beforeLists)
-  assert.deepEqual(await evaluate(`({ close: document.querySelector('[aria-label="关闭设置"]').disabled,
+  assert.deepEqual(await evaluate(`({ close: document.querySelector('[aria-label="返回对话"]').disabled,
     refresh: document.querySelector('[aria-label="刷新 MCP"]').disabled,
     nav: [...document.querySelectorAll('.settings-dialog-nav button')].every(node => node.disabled),
     save: document.querySelector('[aria-label="保存 MCP"]').matches(':disabled') })`), { close: true, refresh: true, nav: true, save: true })

@@ -33,7 +33,7 @@ const idle = () => until(() => evaluate(`document.querySelector('.web-search-set
 const saved = () => listWebSearchProviders(join(paths.rootDir, WEB_SEARCH_DATABASE_FILE))
 /** @returns 页面没有可交互的旧缓存。 */
 async function protectedPage() {
-  assert.equal(await evaluate(`document.querySelector('[aria-label="关闭设置"]').disabled && [...document.querySelectorAll('.settings-nav-option')].every(n => n.disabled)`), true)
+  assert.equal(await evaluate(`document.querySelector('[aria-label="返回对话"]').disabled && [...document.querySelectorAll('.settings-nav-option')].every(n => n.disabled)`), true)
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))`)
   assert.equal(await evaluate(`!!document.querySelector('.settings-dialog')`), true)
 }

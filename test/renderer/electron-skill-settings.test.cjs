@@ -64,8 +64,8 @@ async function add(source, name, description) {
 }
 /** @returns 挂起请求期间导航、关闭和重复提交受到保护。 */
 async function assertProtected() {
-  assert.equal(await evaluate(`document.querySelector('[aria-label="关闭设置"]').disabled && document.querySelector('[aria-label="技能作用域"]').disabled && [...document.querySelectorAll('.settings-nav-option')].every(node => node.disabled)`), true)
-  await evaluate(`(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); document.querySelector('.settings-dialog-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); document.querySelector('[aria-label="关闭设置"]').click() })()`)
+  assert.equal(await evaluate(`document.querySelector('[aria-label="返回对话"]').disabled && document.querySelector('[aria-label="技能作用域"]').disabled && [...document.querySelectorAll('.settings-nav-option')].every(node => node.disabled)`), true)
+  await evaluate(`(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); document.querySelector('[aria-label="返回对话"]').click() })()`)
   assert.equal(await evaluate(`Boolean(document.querySelector('.settings-dialog'))`), true)
 }
 
@@ -118,26 +118,28 @@ async function main() {
   assert.deepEqual(reads, {}, "打开模型设置不请求技能")
   await clickText("技能"); await idle()
   const layout = await evaluate(`(() => {
-    const dialog = document.querySelector('.settings-dialog')
+    const dialog = document.querySelector('.settings-page [role="main"]')
+    const titlebar = document.querySelector('.titlebar').getBoundingClientRect()
     const nav = dialog.querySelector('.settings-dialog-nav').getBoundingClientRect()
     const content = dialog.querySelector('.settings-dialog-content')
     const detail = content.getBoundingClientRect()
-    const closeButton = dialog.querySelector('.settings-dialog-close')
-    const close = closeButton.getBoundingClientRect()
+    const backButton = dialog.querySelector('.settings-back-button')
+    const back = backButton.getBoundingClientRect()
+    const firstOption = dialog.querySelector('.settings-nav-option').getBoundingClientRect()
     const bounds = dialog.getBoundingClientRect()
     return {
+      fullPage: Math.abs(bounds.top - titlebar.bottom) <= 1 && Math.abs(bounds.width - innerWidth) <= 1 && Math.abs(bounds.bottom - innerHeight) <= 1 && document.querySelector('.workspace-shell').inert,
       navTop: nav.top - bounds.top, detailTop: detail.top - bounds.top, seam: detail.left - nav.right,
-      navTitle: dialog.querySelector('.settings-nav-label').textContent,
-      closeOverlaysDetail: getComputedStyle(closeButton).position === 'absolute' &&
-        close.left >= detail.left && close.right < bounds.right && getComputedStyle(content).paddingBlockStart === '0px',
+      navGroups: [...dialog.querySelectorAll('.settings-nav-label')].map(node => node.textContent),
+      backAtTop: backButton.textContent.trim() === '返回对话' && back.left >= nav.left && back.bottom <= firstOption.top,
       rowHeights: [...dialog.querySelectorAll('.settings-nav-option')].map(button => button.offsetHeight),
-      expectedRowHeight: matchMedia('(max-width: 480px), (pointer: coarse)').matches ? 44 : 30,
+      expectedRowHeight: matchMedia('(pointer: coarse)').matches ? 44 : 32,
     }
   })()`)
-  assert.ok(Math.abs(layout.navTop) <= 1 && Math.abs(layout.detailTop) <= 1 && Math.abs(layout.seam) <= 1 &&
-    layout.navTitle === "设置" && layout.closeOverlaysDetail &&
-    layout.rowHeights.length === 6 && layout.rowHeights.every(height => height === layout.expectedRowHeight),
-  `设置弹窗双栏、关闭按钮与紧凑导航：${JSON.stringify(layout)}`)
+  assert.ok(layout.fullPage && Math.abs(layout.navTop) <= 1 && Math.abs(layout.detailTop) <= 1 && Math.abs(layout.seam) <= 1 &&
+    JSON.stringify(layout.navGroups) === JSON.stringify(["应用", "运行环境", "模型与扩展"]) && layout.backAtTop &&
+    layout.rowHeights.length === 8 && layout.rowHeights.every(height => height === layout.expectedRowHeight),
+  `设置全页双栏、返回对话按钮与分类导航：${JSON.stringify(layout)}`)
   assert.deepEqual(reads, { global: 1 })
   assert.equal(await evaluate(`document.querySelectorAll('.skill-entry').length`), 3)
   assert.equal(await evaluate(`document.querySelector('.skill-settings').textContent.includes('项目列表加载失败')`), true)
@@ -192,7 +194,7 @@ async function main() {
   await choose(localKey); await choose(emptyKey)
   assert.deepEqual(reads, { global: 2, [localKey]: 1, [emptyKey]: 1 }, "包括空列表在内的缓存命中不查询")
 
-  await click('[aria-label="关闭设置"]')
+  await click('[aria-label="返回对话"]')
   await evaluate(`location.hash = '#/projects/${PROJECT}/new-chat'`)
   await openSkills()
   assert.equal(reads.global, 2, "关闭重开及路由变化保留缓存")
@@ -203,7 +205,7 @@ async function main() {
   await click('[aria-label="刷新技能"]'); await idle()
   assert.equal(reads.global, 3)
   assert.equal(await evaluate(`document.querySelectorAll('.skill-entry').length`), 3, "刷新失败保留旧列表")
-  await click('[aria-label="关闭设置"]'); await openSkills()
+  await click('[aria-label="返回对话"]'); await openSkills()
   assert.equal(reads.global, 3, "失败不自动重试")
   await click('[aria-label="重试加载技能"]'); await idle()
   assert.equal(reads.global, 4)
@@ -216,10 +218,10 @@ async function main() {
 
   await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   await writeFile(join(process.cwd(), "dist/skill-settings-wide.png"), (await window.webContents.capturePage()).toPNG())
-  for (const width of [800, 684]) {
+  for (const [width, expectedNavWidth] of [[1024, 240], [800, 212], [684, 212]]) {
     window.setContentSize(width, 680)
     await until(() => evaluate(`innerWidth === ${width}`))
-    assert.equal(await evaluate(`document.querySelector('.settings-dialog-nav').offsetWidth`), 192, "弹窗左栏保持固定宽度")
+    assert.equal(await evaluate(`document.querySelector('.settings-dialog-nav').offsetWidth`), expectedNavWidth, "设置左栏按断点保持固定宽度")
   }
   await evaluate(`window.settingsPanelBeforeResize = document.querySelector('.skill-settings')`)
   window.setContentSize(680, 680)

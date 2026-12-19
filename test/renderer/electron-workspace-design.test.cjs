@@ -1019,10 +1019,10 @@ async function main() {
   await until(() => evaluate("Boolean(document.querySelector('.provider-detail'))"))
   await screenshot("workspace-models")
   await assertPaletteContrast("settings")
-  assert.equal(await evaluate(`['.settings-dialog', '.settings-dialog-nav', '.provider-sidebar', '.provider-detail-form.settings-card', '.provider-models-section.settings-card', '.settings-field input'].every(selector => {
+  assert.equal(await evaluate(`['.settings-dialog-content', '.provider-sidebar', '.provider-detail-form.settings-card', '.provider-models-section.settings-card', '.settings-field input'].every(selector => {
     const style = getComputedStyle(document.querySelector(selector))
-    return (selector.endsWith('-nav') || selector.endsWith('-sidebar') ? ['Right'] : ['Top', 'Right', 'Bottom', 'Left']).every(side => style['border' + side + 'Width'] === '1px')
-  })`), true, "设置弹窗、分栏、分组与字段使用 1px 边界")
+    return (selector.endsWith('-sidebar') ? ['Right'] : ['Top', 'Right', 'Bottom', 'Left']).every(side => style['border' + side + 'Width'] === '1px')
+  })`), true, "设置详情面板、分栏、分组与字段使用 1px 边界")
   assert.equal(await evaluate("[...document.querySelectorAll('.provider-model-editor')].every(node => { const style = getComputedStyle(node); return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' && style.borderTopWidth === '1px' && Boolean(node.closest('.provider-models-section.settings-card')) })"), true, "模型编辑区在同一卡片内用细线分隔")
   window.webContents.focus()
   await evaluate("document.querySelector('.settings-field input').focus()")
@@ -1033,11 +1033,22 @@ async function main() {
     return { active: document.activeElement?.getAttribute('aria-label'), focused: node.matches(':focus'), within: node.closest('.settings-field').matches(':focus-within'), documentFocused: document.hasFocus(), shadow: getComputedStyle(node).boxShadow }
   })()`)
   assert.equal(focusedField.focused && focusedField.within && focusedField.shadow !== 'none' && focusedField.shadow.replace(/\([^)]*\)/g, '').split(',').length >= 2, true, "设置字段沿用多层柔和阴影反馈：" + JSON.stringify(focusedField))
-  assert.equal(await evaluate(`(() => { const rect = document.querySelector('.settings-dialog').getBoundingClientRect(); return rect.width <= Math.min(1080, innerWidth * .88) + 1 && rect.height <= Math.min(760, innerHeight * .84) + 1 && rect.top > 42 && rect.bottom < innerHeight - 25 })()`), true, "设置弹窗有尺寸上限与外部留白")
-  const wideSettings = await evaluate("document.querySelector('.settings-dialog').clientWidth")
+  assert.equal(await evaluate(`(() => {
+    const page = document.querySelector('.settings-page [role="main"]')
+    const titlebar = document.querySelector('.titlebar').getBoundingClientRect()
+    const rect = page.getBoundingClientRect()
+    const nav = page.querySelector('.settings-dialog-nav').getBoundingClientRect()
+    const back = page.querySelector('.settings-back-button')
+    const detail = page.querySelector('.settings-dialog-content').getBoundingClientRect()
+    return document.querySelector('.workspace-shell').inert &&
+      Math.abs(rect.top - titlebar.bottom) <= 1 && Math.abs(rect.width - innerWidth) <= 1 && Math.abs(rect.bottom - innerHeight) <= 1 &&
+      back?.textContent.trim() === '返回对话' && back.getBoundingClientRect().top < page.querySelector('.settings-nav-option').getBoundingClientRect().top &&
+      detail.left >= nav.right - 1
+  })()`), true, "设置页面铺满顶栏下方，左栏顶部为返回对话，右侧为详情画布")
+  const wideSettings = await evaluate("document.querySelector('.settings-dialog-content').clientWidth")
   window.setSize(800, 600)
   await until(() => evaluate("innerWidth === 800"))
-  assert.equal(await evaluate(`(() => { const rect = document.querySelector('.settings-dialog').getBoundingClientRect(); return rect.width < ${wideSettings} && rect.height <= innerHeight * .84 + 1 && rect.top >= 42 && rect.bottom <= innerHeight - 25 })()`), true, "弹窗随主窗口缩小，并保留边距")
+  assert.equal(await evaluate(`(() => { const rect = document.querySelector('.settings-dialog').getBoundingClientRect(); const titlebar = document.querySelector('.titlebar').getBoundingClientRect(); return document.querySelector('.settings-dialog-content').clientWidth < ${wideSettings} && Math.abs(rect.top - titlebar.bottom) <= 1 && Math.abs(rect.width - innerWidth) <= 1 && Math.abs(rect.bottom - innerHeight) <= 1 })()`), true, "设置页随主窗口缩小并持续铺满工作区")
   await fits()
   await screenshot("workspace-settings-compact")
   window.setSize(1440, 1000)

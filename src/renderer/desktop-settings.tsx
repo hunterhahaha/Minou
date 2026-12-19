@@ -4,10 +4,11 @@ import { isCloseBehavior, type CloseBehavior, type CloseSettings } from "../prel
 
 /**
  * 读取和保存桌面关闭偏好，保存失败后保留表单选择。
- * @param props.onBusyChange 保存期间保护外层弹窗和分区切换。
+ * @param props.onBusyChange 保存期间保护外层页面返回和分区切换。
+ * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns 通用设置分区内容。
  */
-export function DesktopSettings({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
+export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
   const [settings, setSettings] = useState<CloseSettings | null>(null)
   const [behavior, setBehavior] = useState<CloseBehavior>("tray")
   const [loadError, setLoadError] = useState(false)
@@ -22,6 +23,7 @@ export function DesktopSettings({ onBusyChange }: { onBusyChange: (busy: boolean
       if (!active) return
       setSettings(value)
       setBehavior(value.behavior)
+      onNotify("已保存。")
     }).catch(() => {
       if (active) setLoadError(true)
     })
@@ -44,6 +46,7 @@ export function DesktopSettings({ onBusyChange }: { onBusyChange: (busy: boolean
       const value = await window.minouWindow.setCloseBehavior(behavior)
       setSettings(value)
       setBehavior(value.behavior)
+      onNotify("已保存。")
     } catch {
       setSaveError(true)
     } finally {

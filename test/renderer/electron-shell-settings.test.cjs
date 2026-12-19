@@ -44,7 +44,7 @@ async function fill(name, value) {
 
 async function save(success) {
   await evaluate("document.querySelector('.desktop-settings-form button[type=submit]').click()")
-  await until(success ? "document.querySelector('.desktop-settings-form [role=status]')?.textContent === '已保存。'" : "!!document.querySelector('#shell-error')")
+  await until(success ? "document.querySelector('.settings-toast[role=status]')?.textContent === '已保存。'" : "!!document.querySelector('#shell-error')")
 }
 
 async function main() {
@@ -74,6 +74,7 @@ async function main() {
   assert.equal(await evaluate("document.querySelector('.desktop-settings-form button[type=submit]').disabled"), true)
   await fill("shellTimeoutMs", "3210")
   await save(true)
+  await until("!document.querySelector('.settings-toast')")
   const expected = { userMessageMode: "queue", shellTimeoutMs: 3210, shellPath: executable }
   assert.deepEqual(config.runtime, expected)
   assert.deepEqual((await init()).config.runtime, expected)
@@ -97,6 +98,7 @@ async function main() {
   assert.ok(await evaluate("document.querySelector('#shell-error').textContent"))
   await fill("shellPath", "")
   await save(true)
+  await until("!document.querySelector('.settings-toast')")
   assert.deepEqual(restarted, { userMessageMode: "queue", shellTimeoutMs: 3210 })
   assert.deepEqual((await init()).config.runtime, restarted)
   assert.ok(resolveShell(restarted.shellPath).path)

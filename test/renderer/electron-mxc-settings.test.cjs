@@ -87,7 +87,7 @@ const idle = () => until("页面空闲", () => evaluate(`document.querySelector(
 async function assertBusyProtection() {
   assert.equal(await evaluate(`(() => {
     const section = document.querySelector('[aria-label="MXC 沙箱设置"]')
-    const close = document.querySelector('[aria-label="关闭设置"]')
+    const close = document.querySelector('[aria-label="返回对话"]')
     const navs = [...document.querySelectorAll('.settings-nav-option')]
     const submit = section?.querySelector('button[type="submit"]')
     return section?.getAttribute('aria-busy') === 'true' &&
@@ -241,7 +241,7 @@ async function main() {
   await assertBusyProtection()
   releaseSave()
   saveGate = undefined
-  await until("保存成功反馈", () => evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] [role="status"]')?.textContent.includes('已保存')`))
+  await until("保存成功反馈", () => evaluate(`document.querySelector('.settings-toast[role="status"]')?.textContent.includes('已保存')`))
   await idle()
   assert.equal(await evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] button[type="submit"]')?.disabled`), true)
   assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")).mxcEnvironment, {
@@ -250,7 +250,7 @@ async function main() {
   })
 
   // 关闭并重新打开回读
-  await click('[aria-label="关闭设置"]')
+  await click('[aria-label="返回对话"]')
   await until("设置弹窗关闭", () => evaluate(`!document.querySelector('.settings-dialog')`))
   await click(".sidebar-settings")
   await until("设置弹窗重开", () => evaluate(`Boolean(document.querySelector('.settings-dialog'))`))
@@ -262,8 +262,8 @@ async function main() {
   // 在 sdk-default 下保存同样保留自定义名单，重开可回读
   await selectMode("sdk-default")
   await click('[aria-label="MXC 沙箱设置"] button[type="submit"]')
-  await until("默认模式保存成功", () => evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] [role="status"]')?.textContent.includes('已保存')`))
-  await click('[aria-label="关闭设置"]')
+  await until("默认模式保存成功", () => evaluate(`document.querySelector('.settings-toast[role="status"]')?.textContent.includes('已保存')`))
+  await click('[aria-label="返回对话"]')
   await until("第二次关闭设置", () => evaluate(`!document.querySelector('.settings-dialog')`))
   await click(".sidebar-settings")
   await until("第二次重开设置", () => evaluate(`Boolean(document.querySelector('.settings-dialog'))`))

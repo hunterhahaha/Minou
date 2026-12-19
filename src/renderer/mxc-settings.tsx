@@ -66,10 +66,11 @@ function validateExcludedVariableDraft(raw: string, existing: readonly string[])
  *
  * 仅接触环境变量模式与大写变量名称，不读取或展示任何环境变量值；切换模式保留自定义名单，
  * 保存失败时保留表单草稿以便重试。
- * @param props.onBusyChange 保存期间保护外层弹窗关闭与分区切换。
+ * @param props.onBusyChange 保存期间保护外层页面返回与分区切换。
+ * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns MXC 沙箱设置分区内容。
  */
-export function MxcSettings({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
+export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
   const [config, setConfig] = useState<MxcEnvironmentConfig | null>(null)
   const [mode, setMode] = useState<MxcEnvironmentMode>("sdk-default")
   const [excludedVariables, setExcludedVariables] = useState<string[]>([])
@@ -173,7 +174,8 @@ export function MxcSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =>
       setExcludedVariables([...saved.excludedVariables])
       setVariableInput("")
       setVariableError(null)
-      setSaveStatus("saved")
+      setSaveStatus(undefined)
+      onNotify("已保存，将在新启动的 MXC 进程中生效。")
     } catch {
       if (mountedRef.current) setSaveStatus("error")
     } finally {
@@ -283,7 +285,6 @@ export function MxcSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =>
 
       {!valid && <p className="project-dialog-error" role="alert">当前 MXC 沙箱配置无效，请检查模式和排除名单。</p>}
       {saveStatus === "error" && <p className="project-dialog-error" role="alert">无法保存 MXC 沙箱设置，请重试。</p>}
-      {saveStatus === "saved" && <p className="settings-field-hint" role="status">已保存，将在新启动的 MXC 进程中生效。</p>}
       <div className="settings-form-footer">
         <button className="settings-primary-button" type="submit" disabled={saving || !valid || !changed}>
           {saving ? "保存中…" : "保存"}

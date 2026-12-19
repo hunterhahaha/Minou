@@ -4,10 +4,11 @@ import { isTeamWakeupConfig, MIN_TEAM_POLLING_INTERVAL, type TeamWakeupConfig } 
 
 /**
  * 编辑全局 Team 轮询间隔，以主进程保存结果为准。
- * @param props.onBusyChange 保存期间保护弹窗关闭和分区切换。
+ * @param props.onBusyChange 保存期间保护页面返回和分区切换。
+ * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns 团队协作设置内容。
  */
-export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
+export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
   const [config, setConfig] = useState<TeamWakeupConfig>()
   const [draft, setDraft] = useState<string>()
   const [loadError, setLoadError] = useState(false)
@@ -45,7 +46,8 @@ export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =
       const saved = await window.minou.setTeamWakeupConfig(parsed)
       setConfig(saved)
       setDraft(undefined)
-      setSaveStatus("saved")
+      setSaveStatus(undefined)
+      onNotify("已保存并应用。")
     } catch {
       setSaveStatus("error")
     } finally {
@@ -78,7 +80,6 @@ export function TeamSettings({ onBusyChange }: { onBusyChange: (busy: boolean) =
       </div>
       {!valid && <p className="project-dialog-error" role="alert">请输入不少于 {MIN_TEAM_POLLING_INTERVAL} 秒的安全整数。</p>}
       {saveStatus === "error" && <p className="project-dialog-error" role="alert">无法保存团队唤醒设置，请重试。</p>}
-      {saveStatus === "saved" && <p className="settings-field-hint" role="status">已保存并应用。</p>}
       <div className="settings-form-footer">
         <button className="settings-primary-button" type="submit" disabled={saving || !changed}>{saving ? "保存中…" : "保存"}</button>
       </div>

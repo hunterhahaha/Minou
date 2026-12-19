@@ -1,8 +1,8 @@
-/** 设置弹窗：维护桌面偏好、团队协作、MXC 沙箱、模型、搜索服务、MCP 配置与技能。 */
+/** 设置页面：维护桌面偏好、团队协作、MXC 沙箱、模型、搜索服务、MCP 配置与技能。 */
 
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSearch, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
+import { IconArrowLeft, IconCheck, IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSearch, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
 import { useDialogFocus } from "./dialog-focus.tsx"
 
 import type {
@@ -25,22 +25,40 @@ import { TeamSettings } from "./team-settings.tsx"
 import { ShellSettings } from "./shell-settings.tsx"
 import { MxcSettings } from "./mxc-settings.tsx"
 
-/** 两种设置布局共用的分区顺序、标签和图标。 */
-const settingsSections = [
-  { id: "general", label: "通用", Icon: IconDeviceDesktop },
-  { id: "team", label: "团队协作", Icon: IconUsers },
-  { id: "shell", label: "Shell", Icon: IconTerminal2 },
-  { id: "mxc", label: "MXC 沙箱", Icon: IconShield },
-  { id: "models", label: "模型", Icon: IconCpu },
-  { id: "mcp", label: "MCP", Icon: IconPlugConnected },
-  { id: "skills", label: "技能", Icon: IconSparkles },
-  { id: "search", label: "搜索服务", Icon: IconSearch },
+/** 设置导航的分组标题与分区顺序、标签和图标。 */
+const settingsNavGroups = [
+  {
+    label: "应用",
+    items: [
+      { id: "general", label: "通用", Icon: IconDeviceDesktop },
+      { id: "team", label: "团队协作", Icon: IconUsers },
+    ],
+  },
+  {
+    label: "运行环境",
+    items: [
+      { id: "shell", label: "Shell", Icon: IconTerminal2 },
+      { id: "mxc", label: "MXC 沙箱", Icon: IconShield },
+    ],
+  },
+  {
+    label: "模型与扩展",
+    items: [
+      { id: "models", label: "模型", Icon: IconCpu },
+      { id: "mcp", label: "MCP", Icon: IconPlugConnected },
+      { id: "skills", label: "技能", Icon: IconSparkles },
+      { id: "search", label: "搜索服务", Icon: IconSearch },
+    ],
+  },
 ] as const
 
-/** 设置弹窗的关闭出口与工作区 Provider 列表同步出口。 */
+/** 所有设置分区的扁平列表，用于约束初始分区类型。 */
+type SettingsSectionId = typeof settingsNavGroups[number]["items"][number]["id"]
+
+/** 设置页面的返回出口与工作区 Provider 列表同步出口。 */
 interface SettingsDialogProps extends Omit<SkillSettingsProps, "onBusyChange"> {
   /** 由工作台入口决定的初始分区；不改变各分区的按需加载时机。 */
-  initialSection?: typeof settingsSections[number]["id"]
+  initialSection?: SettingsSectionId
   /** 窄窗时接收分区选择器的窗口顶栏节点。 */
   titlebarTarget: HTMLDivElement | null
   /** 关闭设置弹窗。 */
@@ -281,14 +299,13 @@ function isHttpURL(value: string): boolean {
 }
 
 /**
- * 渲染模型、搜索服务、MCP 与技能设置导航，阻止受保护请求期间关闭或离开页面。
- * @param props 关闭及同步回调，以及工作区持有的项目摘要和技能缓存。
- * @returns 设置弹窗。
+ * 渲染全页设置视图与导航，阻止受保护请求期间返回对话或切换分区。
+ * @param props 返回对话及同步回调，以及工作区持有的项目摘要和技能缓存。
+ * @returns 设置页面。
  */
 export function SettingsDialog({ initialSection = "models", titlebarTarget, onClose, onProvidersChange, projects, onReloadProjects, skillsByScope, onSkillsChange }: SettingsDialogProps) {
   const [section, setSection] = useState(initialSection)
   const dialogRef = useRef<HTMLElement>(null)
-  useDialogFocus(dialogRef, titlebarTarget === null)
   const [navigationOpen, setNavigationOpen] = useState(false)
   const navigationVisible = titlebarTarget !== null && navigationOpen
   const navigationTrigger = useRef<HTMLButtonElement>(null)
@@ -298,7 +315,10 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
   useEffect(() => {
     if (titlebarTarget === null) {
       setNavigationOpen(false)
-      return
+      const frame = requestAnimationFrame(() => {
+        if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) dialogRef.current.focus()
+      })
+      return () => cancelAnimationFrame(frame)
     }
     const frame = requestAnimationFrame(() => {
       if (document.activeElement === document.body) (navigationTrigger.current?.disabled ? dialogRef.current : navigationTrigger.current)?.focus()
@@ -314,6 +334,23 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
   const [creating, setCreating] = useState(false)
   /** 同步守住各分区请求期间的关闭和导航路径。 */
   const creatingRef = useRef(false)
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(null)
+  const toastIdRef = useRef(0)
+
+  /**
+   * 展示一条自动消失的设置页轻量提示，避免操作成功反馈常驻页面并挤占布局。
+   * @param message 操作完成后的简短状态说明。
+   */
+  function notify(message: string): void {
+    toastIdRef.current += 1
+    setToast({ id: toastIdRef.current, message })
+  }
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [toast])
 
   /**
    * 接收分区请求的生命周期，统一控制外层关闭和导航。
@@ -450,23 +487,29 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
   }, [onClose, navigationVisible])
 
   const selectedProvider = providers.find((provider) => provider.providerId === selectedProviderId)
-  const navigationOptions = settingsSections.map(({ id, label, Icon }) => (
-    <button key={id} className={`settings-nav-option${section === id ? " settings-nav-option-active" : ""}`} type="button" aria-current={section === id ? "page" : undefined} disabled={creating} onClick={() => {
-      if (creatingRef.current) return
-      setSection(id)
-      setNavigationOpen(false)
-    }}><span className="settings-nav-icon"><Icon size={14} stroke={1.6} aria-hidden="true" /></span><span>{label}</span></button>
+  const navigationGroups = settingsNavGroups.map((group) => (
+    <div key={group.label} className="settings-nav-group">
+      <p className="settings-nav-label">{group.label}</p>
+      {group.items.map(({ id, label, Icon }) => (
+        <button key={id} className={`settings-nav-option${section === id ? " settings-nav-option-active" : ""}`} type="button" aria-current={section === id ? "page" : undefined} disabled={creating} onClick={() => {
+          if (creatingRef.current) return
+          setSection(id)
+          setNavigationOpen(false)
+        }}><Icon className="settings-nav-icon" size={16} stroke={1.6} aria-hidden="true" /><span>{label}</span></button>
+      ))}
+    </div>
   ))
 
-  return <div
-    className={titlebarTarget === null ? "settings-dialog-backdrop" : "settings-page"}
-    role="presentation"
-    onMouseDown={(event) => { if (titlebarTarget === null && event.target === event.currentTarget) requestClose() }}
-  >
+  return <div className="settings-page" data-compact={titlebarTarget !== null}>
     {titlebarTarget && createPortal(
-      <button ref={navigationTrigger} className="settings-titlebar-menu" type="button" aria-label="设置导航" aria-haspopup="dialog" aria-expanded={navigationVisible} aria-controls={navigationId} disabled={creating} onClick={() => setNavigationOpen((open) => !open)}>
-        <IconMenu2 size={16} aria-hidden="true" /><span>设置</span>
-      </button>,
+      <>
+        <button ref={navigationTrigger} className="settings-titlebar-menu" type="button" aria-label="设置导航" aria-haspopup="dialog" aria-expanded={navigationVisible} aria-controls={navigationId} disabled={creating} onClick={() => setNavigationOpen((open) => !open)}>
+          <IconMenu2 size={16} aria-hidden="true" /><span>设置</span>
+        </button>
+        <button className="settings-titlebar-back" type="button" aria-label="返回对话" title="返回对话 · Esc" disabled={creating} onClick={requestClose}>
+          <IconArrowLeft size={16} stroke={1.6} aria-hidden="true" /><span>返回对话</span>
+        </button>
+      </>,
       titlebarTarget,
     )}
     {titlebarTarget && <div className="settings-drawer-layer" data-open={navigationVisible} inert={!navigationVisible} onClick={(event) => { if (event.target === event.currentTarget) setNavigationOpen(false) }}>
@@ -475,19 +518,22 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
           <h2>设置</h2>
           <button className="settings-icon-button" type="button" aria-label="收起设置导航" onClick={() => setNavigationOpen(false)}><IconX size={18} aria-hidden="true" /></button>
         </header>
-        <nav aria-label="设置选项">{navigationOptions}</nav>
+        <nav aria-label="设置选项">{navigationGroups}</nav>
       </section>
     </div>}
-    <section ref={dialogRef} tabIndex={-1} className="settings-dialog" inert={navigationVisible} role={titlebarTarget === null ? "dialog" : "main"} aria-modal={titlebarTarget === null ? true : undefined} aria-label="设置" aria-busy={(section === "models" && loadState === "loading") || creating}>
-      <button className="settings-dialog-close" type="button" aria-label="关闭设置" disabled={creating} onClick={requestClose}>
-        <IconX size={18} stroke={1.5} aria-hidden="true" />
-      </button>
+    <section ref={dialogRef} tabIndex={-1} className="settings-dialog" inert={navigationVisible} role="main" aria-label="设置" aria-busy={(section === "models" && loadState === "loading") || creating}>
       <div className="settings-dialog-body">
-        {titlebarTarget === null && <nav className="settings-dialog-nav" aria-label="设置选项">
-          <p className="settings-nav-label">设置</p>
-          {navigationOptions}
-          <div className="settings-nav-footer"><span className="brand-name">Minou</span></div>
-        </nav>}
+        {titlebarTarget === null && <aside className="settings-dialog-nav" aria-label="设置导航">
+          <div className="settings-nav-top">
+            <button className="settings-back-button" type="button" aria-label="返回对话" title="返回对话 · Esc" disabled={creating} onClick={requestClose}>
+              <IconArrowLeft size={16} stroke={1.6} aria-hidden="true" /><span>返回对话</span>
+            </button>
+          </div>
+          <nav className="settings-nav-list" aria-label="设置选项">
+            {navigationGroups}
+          </nav>
+        </aside>}
+        <div className="settings-page-main">
         {section === "models" && <section className="settings-dialog-content model-settings-page" aria-label="模型设置">
           {loadState === "loading" && <p className="settings-state" role="status">正在加载供应商…</p>}
           {loadState === "error" && <div className="settings-state settings-state-error" role="alert">
@@ -549,19 +595,25 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
                     onModelCreated={(model) => handleModelCreated(selectedProvider.providerId, model)}
                     onModelDeleted={loadProviders}
                     onCreatingChange={handleCreatingChange}
+                    onNotify={notify}
                   />}
             </section>
           </div>}
         </section>}
-        {section === "general" && <DesktopSettings onBusyChange={handleCreatingChange} />}
-        {section === "team" && <TeamSettings onBusyChange={handleCreatingChange} />}
-        {section === "shell" && <ShellSettings onBusyChange={handleCreatingChange} />}
-        {section === "mxc" && <MxcSettings onBusyChange={handleCreatingChange} />}
+        {section === "general" && <DesktopSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
+        {section === "team" && <TeamSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
+        {section === "shell" && <ShellSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
+        {section === "mxc" && <MxcSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "search" && <section className="settings-dialog-content" aria-label="搜索服务设置"><WebSearchSettings onBusyChange={handleCreatingChange} /></section>}
-        {section === "mcp" && <section className="settings-dialog-content" aria-label="MCP 设置"><McpSettings onBusyChange={handleCreatingChange} /></section>}
+        {section === "mcp" && <section className="settings-dialog-content" aria-label="MCP 设置"><McpSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
         {section === "skills" && <section className="settings-dialog-content" aria-label="技能设置"><SkillSettings projects={projects} onReloadProjects={onReloadProjects} skillsByScope={skillsByScope} onSkillsChange={onSkillsChange} onBusyChange={handleCreatingChange} /></section>}
+        </div>
       </div>
     </section>
+    {toast && <div key={toast.id} className="settings-toast" role="status" aria-live="polite">
+      <IconCheck size={15} stroke={2} aria-hidden="true" />
+      <span>{toast.message}</span>
+    </div>}
   </div>
 }
 
@@ -808,6 +860,7 @@ function ProviderDetail({
   onModelCreated,
   onModelDeleted,
   onCreatingChange,
+  onNotify,
 }: {
   provider: ProviderSummary
   onProfileSaved: (name: string, url: string) => void
@@ -815,6 +868,7 @@ function ProviderDetail({
   onModelCreated: (model: ModelAppend) => void
   onModelDeleted: () => Promise<void>
   onCreatingChange: (creating: boolean) => void
+  onNotify: (message: string) => void
 }) {
   const [name, setName] = useState(provider.name)
   const [url, setUrl] = useState(provider.baseURL ?? "")
@@ -852,6 +906,7 @@ function ProviderDetail({
       else setUrl(snapshot.url)
       onProfileSaved(snapshot.name, snapshot.url)
       setProfileState("saved")
+      onNotify("供应商信息已保存。")
     } catch (error) {
       console.error("更新供应商信息失败", error)
       setProfileError("供应商信息保存失败，请点击保存重试。")
@@ -872,7 +927,8 @@ function ProviderDetail({
     try {
       await window.minou.updateApiKey(provider.providerId, apiKey)
       setApiKey("")
-      setApiKeyState("saved")
+      setApiKeyState("idle")
+      onNotify("API Key 已更新。")
     } catch (error) {
       console.error("更新供应商 API Key 失败", error)
       setApiKeyState("error")
@@ -958,11 +1014,8 @@ function ProviderDetail({
             取消
           </button>
         </div>}
-        {apiKeyState !== "idle" && <span className="settings-field-hint" role={apiKeyState === "error" ? "alert" : "status"}>
-          {apiKeyState === "saving" ? "正在保存 API Key…" :
-            apiKeyState === "saved" ? "API Key 已更新。" :
-              apiKeyState === "error" ? "API Key 保存失败，请重试。" :
-                ""}
+        {(apiKeyState === "saving" || apiKeyState === "error") && <span className="settings-field-hint" role={apiKeyState === "error" ? "alert" : "status"}>
+          {apiKeyState === "saving" ? "正在保存 API Key…" : "API Key 保存失败，请重试。"}
         </span>}
       </label>
       {(profileError !== null || profileState === "saving" || profileState === "error") && <div className="provider-profile-status" role={profileError === null ? "status" : "alert"}>

@@ -3,10 +3,10 @@ import type { ShellSettingsConfig } from "../preload/session-api.ts"
 
 /**
  * 编辑全局 Shell 偏好。无效路径保留在草稿中，允许清除后再次保存。
- * @param props 保存期间锁定设置弹窗的切换和关闭。
+ * @param props 保存期间锁定设置页面的切换和返回，并在保存成功时触发轻量提示。
  * @returns Shell 路径、普通命令超时和主进程校验反馈。
  */
-export function ShellSettings({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
+export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
   const [config, setConfig] = useState<ShellSettingsConfig>()
   const [loadError, setLoadError] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -47,8 +47,11 @@ export function ShellSettings({ onBusyChange }: { onBusyChange: (busy: boolean) 
     try {
       const saved = await window.minou.setShellSettings({ ...(path ? { shellPath: path } : {}), shellTimeoutMs })
       setPathError(saved.pathError)
-      if (!saved.pathError) setConfig(saved)
-      setStatus(saved.pathError ? undefined : "saved")
+      if (!saved.pathError) {
+        setConfig(saved)
+        onNotify("已保存。")
+      }
+      setStatus(undefined)
     } catch {
       setStatus("error")
     } finally {
@@ -88,7 +91,6 @@ export function ShellSettings({ onBusyChange }: { onBusyChange: (busy: boolean) 
         </label>
       </div>
       {status === "error" && <p className="project-dialog-error" role="alert">无法保存 Shell 设置，请重试。</p>}
-      {status === "saved" && <p className="settings-field-hint" role="status">已保存。</p>}
       <div className="settings-form-footer">
         <button type="submit" className="settings-primary-button" disabled={saving || !valid || (!changed && !pathError)}>
           {saving ? "保存中…" : "保存"}

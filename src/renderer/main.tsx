@@ -522,7 +522,7 @@ function Workspace() {
   const [settingsPageWidth, setSettingsPageWidth] = useState(() => window.matchMedia("(max-width: 680px)").matches)
   const settingsTitlebar = useRef<HTMLDivElement>(null)
   const settingsOpener = useRef<HTMLElement | null>(null)
-  const settingsPageOpen = settingsDialogOpen && settingsPageWidth
+  const settingsCompact = settingsDialogOpen && settingsPageWidth
   useEffect(() => {
     const viewport = window.matchMedia("(max-width: 680px)")
     const update = () => setSettingsPageWidth(viewport.matches)
@@ -1228,22 +1228,22 @@ function Workspace() {
   return <div className="app-shell">
     <header className="titlebar">
       <div className="titlebar-left">
-        {!settingsPageOpen && <>
-          <div className="titlebar-brand"><img className="brand-mark" src={productLogo} alt="" /><span className="brand-name">Minou</span></div>
+        {!settingsCompact && <div className="titlebar-brand"><img className="brand-mark" src={productLogo} alt="" /><span className="brand-name">Minou</span></div>}
+        {!settingsDialogOpen && <>
           <button ref={sidebar.toggleButton} type="button" className="sidebar-toggle" aria-expanded={sidebarOpen} aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"} title={sidebarOpen ? "收起侧栏 · Ctrl B" : "展开侧栏 · Ctrl B"} onClick={sidebar.toggle}><IconLayoutSidebar size={16} stroke={1.6} aria-hidden="true" /></button>
           <button className="titlebar-search" type="button" disabled={settingsDialogOpen || projectDialogOpen || searchOpen} onClick={() => setSearchOpen(true)} aria-label="搜索工作区" title="搜索项目和对话 · Ctrl K"><IconSearch size={16} stroke={1.6} aria-hidden="true" /></button>
         </>}
         <div ref={settingsTitlebar} className="settings-titlebar-slot" />
       </div>
       <div className="titlebar-actions">
-        {!settingsPageOpen && workspaceRoute.page !== "session" && permissionError && <button
+        {!settingsDialogOpen && workspaceRoute.page !== "session" && permissionError && <button
           className="command-permissions-warning" type="button" aria-haspopup="dialog"
           onClick={() => setDismissedPermissionError(undefined)}>权限表异常</button>}
-        {!settingsPageOpen && runningCount > 0 && <span className="titlebar-running" role="status"><i className="status-dot" />{runningCount} 个对话运行中</span>}
+        {!settingsDialogOpen && runningCount > 0 && <span className="titlebar-running" role="status"><i className="status-dot" />{runningCount} 个对话运行中</span>}
       </div>
       <WindowControls />
     </header>
-    <div className="workspace-shell" data-sidebar-open={sidebarOpen} inert={settingsPageOpen}>
+    <div className="workspace-shell" data-sidebar-open={sidebarOpen} inert={settingsDialogOpen}>
       <div ref={sidebar.slot} className="sidebar-slot" inert={!sidebarOpen}>
       {sidebar.visible && <aside className="sidebar" aria-label="工作区侧栏" style={{ minWidth: sidebar.compact ? sidebar.width : sidebar.minimumWidth }}>
         <div className="sidebar-create" aria-label="创建对话">
@@ -1628,7 +1628,7 @@ function Workspace() {
     </div>}
     {settingsDialogOpen && <SettingsDialog
       initialSection={settingsSection}
-      titlebarTarget={settingsPageOpen ? settingsTitlebar.current : null}
+      titlebarTarget={settingsCompact ? settingsTitlebar.current : null}
       onClose={closeSettingsDialog}
       onProvidersChange={(value) => setProviders({ status: "ready", value })}
       projects={projects}
