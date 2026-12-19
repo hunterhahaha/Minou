@@ -53,6 +53,8 @@ export interface MemoryWriteOrEditOutput {
   operation: "created" | "overwritten"
   /** 最终写入的 UTF-8 字节数。 */
   bytesWritten: number
+  /** 写锁内落盘后从文件系统读取的最新 `mtimeMs`。 */
+  mtimeMs: number
 }
 
 /**
@@ -341,6 +343,37 @@ export async function readMemoryFileHash(targetPath: string): Promise<string> {
 }
 
 /**
+ * 在共享读锁内读取指定记忆文件的 SHA-256 摘要与磁盘 `mtimeMs`，供运行时同步 `ReadFileState`。
+ *
+ * 目录或目标文件不存在时返回 `undefined`；若目标存在但不是普通文件，抛出 `INVALID_FILE_TYPE`。
+ * @param memoryDirectory 项目 `memory/` 目录绝对路径。
+ * @param targetPath 规范化的目标记忆文件绝对路径。
+ * @param signal 可选取消信号。
+ * @returns 文件哈希与 `mtimeMs`；缺失时为 `undefined`。
+ * @throws Error 路径非法、类型不符、读取失败或取消时抛出。
+ */
+export async function readMemoryFileSnapshot(
+  memoryDirectory: string,
+  targetPath: string,
+  signal?: AbortSignal,
+): Promise<{ hash: string; mtimeMs: number } | undefined> {
+  const dirStat = await lstatSafe(memoryDirectory)
+  if (dirStat === undefined) return undefined
+  if (!dirStat.isDirectory()) {
+    throw memoryError("MEMORY_DIR_INVALID", `记忆目录不是普通目录：${memoryDirectory}`)
+  }
+  return withMemoryReadLock(memoryDirectory, async () => {
+    const fileStat = await lstatSafe(targetPath)
+    if (fileStat === undefined) return undefined
+    if (!fileStat.isFile()) {
+      throw memoryError("INVALID_FILE_TYPE", `目标不是普通文件：${targetPath}`)
+    }
+    const content = await readFile(targetPath, { signal })
+    return { hash: sha256Buffer(content), mtimeMs: fileStat.mtimeMs }
+  }, signal)
+}
+
+/**
  * 以临时文件 + 原子重命名的方式写入 UTF-8 文本文件。
  *
  * @param targetPath 目标文件绝对路径。
@@ -454,6 +487,7 @@ async function writeOrEditIndexFile(params: {
   }
 
   const bytesWritten = await atomicWriteMemoryFile(targetPath, afterText)
+  const writtenStat = await lstat(targetPath)
   tracker.recordSeen(targetPath, afterText)
   const afterRefKeys = new Set(afterEntries.map((entry) => leafComparisonKey(entry.filename)))
   const removed = [...beforeRefs].filter((filename) => !afterRefKeys.has(leafComparisonKey(filename)))
@@ -462,6 +496,7 @@ async function writeOrEditIndexFile(params: {
   return {
     operation: existing === null ? "created" : "overwritten",
     bytesWritten,
+    mtimeMs: writtenStat.mtimeMs,
   }
 }
 
@@ -508,11 +543,13 @@ async function writeOrEditLeafFile(params: {
 
   validateMemoryLeaf(afterText)
   const bytesWritten = await atomicWriteMemoryFile(targetPath, afterText)
+  const writtenStat = await lstat(targetPath)
   tracker.recordSeen(targetPath, afterText)
 
   return {
     operation: existing === null ? "created" : "overwritten",
     bytesWritten,
+    mtimeMs: writtenStat.mtimeMs,
   }
 }
 

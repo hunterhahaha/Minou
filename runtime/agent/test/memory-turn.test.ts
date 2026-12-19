@@ -246,7 +246,10 @@ async function scenario(profile: string, projectId: string): Promise<void> {
       newText: "# Memory\n- [concurrent-leaf.md](concurrent-leaf.md) - concurrent: from B",
     }, callCtx)
     assert.equal(editB.status, "error")
-    assert.equal(editB.error?.code, "MEMORY_CONFLICT")
+    assert.ok(
+      editB.error?.code === "FILE_MODIFIED_SINCE_READ" || editB.error?.code === "MEMORY_CONFLICT",
+      `预期并发编辑触发 FILE_MODIFIED_SINCE_READ 或 MEMORY_CONFLICT，实际收到：${editB.error?.code}`,
+    )
 
     // 验证 200 条硬上限
     const fullLines = ["# Memory"]

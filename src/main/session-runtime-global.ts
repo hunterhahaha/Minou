@@ -6,7 +6,7 @@ import { isAbsolute } from "node:path"
 import type { ModelAdapter, ModelRef, UnifiedToolDefinition } from "../../runtime/model/src/types.ts"
 import type { ExecuteToolCall } from "../../runtime/agent/src/loop.ts"
 import type { ToolCallContext, ToolResult } from "../../runtime/tools/src/types.ts"
-import { createExecuteToolCall, registerShellTools, registerMCPTools, registerPermissionTool, ShellRouter, type MxcBackend, type RenderRegistry, type ToolRegistry } from "../../runtime/tools/src/index.ts"
+import { createExecuteToolCall, registerShellTools, registerMCPTools, registerPermissionTool, SessionReadFileStateStore, ShellRouter, type MxcBackend, type RenderRegistry, type ToolRegistry } from "../../runtime/tools/src/index.ts"
 import { MCPManager } from "../../runtime/mcp/src/index.ts"
 import { writeMxcEnvironmentConfig, type ConfigFilePaths } from "./config-files.ts"
 import { DEFAULT_MXC_ENVIRONMENT_CONFIG, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
@@ -31,6 +31,8 @@ export class SessionRuntimeGlobal {
   private mxcEnvironment: MxcEnvironmentConfig
   /** 全应用共享 Shell 进程资源。 */
   readonly shellRouter: ShellRouter
+  /** 运行期按对话懒加载的内存文件读取状态表，不跨重启持久化。 */
+  readonly readFileStates = new SessionReadFileStateStore()
   /** 桌面端按项目共享的命令权限表。 */
   readonly commandPermissions?: ProjectCommandPermissionStore
   /** 全应用共享连接与目录，Session 载入状态由各自 SessionState 保存。 */
@@ -101,23 +103,25 @@ export class SessionRuntimeGlobal {
   }
 
   /**
-   * 关闭永久退出协作的 Team Session 所持有的活动终端。
+   * 关闭永久退出协作的 Team Session 所持有的活动终端，并释放其内存文件读取状态。
    * @param projectId 当前成员所属 Project。
    * @param sessionId 已提交关闭状态的成员 ID。
    * @returns 所有活动终端已完成清理后解析。
    * @throws AggregateError 当某个终端无法清理时抛出。
    */
   async closeSessionTerminals(projectId: string, sessionId: string): Promise<void> {
+    this.readFileStates.delete(projectId, sessionId)
     await this.shellRouter.dispose(projectId, sessionId)
   }
 
   /**
-   * 应用退出时释放权限表监听，并并发清理共享 Shell、PTY 和 MCP 资源。
+   * 应用退出时释放权限表监听、内存文件状态，并并发清理共享 Shell、PTY 和 MCP 资源。
    *
    * @returns 全部进程工具清理完成时兑现的 Promise。
    * @throws AggregateError - 一个或多个清理任务失败；Electron 宿主负责记录并完成退出流程。
    */
   async disposeProcessTools(): Promise<void> {
+    this.readFileStates.clear()
     this.commandPermissions?.dispose()
     const results = await Promise.allSettled([this.shellRouter.dispose(), this.mcpManager.dispose()])
     const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason)

@@ -400,6 +400,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     try {
       assert.doesNotMatch(JSON.stringify(retriedLog.prepare("SELECT * FROM session_events").all()), /discarded-attempt/)
     } finally { retriedLog.close() }
+    await rm(inside, { force: true })
     const failedAfterWrite = await run([], (_body, attempt, response) => {
       if (attempt === 1) reply(response, [{ name: "write", args: { path: inside, content: "persist-before-model-error" } }], "")
       else { response.writeHead(400); response.end(JSON.stringify({ error: { message: "failed after write" } })) }

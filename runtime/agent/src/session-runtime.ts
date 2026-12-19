@@ -21,6 +21,7 @@ import {
   formatMemoryBaselineSection,
   MEMORY_INDEX_FILE,
   MemorySessionTracker,
+  readMemoryFileSnapshot,
   resolveMemoryCanonicalPath,
 } from "../../memory/src/index.ts"
 import { compressContext, summaryThreshold } from "../../context/src/index.ts"
@@ -75,6 +76,7 @@ import type {
   SessionSettingsPatch,
 } from "../../session/src/session-state.ts"
 import type { ToolCallContext, ToolExecutionContext, ToolResult } from "../../tools/src/types.ts"
+import type { ReadFileState } from "../../tools/src/file/read-file-state.ts"
 import type { AskUserParams, AskUserResult, PendingAskUser } from "../../tools/src/ask-user/types.ts"
 import { isPlainRecord } from "../../tools/src/tool-registry.ts"
 import { teamAllowsTool } from "../../tools/src/team/index.ts"
@@ -857,6 +859,7 @@ export class SessionRuntime implements SessionRepairPorts {
             projectId: this.projectGroupId,
             sessionId: this.sessionId,
             tracker: this.trackerFor(context.turn),
+            readFileState: this.readFileStateForSession(),
             requestApproval: (toolName, path, execution) => requestApproval(toolName, `文件路径需要授权：${path}`, execution),
             ...(this.projectContext.memoryDirectory !== undefined && {
               memory: {
@@ -1472,11 +1475,20 @@ export class SessionRuntime implements SessionRepairPorts {
   }
 
   /**
-   * 预置或刷新当前会话对 `MEMORY.md` 的已观测版本哈希，使模型无需额外读取即可直接编辑。
+   * 懒加载并返回当前对话在应用运行期内的内存 `ReadFileState`。
+   * @returns 当前对话的文件读取状态；全局对象未提供状态表（如最小单元测试桩）时为 `undefined`。
+   */
+  private readFileStateForSession(): ReadFileState | undefined {
+    return this.global.readFileStates?.getOrCreate(this.projectGroupId, this.sessionId)
+  }
+
+  /**
+   * 预置或刷新当前会话对 `MEMORY.md` 的已观测版本哈希与运行期 `ReadFileState`，使模型无需额外读取即可直接编辑。
    * @param hash 当前已同步给模型的 `MEMORY.md` SHA-256。
    * @param overwrite 为 true 时强制覆盖已记录版本（如轮前同步或 Summary 后）。
    */
   private async seedMemoryIndexSeen(hash: string, overwrite: boolean): Promise<void> {
+    const readFileState = this.readFileStateForSession()
     const memoryDir = this.projectContext.memoryDirectory
     if (memoryDir === undefined) return
     const indexPath = await resolveMemoryCanonicalPath(join(memoryDir, MEMORY_INDEX_FILE)).catch(() =>
@@ -1484,6 +1496,14 @@ export class SessionRuntime implements SessionRepairPorts {
     )
     if (overwrite || !this.memoryTracker.hasSeen(indexPath)) {
       this.memoryTracker.recordSeen(indexPath, hash, true)
+    }
+    if (readFileState !== undefined && (overwrite || !readFileState.has(indexPath))) {
+      const snapshot = await readMemoryFileSnapshot(memoryDir, indexPath, this.abortController.signal)
+      if (snapshot !== undefined && snapshot.hash === hash) {
+        readFileState.record(indexPath, snapshot.mtimeMs)
+      } else if (overwrite) {
+        readFileState.delete(indexPath)
+      }
     }
   }
 
@@ -1584,6 +1604,7 @@ export class SessionRuntime implements SessionRepairPorts {
           await this.sessionState.repairDerivedState(committed)
           this.turnBaseline = Promise.resolve(baseline)
           system = systemMessage
+          this.readFileStateForSession()?.clear()
           await this.seedMemoryIndexSeen(baseline.memorymd.hash, true)
         }
         const team = this.team

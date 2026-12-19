@@ -14,6 +14,7 @@ import type { SandboxMode } from "../../session/src/session-state.ts"
 import type { TeamToolRuntime } from "./team/types.ts"
 import type { AskUserParams, AskUserResult } from "./ask-user/types.ts"
 import type { MemoryAccessMode, MemorySessionTracker } from "../../memory/src/index.ts"
+import type { ReadFileState } from "./file/read-file-state.ts"
 
 /**
  * AgentLoop 交给统一工具执行入口的调用身份。
@@ -125,6 +126,8 @@ export interface FileToolRuntimeContext {
   sessionId: string
   /** 当前 Turn 的临时文件快照字典。 */
   tracker: TurnFileChangeTracker
+  /** 当前对话在应用运行期内的文件读取 mtime 缓存；生产运行时懒创建注入。 */
+  readFileState?: ReadFileState
   /**
    * 写审批事件并等待本次调用的决定。
    * @param toolName 当前工具名称。

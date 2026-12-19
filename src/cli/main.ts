@@ -17,6 +17,7 @@ import {
   MEMORY_INDEX_FILE,
   MemorySessionTracker,
   readMemoryBaseline,
+  readMemoryFileSnapshot,
   resolveMemoryCanonicalPath,
 } from "../../runtime/memory/src/index.ts"
 import type { ModelRef } from "../../runtime/model/src/types.ts"
@@ -31,7 +32,7 @@ import { buildSkillContext } from "../../runtime/skill/src/context.ts"
 import { TurnFileChangeTracker } from "../../runtime/session/src/file-changes.ts"
 import { SkillManager } from "../../runtime/skill/src/index.ts"
 import {
-  bundledRipgrepPath, createExecuteToolCall, registerFileTools, registerMCPTools,
+  bundledRipgrepPath, createExecuteToolCall, ReadFileState, registerFileTools, registerMCPTools,
   registerShellTools, registerSkillTools, RenderRegistry, ShellRouter, ToolRegistry,
   registerWebSearchTool, WEB_SEARCH_DATABASE_FILE,
   registerWebFetchTool,
@@ -454,9 +455,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       memorymd: { ...baseline.memorymd, ...fixed.memorymd },
       skills: { ...baseline.skills, content: fixed.skills.content },
     })
-    if (memoryTracker) {
+    const readFileState = new ReadFileState()
+    if (memoryTracker && memoryDirectory) {
       const canonicalIndex = await resolveMemoryCanonicalPath(memoryIndexPath).catch(() => resolve(memoryIndexPath))
       memoryTracker.recordSeen(canonicalIndex, baseline.memorymd.hash, true)
+      const snapshot = await readMemoryFileSnapshot(memoryDirectory, canonicalIndex, controller.signal)
+      if (snapshot !== undefined && snapshot.hash === baseline.memorymd.hash) {
+        readFileState.record(canonicalIndex, snapshot.mtimeMs)
+      }
     }
     checkStopped()
     const initial = await log.appendTurnStartAndUserMessage([
@@ -521,7 +527,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return executeTool(name, args, {
           ...context, projectId: "default",
           fileRuntime: {
-            projectId: "default", sessionId, tracker, requestApproval: approve,
+            projectId: "default", sessionId, tracker, readFileState, requestApproval: approve,
             ...(memoryDirectory && memoryTracker ? {
               memory: { directory: memoryDirectory, access: "read-write" as const, tracker: memoryTracker },
             } : {}),

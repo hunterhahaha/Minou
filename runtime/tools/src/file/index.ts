@@ -1,5 +1,5 @@
 /** 五个文件工具的登记、参数检查与文件操作；路径和 ripgrep 设施位于 filesystem/。 */
-import { createReadStream } from "node:fs"
+import { createReadStream, type Stats } from "node:fs"
 import { lstat, mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -20,9 +20,11 @@ import { fileAccessDecision } from "../security/index.ts"
 import { isPlainRecord, registerTool, type RenderRegistry, type ToolArgumentValidation, type ToolRegistry } from "../tool-registry.ts"
 import type { ToolExecutionContext } from "../types.ts"
 import { assertAllowedTextPath, assertValidTextContent, readVerifiedUtf8File } from "./text-guard.ts"
+import { FILE_MODIFIED_SINCE_READ, FILE_NOT_READ, type ReadFileState } from "./read-file-state.ts"
 import type { EditInput, EditResult, GlobInput, GlobResult, GrepInput, GrepMatch, GrepResult, ReadInput, ReadResult, WriteInput, WriteResult } from "./types.ts"
 
 export * from "./types.ts"
+export * from "./read-file-state.ts"
 
 /** 每次调用从磁盘读取的当前沙箱信息。 */
 export interface FileAccessState {
@@ -308,12 +310,50 @@ function fileError(error: unknown, fallback: string): AppError {
  * 读取目标类型并要求其为普通文件或目录。
  * @param path 已授权文件或目录。
  * @param directory 是否要求目录。
- * @returns 目标类型检查通过后解析。
+ * @returns 目标类型检查通过后的文件系统元信息。
  * @throws Error 目标不存在、无法读取或类型不符时抛出，由工具业务边界转换为错误结果。
  */
-async function requireKind(path: string, directory: boolean): Promise<void> {
+async function requireKind(path: string, directory: boolean): Promise<Stats> {
   const info = await stat(path)
   if (directory ? !info.isDirectory() : !info.isFile()) throw coded("INVALID_FILE_TYPE", directory ? "目标不是目录" : "目标不是普通文件")
+  return info
+}
+
+/**
+ * 校验已有文件在当前会话 `ReadFileState` 中已读取过，且磁盘最新 `mtimeMs` 与记录一致。
+ * @param path 已规范化的绝对文件路径。
+ * @param readFileState 当前会话的内存读取状态。
+ * @param currentMtimeMs 写入前从磁盘取得的最新 `mtimeMs`。
+ * @throws Error 未读取过或文件已被修改时抛出带稳定错误码的异常，提醒模型先读取文件。
+ */
+function assertReadFileStateFresh(path: string, readFileState: ReadFileState, currentMtimeMs: number): void {
+  const recorded = readFileState.get(path)
+  if (recorded === undefined) {
+    throw coded(
+      FILE_NOT_READ,
+      `修改已有文件前必须先使用 read 工具读取该文件，请先读取后再重试：${path}`,
+    )
+  }
+  if (currentMtimeMs !== recorded) {
+    throw coded(
+      FILE_MODIFIED_SINCE_READ,
+      `目标文件在最近一次读取后已发生变化（磁盘状态与当前会话记录不一致），请先使用 read 工具重新读取最新内容后再修改：${path}`,
+    )
+  }
+}
+
+/**
+ * 写入成功后从磁盘读取最新 `mtimeMs` 并刷新 `ReadFileState`；若目标刚写入即消失则移除过期缓存。
+ * @param path 已规范化的绝对文件路径。
+ * @param readFileState 当前会话的内存读取状态。
+ */
+async function refreshReadFileState(path: string, readFileState: ReadFileState): Promise<void> {
+  try {
+    const info = await stat(path)
+    readFileState.record(path, info.mtimeMs)
+  } catch {
+    readFileState.delete(path)
+  }
 }
 
 /**
@@ -423,8 +463,8 @@ async function executeGrep(input: GrepInput, context: ToolExecutionContext<GrepI
 async function executeRead(input: ReadInput, context: ToolExecutionContext<ReadInput>, deps: FileToolDependencies): Promise<ReadResult | AppError> {
   try {
     const { path, memoryDir } = await authorizedPath("read", input.path, context, deps)
-    await requireKind(path, false)
     const run = async (): Promise<ReadResult> => {
+      const info = await requireKind(path, false)
       const memoryHash = memoryDir !== undefined ? await readMemoryFileHash(path) : undefined
       const offset = input.offset ?? 1
       const limit = input.limit ?? 500
@@ -467,6 +507,7 @@ async function executeRead(input: ReadInput, context: ToolExecutionContext<ReadI
       if (memoryHash !== undefined) {
         context.fileRuntime!.memory!.tracker.recordSeen(path, memoryHash, true)
       }
+      context.fileRuntime?.readFileState?.record(path, info.mtimeMs)
       return { path, offset, lines, truncated, ...(nextOffset === undefined ? {} : { nextOffset }), ...(nextColumn === undefined ? {} : { nextColumn }) }
     }
     return memoryDir !== undefined ? await withMemoryReadLock(memoryDir, run, context.signal) : await run()
@@ -474,18 +515,27 @@ async function executeRead(input: ReadInput, context: ToolExecutionContext<ReadI
 }
 
 /**
- * 校验目标路径、待写入内容及已有普通文件的 UTF-8 合法性后，完整写入文件、隐式创建父目录并更新 Turn 追踪器。
+ * 校验目标路径、待写入内容及已有普通文件的 UTF-8 合法性后，完整写入文件、隐式创建父目录并更新 Turn 追踪器与读取状态。
  * @param input 已通过参数检查的业务输入。
  * @param context 包含调用身份、取消信号及 Session 注入资源的执行上下文。
  * @param deps 文件工具的 ripgrep 路径及最新权限读取端口。
- * @returns 当前工具业务结果；捕获的路径、审批、文本校验、取消及 I/O 异常转换为 AppError。
+ * @returns 当前工具业务结果；捕获的路径、审批、文本校验、读取状态、取消及 I/O 异常转换为 AppError。
  */
 async function executeWrite(input: WriteInput, context: ToolExecutionContext<WriteInput>, deps: FileToolDependencies): Promise<WriteResult | AppError> {
   try {
     const { path, memoryDir } = await authorizedPath("write", input.path, context, deps)
     assertAllowedTextPath(path)
     assertValidTextContent(input.content)
+    const readFileState = context.fileRuntime?.readFileState
     if (memoryDir !== undefined) {
+      if (readFileState !== undefined) {
+        let existingInfo: Stats | undefined
+        try { existingInfo = await requireKind(path, false) }
+        catch (error) { if (!isMissing(error)) throw error }
+        if (existingInfo !== undefined) {
+          assertReadFileStateFresh(path, readFileState, existingInfo.mtimeMs)
+        }
+      }
       const result = await writeOrEditMemoryFile({
         operation: "write",
         canonicalTarget: path,
@@ -494,13 +544,21 @@ async function executeWrite(input: WriteInput, context: ToolExecutionContext<Wri
         content: input.content,
         signal: context.signal,
       })
+      readFileState?.record(path, result.mtimeMs)
       return { path, operation: result.operation, bytesWritten: result.bytesWritten }
     }
     const tracker = context.fileRuntime?.tracker
     if (tracker === undefined) throw coded("FILE_RUNTIME_MISSING", "当前 Session 缺少文件变更追踪器")
     let before: Buffer | null = null
-    try { await requireKind(path, false); before = (await readVerifiedUtf8File(path)).buffer }
+    let existingInfo: Stats | undefined
+    try { existingInfo = await requireKind(path, false) }
     catch (error) { if (!isMissing(error)) throw error }
+    if (existingInfo !== undefined) {
+      if (readFileState !== undefined) {
+        assertReadFileStateFresh(path, readFileState, existingInfo.mtimeMs)
+      }
+      before = (await readVerifiedUtf8File(path)).buffer
+    }
     await mkdir(dirname(path), { recursive: true })
     const current = await canonicalPath(input.path)
     if (current !== path) throw coded("PATH_CHANGED", "创建父目录期间目标路径发生变化")
@@ -508,23 +566,31 @@ async function executeWrite(input: WriteInput, context: ToolExecutionContext<Wri
     const after = Buffer.from(input.content, "utf8")
     await writeFile(path, after)
     tracker.record(path, before, after)
+    if (readFileState !== undefined) {
+      await refreshReadFileState(path, readFileState)
+    }
     return { path, operation: before === null ? "created" : "overwritten", bytesWritten: after.length }
   } catch (error) { return fileError(error, "WRITE_FAILED") }
 }
 
 /**
- * 校验目标路径、替换文本及已有普通文件的 UTF-8 合法性，唯一精确匹配 oldText 后写回文件并更新 Turn 追踪器。
+ * 校验目标路径、替换文本及已有普通文件的 UTF-8 合法性，唯一精确匹配 oldText 后写回文件并更新 Turn 追踪器与读取状态。
  * @param input 已通过参数检查的业务输入。
  * @param context 包含调用身份、取消信号及 Session 注入资源的执行上下文。
  * @param deps 文件工具的 ripgrep 路径及最新权限读取端口。
- * @returns 当前工具业务结果；捕获的路径、审批、文本校验、取消及 I/O 异常转换为 AppError。
+ * @returns 当前工具业务结果；捕获的路径、审批、文本校验、读取状态、取消及 I/O 异常转换为 AppError。
  */
 async function executeEdit(input: EditInput, context: ToolExecutionContext<EditInput>, deps: FileToolDependencies): Promise<EditResult | AppError> {
   try {
     const { path, memoryDir } = await authorizedPath("edit", input.path, context, deps)
     assertAllowedTextPath(path)
     assertValidTextContent(input.newText)
+    const readFileState = context.fileRuntime?.readFileState
     if (memoryDir !== undefined) {
+      if (readFileState !== undefined) {
+        const info = await requireKind(path, false)
+        assertReadFileStateFresh(path, readFileState, info.mtimeMs)
+      }
       const result = await writeOrEditMemoryFile({
         operation: "edit",
         canonicalTarget: path,
@@ -534,9 +600,13 @@ async function executeEdit(input: EditInput, context: ToolExecutionContext<EditI
         newText: input.newText,
         signal: context.signal,
       })
+      readFileState?.record(path, result.mtimeMs)
       return { path, replacements: 1, bytesWritten: result.bytesWritten }
     }
-    await requireKind(path, false)
+    const info = await requireKind(path, false)
+    if (readFileState !== undefined) {
+      assertReadFileStateFresh(path, readFileState, info.mtimeMs)
+    }
     const { buffer: before, text: content } = await readVerifiedUtf8File(path)
     const first = content.indexOf(input.oldText)
     if (first < 0) throw coded("MATCH_NOT_FOUND", "oldText 未匹配目标文件")
@@ -547,6 +617,9 @@ async function executeEdit(input: EditInput, context: ToolExecutionContext<EditI
     const after = Buffer.from(content.slice(0, first) + input.newText + content.slice(first + input.oldText.length), "utf8")
     await writeFile(path, after)
     context.fileRuntime?.tracker.record(path, before, after)
+    if (readFileState !== undefined) {
+      await refreshReadFileState(path, readFileState)
+    }
     return { path, replacements: 1, bytesWritten: after.length }
   } catch (error) { return fileError(error, "EDIT_FAILED") }
 }
