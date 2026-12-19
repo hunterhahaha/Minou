@@ -171,10 +171,10 @@ async function main() {
   await idle()
   assert.equal(await evaluate(`document.querySelector('[aria-label="环境变量模式"]')?.value`), "inherit-filtered")
 
-  // 拒绝小写、通配符、空白与空输入
+  // 拒绝小写、通配符、空白与空输入（全部通过错误 Toast 反馈）
   await fillVariable("openai_api_key")
-  assert.match(await evaluate(`document.querySelector('.settings-inline-error')?.textContent ?? ''`), /大写/)
   await clickButtonText("添加")
+  assert.match(await evaluate(`document.querySelector('.settings-toast[role="alert"]')?.textContent ?? ''`), /大写/)
   assert.deepEqual(await renderedVariables(), [], "包含小写字母的变量名不能加入名单")
 
   await fillVariable("API_KEY*")
@@ -183,16 +183,17 @@ async function main() {
     node.focus()
     node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })()`)
-  assert.match(await evaluate(`document.querySelector('.settings-inline-error')?.textContent ?? ''`), /通配符/)
+  assert.match(await evaluate(`document.querySelector('.settings-toast[role="alert"]')?.textContent ?? ''`), /通配符/)
   assert.deepEqual(await renderedVariables(), [], "包含通配符的变量名不能加入名单")
 
   await fillVariable("BAD KEY")
   await clickButtonText("添加")
+  assert.match(await evaluate(`document.querySelector('.settings-toast[role="alert"]')?.textContent ?? ''`), /空白/)
   assert.deepEqual(await renderedVariables(), [], "包含空白的变量名不能加入名单")
 
   await fillVariable("")
   await clickButtonText("添加")
-  assert.match(await evaluate(`document.querySelector('.settings-inline-error')?.textContent ?? ''`), /请输入/)
+  assert.match(await evaluate(`document.querySelector('.settings-toast[role="alert"]')?.textContent ?? ''`), /请输入/)
 
   // 添加合法大写变量名（含首尾空白规范化与 Windows 标点）并自动保存、验证去重
   await fillVariable("OPENAI_API_KEY")
@@ -216,8 +217,8 @@ async function main() {
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "MY_CUSTOM_TOKEN", "PROGRAMFILES(X86)"])
 
   await fillVariable("OPENAI_API_KEY")
-  assert.match(await evaluate(`document.querySelector('.settings-inline-error')?.textContent ?? ''`), /已在排除名单中/)
   await clickButtonText("添加")
+  assert.match(await evaluate(`document.querySelector('.settings-toast[role="alert"]')?.textContent ?? ''`), /已在排除名单中/)
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "MY_CUSTOM_TOKEN", "PROGRAMFILES(X86)"], "重复变量名应被去重拒绝")
   await fillVariable("")
 
@@ -240,7 +241,7 @@ async function main() {
   const originalConfig = await readFile(paths.configPath, "utf8")
   await writeFile(paths.configPath, "{")
   await selectMode("sdk-default")
-  await until("保存失败告警并恢复原模式", () => evaluate(`document.querySelector('[aria-label="MXC 沙箱设置"] [role="alert"]')?.textContent.includes('无法保存') && document.querySelector('[aria-label="环境变量模式"]')?.value === 'inherit-filtered'`))
+  await until("保存失败告警并恢复原模式", () => evaluate(`document.querySelector('.settings-toast[role="alert"]')?.textContent.includes('无法保存') && document.querySelector('[aria-label="环境变量模式"]')?.value === 'inherit-filtered'`))
   await idle()
   assert.deepEqual(await renderedVariables(), ["OPENAI_API_KEY", "PROGRAMFILES(X86)"])
   assert.deepEqual(runtime.getMxcEnvironmentConfig(), { mode: "inherit-filtered", excludedVariables: ["OPENAI_API_KEY", "PROGRAMFILES(X86)"] })

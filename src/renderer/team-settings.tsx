@@ -8,13 +8,12 @@ import { isTeamWakeupConfig, MIN_TEAM_POLLING_INTERVAL, type TeamWakeupConfig } 
  * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns 团队协作设置内容。
  */
-export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
+export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string, tone?: "success" | "error") => void }) {
   const [config, setConfig] = useState<TeamWakeupConfig>()
   const [draft, setDraft] = useState<string>()
   const [loadError, setLoadError] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const savingRef = useRef(false)
   const skipBlurRef = useRef(false)
 
@@ -38,19 +37,17 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
     const trimmed = rawValue.trim()
     if (trimmed === String(config.pollingInterval)) {
       setDraft(undefined)
-      setErrorMessage(null)
       return
     }
     const parsed = { pollingInterval: trimmed === "" ? Number.NaN : Number(trimmed) }
     if (!isTeamWakeupConfig(parsed)) {
       setDraft(undefined)
-      setErrorMessage(`请输入不少于 ${MIN_TEAM_POLLING_INTERVAL} 秒的安全整数，已恢复原值。`)
+      onNotify(`请输入不少于 ${MIN_TEAM_POLLING_INTERVAL} 秒的安全整数，已恢复原值。`, "error")
       return
     }
     savingRef.current = true
     onBusyChange(true)
     setSaving(true)
-    setErrorMessage(null)
     try {
       const saved = await window.minou.setTeamWakeupConfig(parsed)
       setConfig(saved)
@@ -58,7 +55,7 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
       onNotify("已保存并应用。")
     } catch {
       setDraft(undefined)
-      setErrorMessage("无法保存团队唤醒设置，已恢复原值，请重试。")
+      onNotify("无法保存团队唤醒设置，已恢复原值，请重试。", "error")
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -83,7 +80,6 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
             aria-describedby="team-wakeup-pollingInterval" value={draft ?? String(config.pollingInterval)}
             onChange={(event) => {
               setDraft(event.currentTarget.value)
-              setErrorMessage(null)
             }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return
@@ -97,7 +93,6 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
                 event.stopPropagation()
                 skipBlurRef.current = true
                 setDraft(undefined)
-                setErrorMessage(null)
                 event.currentTarget.blur()
               }
             }}
@@ -108,7 +103,6 @@ export function TeamSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: 
           <span id="team-wakeup-pollingInterval" className="settings-field-hint">空闲的 Router 和成员按此间隔检查未读 Issue，至少 {MIN_TEAM_POLLING_INTERVAL} 秒。按回车或失焦自动保存。</span>
         </label>
       </div>
-      {errorMessage && <p className="project-dialog-error" role="alert">{errorMessage}</p>}
     </div>}
   </section>
 }

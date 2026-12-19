@@ -73,7 +73,7 @@ async function main() {
   await fill("shellPath", executable)
   await waitSaved()
   await fill("shellTimeoutMs", "0")
-  await until("document.querySelector('[name=shellTimeoutMs]').value === '120000' && document.querySelector('#shell-timeout-hint')?.getAttribute('role') === 'alert'")
+  await until("document.querySelector('[name=shellTimeoutMs]').value === '120000' && Boolean(document.querySelector('.settings-toast[role=alert]'))")
   await fill("shellTimeoutMs", "3210")
   await waitSaved()
   await until("!document.querySelector('.settings-toast')")
@@ -85,7 +85,7 @@ async function main() {
   await writeFile(nonExecutable, "not executable", { mode: 0o600 })
   for (const invalid of [nonExecutable, process.execPath, executable + " -c", join(profile, "missing", windows ? "cmd.exe" : "sh")]) {
     await fill("shellPath", invalid)
-    await until(`!!document.querySelector('#shell-error') && document.querySelector('[name=shellPath]').value === ${JSON.stringify(executable)}`)
+    await until(`Boolean(document.querySelector('.settings-toast[role=alert]')) && document.querySelector('[name=shellPath]').value === ${JSON.stringify(executable)}`)
     assert.equal(await readFile(paths.configPath, "utf8"), snapshot)
     assert.deepEqual(config.runtime, expected)
   }

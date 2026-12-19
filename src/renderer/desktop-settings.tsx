@@ -8,11 +8,10 @@ import { isCloseBehavior, type CloseBehavior, type CloseSettings } from "../prel
  * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns 通用设置分区内容。
  */
-export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
+export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string, tone?: "success" | "error") => void }) {
   const [settings, setSettings] = useState<CloseSettings | null>(null)
   const [behavior, setBehavior] = useState<CloseBehavior>("tray")
   const [loadError, setLoadError] = useState(false)
-  const [saveError, setSaveError] = useState(false)
   const [loadingAttempt, setLoadingAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
@@ -41,7 +40,6 @@ export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (bus
     onBusyChange(true)
     setSaving(true)
     setBehavior(nextBehavior)
-    setSaveError(false)
     try {
       const value = await window.minouWindow.setCloseBehavior(nextBehavior)
       setSettings(value)
@@ -49,7 +47,7 @@ export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (bus
       onNotify("已保存。")
     } catch {
       setBehavior(previous)
-      setSaveError(true)
+      onNotify("无法保存窗口关闭设置，请重试。", "error")
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -81,7 +79,6 @@ export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (bus
           </span>
         </label>
       </div>
-      {saveError && <p className="project-dialog-error" role="alert">无法保存窗口关闭设置，请重试。</p>}
     </div>}
   </section>
 }

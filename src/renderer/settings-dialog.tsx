@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { IconArrowLeft, IconCheck, IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSearch, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
+import { IconAlertCircle, IconArrowLeft, IconCheck, IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSearch, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
 import { useDialogFocus } from "./dialog-focus.tsx"
 
 import type {
@@ -334,16 +334,17 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
   const [creating, setCreating] = useState(false)
   /** 同步守住各分区请求期间的关闭和导航路径。 */
   const creatingRef = useRef(false)
-  const [toast, setToast] = useState<{ id: number; message: string } | null>(null)
+  const [toast, setToast] = useState<{ id: number; message: string; tone: "success" | "error" } | null>(null)
   const toastIdRef = useRef(0)
 
   /**
-   * 展示一条自动消失的设置页轻量提示，避免操作成功反馈常驻页面并挤占布局。
-   * @param message 操作完成后的简短状态说明。
+   * 展示一条自动消失的设置页轻量提示，避免成功或错误通知常驻页面并挤占布局。
+   * @param message 操作完成或失败后的简短说明。
+   * @param tone 提示语义：默认 `"success"`，错误态为 `"error"`，均在 3 秒后自动消失。
    */
-  function notify(message: string): void {
+  function notify(message: string, tone: "success" | "error" = "success"): void {
     toastIdRef.current += 1
-    setToast({ id: toastIdRef.current, message })
+    setToast({ id: toastIdRef.current, message, tone })
   }
 
   useEffect(() => {
@@ -635,13 +636,13 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
         {section === "search" && <section className="settings-dialog-content" aria-label="搜索服务设置"><WebSearchSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
         {section === "mcp" && <section className="settings-dialog-content" aria-label="MCP 设置"><McpSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
         {section === "skills" && <section className="settings-dialog-content" aria-label="技能设置"><SkillSettings projects={projects} onReloadProjects={onReloadProjects} skillsByScope={skillsByScope} onSkillsChange={onSkillsChange} onBusyChange={handleCreatingChange} /></section>}
+        {toast && <div key={toast.id} className="settings-toast" data-tone={toast.tone} role={toast.tone === "error" ? "alert" : "status"} aria-live={toast.tone === "error" ? "assertive" : "polite"}>
+          {toast.tone === "error" ? <IconAlertCircle size={15} stroke={2} aria-hidden="true" /> : <IconCheck size={15} stroke={2} aria-hidden="true" />}
+          <span>{toast.message}</span>
+        </div>}
         </div>
       </div>
     </section>
-    {toast && <div key={toast.id} className="settings-toast" role="status" aria-live="polite">
-      <IconCheck size={15} stroke={2} aria-hidden="true" />
-      <span>{toast.message}</span>
-    </div>}
   </div>
 }
 

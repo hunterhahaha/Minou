@@ -6,15 +6,13 @@ import type { ShellSettingsConfig } from "../preload/session-api.ts"
  * @param props 保存期间锁定设置页面的切换和返回，并在保存成功时触发轻量提示。
  * @returns Shell 路径、普通命令超时和主进程校验反馈。
  */
-export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
+export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string, tone?: "success" | "error") => void }) {
   const [config, setConfig] = useState<ShellSettingsConfig>()
   const [loadError, setLoadError] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [path, setPath] = useState("")
   const [timeout, setTimeoutText] = useState("")
   const [pathError, setPathError] = useState<string>()
-  const [timeoutError, setTimeoutError] = useState<string>()
-  const [saveError, setSaveError] = useState(false)
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
   const skipPathBlur = useRef(false)
@@ -28,14 +26,12 @@ export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy:
       setPath(saved.shellPath ?? "")
       setTimeoutText(String(saved.shellTimeoutMs))
       setPathError(saved.pathError)
-      setTimeoutError(undefined)
-      setSaveError(false)
     }).catch(() => { if (active) setLoadError(true) })
     return () => { active = false }
   }, [attempt])
 
   /**
-   * 提交单个字段变更到主进程；路径校验失败或写入失败时恢复为原已保存值。
+   * 提交单个字段变更到主进程；路径校验失败或写入失败时恢复为原已保存值并弹错误提示。
    * @param nextPath 待保存的 Shell 路径（空串表示恢复自动选择）。
    * @param nextTimeoutMs 待保存的命令超时毫秒数。
    * @param field 本次触发提交的字段，用于失败回滚。
@@ -46,23 +42,22 @@ export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy:
     pending.current = true
     onBusyChange(true)
     setSaving(true)
-    setSaveError(false)
     try {
       const saved = await window.minou.setShellSettings({ ...(nextPath ? { shellPath: nextPath } : {}), shellTimeoutMs: nextTimeoutMs })
-      setPathError(saved.pathError)
       if (saved.pathError) {
         setPath(config.shellPath ?? "")
+        onNotify(saved.pathError, "error")
       } else {
         setConfig(saved)
         setPath(saved.shellPath ?? "")
         setTimeoutText(String(saved.shellTimeoutMs))
-        setTimeoutError(undefined)
+        setPathError(undefined)
         onNotify("已保存。")
       }
     } catch {
       if (field === "path") setPath(config.shellPath ?? "")
       else setTimeoutText(String(config.shellTimeoutMs))
-      setSaveError(true)
+      onNotify("无法保存 Shell 设置，已恢复原值，请重试。", "error")
     } finally {
       pending.current = false
       setSaving(false)
@@ -89,16 +84,14 @@ export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy:
     const trimmed = rawValue.trim()
     if (trimmed === String(config.shellTimeoutMs)) {
       setTimeoutText(String(config.shellTimeoutMs))
-      setTimeoutError(undefined)
       return
     }
     const parsed = trimmed === "" ? Number.NaN : Number(trimmed)
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 600000) {
       setTimeoutText(String(config.shellTimeoutMs))
-      setTimeoutError("请输入 1 到 600000 之间的整数，已恢复原值。")
+      onNotify("请输入 1 到 600000 之间的整数，已恢复原值。", "error")
       return
     }
-    setTimeoutError(undefined)
     void persist(config.shellPath ?? "", parsed, "timeout")
   }
 
@@ -118,7 +111,7 @@ export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy:
           <span>Shell 可执行文件</span>
           <input name="shellPath" value={path} disabled={saving} autoComplete="off" spellCheck={false}
             placeholder="自动选择" aria-invalid={!!pathError} aria-describedby={pathError ? "shell-hint shell-error" : "shell-hint"}
-            onChange={(event) => { setPath(event.currentTarget.value); setPathError(undefined); setSaveError(false) }}
+            onChange={(event) => { setPath(event.currentTarget.value); setPathError(undefined) }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return
               if (event.key === "Enter") {
@@ -145,8 +138,8 @@ export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy:
         <label className="settings-field settings-row settings-row-inline">
           <span className="settings-row-copy">普通命令超时（毫秒）</span>
           <input className="settings-row-control" name="shellTimeoutMs" type="number" min="1" max="600000" step="1" disabled={saving}
-            value={timeout} aria-invalid={!!timeoutError} aria-describedby="shell-timeout-hint"
-            onChange={(event) => { setTimeoutText(event.currentTarget.value); setTimeoutError(undefined); setSaveError(false) }}
+            value={timeout} aria-describedby="shell-timeout-hint"
+            onChange={(event) => { setTimeoutText(event.currentTarget.value) }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return
               if (event.key === "Enter") {
@@ -159,7 +152,6 @@ export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy:
                 event.stopPropagation()
                 skipTimeoutBlur.current = true
                 setTimeoutText(String(config.shellTimeoutMs))
-                setTimeoutError(undefined)
                 event.currentTarget.blur()
               }
             }}
@@ -167,12 +159,11 @@ export function ShellSettings({ onBusyChange, onNotify }: { onBusyChange: (busy:
               if (skipTimeoutBlur.current) { skipTimeoutBlur.current = false; return }
               commitTimeout(event.currentTarget.value)
             }} />
-          <span id="shell-timeout-hint" className={timeoutError ? "settings-inline-error" : "settings-field-hint"} role={timeoutError ? "alert" : undefined}>
-            {timeoutError ?? "默认 120000 毫秒，交互式终端不受此限制。"}
+          <span id="shell-timeout-hint" className="settings-field-hint">
+            默认 120000 毫秒，交互式终端不受此限制。
           </span>
         </label>
       </div>
-      {saveError && <p className="project-dialog-error" role="alert">无法保存 Shell 设置，已恢复原值，请重试。</p>}
     </div>}
   </section>
 }

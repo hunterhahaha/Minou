@@ -60,16 +60,14 @@ function validateExcludedVariableDraft(raw: string, existing: readonly string[])
  * @param props.onNotify 保存成功后的轻量提示回调。
  * @returns MXC 沙箱设置分区内容。
  */
-export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string) => void }) {
+export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: boolean) => void; onNotify: (message: string, tone?: "success" | "error") => void }) {
   const [config, setConfig] = useState<MxcEnvironmentConfig | null>(null)
   const [mode, setMode] = useState<MxcEnvironmentMode>("sdk-default")
   const [excludedVariables, setExcludedVariables] = useState<string[]>([])
   const [variableInput, setVariableInput] = useState("")
-  const [variableError, setVariableError] = useState<string | null>(null)
   const [loadError, setLoadError] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState(false)
   const savingRef = useRef(false)
   const mountedRef = useRef(true)
   const variableInputRef = useRef<HTMLInputElement>(null)
@@ -77,7 +75,6 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
   const modeHintId = useId()
   const inputId = useId()
   const listHintId = useId()
-  const variableErrorId = useId()
 
   useEffect(() => {
     mountedRef.current = true
@@ -92,18 +89,11 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
       setMode(value.mode)
       setExcludedVariables([...value.excludedVariables])
       setVariableInput("")
-      setVariableError(null)
-      setSaveError(false)
     }).catch(() => {
       if (active) setLoadError(true)
     })
     return () => { active = false }
   }, [loadAttempt])
-
-  const liveVariableError = variableInput.trim() === ""
-    ? null
-    : validateExcludedVariableDraft(variableInput, excludedVariables).error
-  const inlineVariableError = variableError ?? liveVariableError
 
   /**
    * 立即提交新的 MXC 环境变量配置至主进程；失败时恢复为原已保存配置并展示错误。
@@ -115,7 +105,6 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
     savingRef.current = true
     onBusyChange(true)
     setSaving(true)
-    setSaveError(false)
     setMode(nextConfig.mode)
     setExcludedVariables([...nextConfig.excludedVariables])
     try {
@@ -130,7 +119,7 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
       if (mountedRef.current) {
         setMode(config.mode)
         setExcludedVariables([...config.excludedVariables])
-        setSaveError(true)
+        onNotify("无法保存 MXC 沙箱设置，已恢复原值，请重试。", "error")
       }
       return false
     } finally {
@@ -147,11 +136,10 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
     if (!config || savingRef.current) return
     const result = validateExcludedVariableDraft(variableInput, excludedVariables)
     if (result.value === null) {
-      setVariableError(result.error)
+      onNotify(result.error, "error")
       variableInputRef.current?.focus()
       return
     }
-    setVariableError(null)
     const ok = await persist({ mode: config.mode, excludedVariables: [...config.excludedVariables, result.value] })
     if (ok && mountedRef.current) {
       setVariableInput("")
@@ -166,7 +154,6 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
    */
   async function removeVariable(name: string, index: number): Promise<void> {
     if (!config || savingRef.current) return
-    setVariableError(null)
     const ok = await persist({ mode: config.mode, excludedVariables: config.excludedVariables.filter((item) => item !== name) })
     if (ok && mountedRef.current) {
       requestAnimationFrame(() => {
@@ -228,13 +215,11 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
               spellCheck={false}
               placeholder="例如：OPENAI_API_KEY"
               aria-label="新增排除变量名"
-              aria-describedby={inlineVariableError !== null ? `${listHintId} ${variableErrorId}` : listHintId}
-              aria-invalid={inlineVariableError !== null || undefined}
+              aria-describedby={listHintId}
               value={variableInput}
               disabled={saving}
               onChange={(event) => {
                 setVariableInput(event.currentTarget.value)
-                setVariableError(null)
               }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return
@@ -245,7 +230,6 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
                   event.preventDefault()
                   event.stopPropagation()
                   setVariableInput("")
-                  setVariableError(null)
                 }
               }}
             />
@@ -264,7 +248,6 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
               ? "按完整大写变量名精确匹配过滤，仅保存变量名，不读取或展示变量值。"
               : "按完整大写变量名精确匹配过滤，仅在「继承宿主环境并过滤」模式下生效；切换模式会保留当前名单。"}
           </span>
-          {inlineVariableError !== null && <p id={variableErrorId} className="settings-inline-error" role="alert">{inlineVariableError}</p>}
           {excludedVariables.length === 0
             ? <p className="settings-empty-note">暂未添加自定义排除变量。</p>
             : <ul ref={listRef} className="mxc-variable-list" aria-label="自定义排除变量名单">
@@ -283,8 +266,6 @@ export function MxcSettings({ onBusyChange, onNotify }: { onBusyChange: (busy: b
               </ul>}
         </div>
       </div>
-
-      {saveError && <p className="project-dialog-error" role="alert">无法保存 MXC 沙箱设置，已恢复原值，请重试。</p>}
     </div>}
   </section>
 }

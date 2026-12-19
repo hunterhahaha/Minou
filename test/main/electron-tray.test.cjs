@@ -182,7 +182,7 @@ async function exercise(mode, profile) {
     select.dispatchEvent(new Event("change", { bubbles: true }))
   })()`)
   await chooseBehavior("quit")
-  await until(() => evaluate('Boolean(document.querySelector(".desktop-settings-form [role=alert]"))'), "保存失败提示")
+  await until(() => evaluate('Boolean(document.querySelector(".settings-toast[role=alert]"))'), "保存失败提示")
   assert.equal((await closeSettings()).behavior, "tray")
   assert.equal(await evaluate('document.querySelector(".desktop-settings-form select").value'), "tray")
   await rmdir(preferencePath)
