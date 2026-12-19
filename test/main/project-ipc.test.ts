@@ -78,6 +78,8 @@ async function main(): Promise<void> {
     assert.match(empty.projectId, /^[0-9a-f]{8}-[0-9a-f-]{27}$/)
     assert.equal(new Date(empty.updatedAt).toISOString(), empty.updatedAt)
     assert.equal((await stat(join(sessionsDirectory, empty.projectId, "workspace"))).isDirectory(), true)
+    assert.equal((await stat(join(sessionsDirectory, empty.projectId, "memory"))).isDirectory(), true)
+    assert.equal(await readFile(join(sessionsDirectory, empty.projectId, "memory", "MEMORY.md"), "utf8"), "# Memory\n")
     assert.deepEqual(readProjectWorkspace(databasePath, empty.projectId).sessions, [])
     assert.deepEqual(JSON.parse(await readFile(join(sessionsDirectory, empty.projectId, "skills", "registry.json"), "utf8")), { version: 1, skills: [] })
     const permissionFile = join(sessionsDirectory, empty.projectId, "permissions.json")

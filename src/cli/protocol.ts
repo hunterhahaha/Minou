@@ -10,7 +10,7 @@ import type { RealUsage, SandboxMode } from "../../runtime/session/src/session-s
 import { checkConfig } from "../main/config-schema.ts"
 
 /** 自动审批的固定工具组；只影响已触发的审批。 */
-export const TOOL_GROUPS = ["file", "shell", "terminal", "mcp", "skill", "memory"] as const
+export const TOOL_GROUPS = ["file", "shell", "terminal", "mcp", "skill"] as const
 /** 一种明确的自动审批分组。 */
 export type ToolGroup = typeof TOOL_GROUPS[number]
 /** 结束原因同时决定公共状态和进程退出码。 */
@@ -356,7 +356,7 @@ Options:
   --restrict-system-tools <bool> 是否启用内置工具白名单，默认 false
   --system-tools <list>          工具名，进程按 shell、terminal 类别，逗号分隔
   --sandbox-mode <mode>          full-access|sandbox-full-access|sandbox-read-only|auto
-  --auto-approve-groups <list>   file,shell,terminal,mcp,skill,memory；auto 模式由模型审核
+  --auto-approve-groups <list>   file,shell,terminal,mcp,skill；auto 模式由模型审核
   --auto-approve-tools <list>    工具名，进程按 shell、terminal 类别；auto 模式由模型审核
   --output <path>                可选回答文件，写入 UTF-8 纯文本
   --outputjson <path>            可选最终运行结果，写入 JSON 文件

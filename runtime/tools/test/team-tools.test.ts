@@ -128,8 +128,8 @@ async function main(): Promise<void> {
     assert.equal(teamAllowsTool(name, "router"), false)
     assert.equal(teamAllowsTool(name, "member"), true)
   }
-  assert.equal(teamAllowsTool("memory_list", "member"), false)
-  assert.equal(teamAllowsTool("memory_list", "router"), true)
+  assert.equal(teamAllowsTool("read", "member"), true)
+  assert.equal(teamAllowsTool("write", "member"), true)
   assert.equal(teamAllowsTool("shell_input", "router"), true)
   assert.equal(teamAllowsTool("shell", "router"), true)
 

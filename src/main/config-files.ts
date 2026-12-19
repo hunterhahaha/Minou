@@ -13,6 +13,7 @@ import type { ShellSettings } from "../../runtime/tools/src/shell/types.ts"
 import type { MCPConfig } from "../../runtime/mcp/src/types.ts"
 import { initializeProviderDatabase, PROVIDER_DATABASE_FILE } from "./provider-store.ts"
 import { initializeSkillSource, synchronizeSkillSource } from "../../runtime/skill/src/index.ts"
+import { initializeMemoryDirectory } from "../../runtime/memory/src/index.ts"
 import { initializeWorkspaceDatabase, listProjectWorkspaces } from "./workspace-store.ts"
 import { initializeWebSearchDatabase, WEB_SEARCH_DATABASE_FILE } from "../../runtime/tools/src/web-search/store.ts"
 import { DEFAULT_MXC_ENVIRONMENT_CONFIG, isMxcEnvironmentConfig, type MxcEnvironmentConfig } from "../../runtime/tools/src/security/mxc-environment-config.ts"
@@ -71,6 +72,8 @@ export interface ConfigInitializationOptions {
   skipCommandPermissions?: boolean
   /** 为 true 时不创建、扫描或同步任何 Skill 来源目录与 registry。 */
   skipSkills?: boolean
+  /** 为 true 时不创建或初始化项目记忆目录与 MEMORY.md。 */
+  skipMemory?: boolean
 }
 
 /**
@@ -328,12 +331,19 @@ export async function initializeConfigFilesSnapshot(
   initializeProviderDatabase(providerDatabasePath)
   initializeWebSearchDatabase(join(rootDir, WEB_SEARCH_DATABASE_FILE))
   initializeWorkspaceDatabase(workspaceDatabasePath)
+  const projects = listProjectWorkspaces(workspaceDatabasePath)
   const sources = options.skipSkills ? [] : [
     { directory: join(rootDir, "skills"), scope: "global" as const },
-    ...listProjectWorkspaces(workspaceDatabasePath).map((project) => ({ directory: join(sessionsDir, project.id, "skills"), scope: "project" as const })),
+    ...projects.map((project) => ({ directory: join(sessionsDir, project.id, "skills"), scope: "project" as const })),
   ]
   await Promise.all(sources.map(({ directory }) => initializeSkillSource(directory)))
   await Promise.all(sources.map(({ directory, scope }) => synchronizeSkillSource(directory, scope)))
+  if (!options.skipMemory) {
+    await Promise.all([
+      initializeMemoryDirectory(defaultDir),
+      ...projects.map((project) => initializeMemoryDirectory(join(sessionsDir, project.id))),
+    ])
+  }
   await initializeSessionEventDatabase(join(rootDir, "events.sqlite"), true)
   initializeSessionMetaDatabase(metaDatabasePath)
 

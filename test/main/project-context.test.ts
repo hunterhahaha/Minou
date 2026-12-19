@@ -117,12 +117,17 @@ async function testResolvesWorkspaceAgentsAndSkills(): Promise<void> {
       { name: "disabled", enabled: false },
     ])
 
+    await mkdir(join(projectDirectory, "memory"), { recursive: true })
+    await writeFile(join(projectDirectory, "memory", "MEMORY.md"), "# Memory\n- [note.md](note.md) - note: check\n")
+
     const context = resolveProjectContext({
       rootDirectory: root,
       skillManager: new SkillManager(root, estimateLocalTokens),
     }, PROJECT_ID)
+    assert.equal(context.memoryDirectory, join(projectDirectory, "memory"))
     assert.ok(context.workspaceInfo.includes(`"cwd": "${associatedDirectory.replaceAll("\\", "\\\\")}"`))
     assert.ok(context.workspaceInfo.includes(`"projectId": "${PROJECT_ID}"`))
+    assert.ok(context.workspaceInfo.includes(`"memoryDirectory": "${join(projectDirectory, "memory").replaceAll("\\", "\\\\")}"`))
 
     const baseline = await context.resolveCurrentBaseline()
     assert.equal(baseline.agentsmd.path, join(associatedDirectory, "AGENTS.md"))
@@ -130,6 +135,12 @@ async function testResolvesWorkspaceAgentsAndSkills(): Promise<void> {
     assert.equal(
       baseline.agentsmd.hash,
       createHash("sha256").update("Always verify changes.\n").digest("hex"),
+    )
+    assert.equal(baseline.memorymd.path, join(projectDirectory, "memory", "MEMORY.md"))
+    assert.equal(baseline.memorymd.content, "# Memory\n- [note.md](note.md) - note: check\n")
+    assert.equal(
+      baseline.memorymd.hash,
+      createHash("sha256").update("# Memory\n- [note.md](note.md) - note: check\n").digest("hex"),
     )
     assert.deepEqual(baseline.skills.entries.slice().sort((a, b) => a.name.localeCompare(b.name)), [{
       name: "review",
@@ -263,6 +274,8 @@ async function testDefaultContext(): Promise<void> {
     assert.deepEqual(current.skills.entries.map((entry) => entry.name), ["global-skill"])
     assert.equal(current.skills.content.includes("project-skill"), false)
     assert.equal(current.agentsmd.path, join(workspace, "AGENTS.md"))
+    assert.equal(current.memorymd.path, join(root, "sessions", "default", "memory", "MEMORY.md"))
+    assert.equal(current.memorymd.content, "")
   })
 }
 

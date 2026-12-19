@@ -128,7 +128,7 @@ AgentLoop 在带用量的 `assistant/message` 中携带该请求 Adapter 的 `co
 
 [tool-registry.ts](../runtime/tools/src/tool-registry.ts) 登记定义与业务执行函数，RenderRegistry 登记结果整理器。[tool-executor.ts](../runtime/tools/src/tool-executor.ts) 统一查表、检查业务参数、执行并整理 ToolResult；普通工具错误以结果返回模型，结果整理器失败时使用公共错误回退。
 
-[tool-scheduler.ts](../runtime/tools/src/tool-scheduler.ts) 按模型调用顺序切轮。连续共享只读调用同轮并发，独占调用各自成轮；上一轮结束后才启动下一轮，同轮谁先完成谁先交出结果。共享名单为 `glob`、`grep`、`read`、`skill_load`、`memory_list`、`memory_read`、`mcp_list_tools`、`web_search`、`web_fetch`；未在名单中的工具，包括动态 MCP 工具，默认独占。
+[tool-scheduler.ts](../runtime/tools/src/tool-scheduler.ts) 按模型调用顺序切轮。连续共享只读调用同轮并发，独占调用各自成轮；上一轮结束后才启动下一轮，同轮谁先完成谁先交出结果。共享名单为 `glob`、`grep`、`read`、`skill_load`、`mcp_list_tools`、`web_search`、`web_fetch`；未在名单中的工具，包括动态 MCP 工具，默认独占。
 
 `web_search` 在桌面与 CLI 入口成对登记工具和后端 render，不修改 SessionRuntimeGlobal。启动流程初始化用户 `.minou/web-search.sqlite`；执行时从中读取当前唯一启用项，对保存的完整请求字符串替换 `${query}`，再解析 JSON、分离 `url` 并向 fetch 透传其余配置。请求与响应读取共用取消信号和 30 秒超时，不自动重试；停止后返回 `CANCELLED`，超时返回独立搜索错误。此流程不调用模型网络重试器。JMESPath 负责输出 `WebSearchItem[]`，工具保留现有数组检查，并使用宿主注入的 `estimateLocalTokens` 将每条字符串 `snippet` 限制为至多 800 token（含末尾省略号），不拆开代理对、不保存完整摘要，其它字段保持原值，再包装成 `WebSearchResult`；专属 render 输出编号、标题、URL、摘要与可选发布时间，再由现有 Loop 写入事件和回填上下文。未配置、请求与解析错误以普通工具错误返回，不携带请求凭据或原始响应。实现见 [web-search](../runtime/tools/src/web-search/index.ts) 与 [render](../runtime/tools/src/render/web-search.ts)。
 
@@ -166,11 +166,11 @@ Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 nod
 
 ## 固定上下文、外部能力与恢复
 
-- [project-context.ts](../src/main/project-context.ts) 从数据库读取 Project，选择首个关联目录作为 cwd；没有关联目录时使用内置 workspace。当前 cwd 下的 AGENTS.md 和启用 Skill 组成基线，允许根包括内置 workspace 与关联目录。
+- [project-context.ts](../src/main/project-context.ts) 从数据库读取 Project，选择首个关联目录作为 cwd；没有关联目录时使用内置 workspace。当前 cwd 下的 AGENTS.md、项目 `sessions/<group>/memory/MEMORY.md` 和启用 Skill 组成基线，`<workspace_info>` 附带 `memoryDirectory`；允许根包括内置 workspace 与关联目录（记忆目录单独由 `FileToolRuntimeContext.memory` 授权，不并入 Shell 允许根）。
 - Skill 启用项按名称合并，Project 同名来源覆盖 Global，禁用的 Project 项也可屏蔽 Global；描述进入上下文，正文通过 `skill_load` 按需读取。来源历史按 scope + path 区分，已有来源的状态变化静默同步。
 - MCPManager 共享连接和完整 Catalog，各 Session 单独记录载入身份。`tool_search` 搜索并载入，或经 `mcp_list_tools` / `mcp_load_tools` 载入。预算为模型窗口的 5%，按最近调用记录淘汰；单批自身超预算时仍整批载入。实际载入和淘汰产生有序增量。同一次载入先提交移除、再提交带定义快照的新增，事件提交后同步 Session Meta。显式重新载入同名工具也提交当前定义快照，覆盖后续请求中的旧定义；新载入计数不包含刷新项。模型请求使用历史定义，真正执行仍由当前 Catalog 校验工具和参数。
-- Memory 不默认把正文注入系统消息；模型通过三件记忆工具按需访问当前 Project/default 的共享 Markdown。
-- Event Log 是已执行事实的恢复依据，SessionState 据此修复 Meta、`contextstate.json` 与 `agents_md.snapshot`，不能把页面缓存作为持久化事实。
+- 项目记忆存放在 `sessions/<group>/memory/`：`MEMORY.md` 索引以 `<memory_md>` 注入系统提示固定基线，每次 Turn 前结合 `memory_md.snapshot` 对比磁盘变化（变更行比例 ≤ 30% 且 Diff 更短时下发 unified diff，否则全量下发 `<memory_md_update>`）；具体知识按平铺 `name`/`description`/`type` YAML 叶子文件存放，模型通过 `glob`、`grep`、`read`、 `write`、`edit` 直接访问，由 [memory 模块](../runtime/memory/src/index.ts) 施加目录读写锁、跨进程 `.memory.lock`、`MemorySessionTracker` 乐观哈希防冲突、200 条索引上限及非空 `MEMORY.md` 仅允许 `edit` 校验；Team Member 仅只读，记忆修改不记入 `turn/file_changes`，Turn 结束后后台将未引用叶子归档至 `memory/_archive/`。
+- Event Log 是已执行事实的恢复依据，SessionState 据此修复 Meta、`contextstate.json`、`agents_md.snapshot` 与 `memory_md.snapshot`，不能把页面缓存作为持久化事实。
 
 事件日志的 `appendEvent` 在原写入事务中只读取并校验当前会话的尾部事件，再分配下一个序号。MCP 载入把增量和 `tool/result` 放进同一个事务，提交后同步可从日志重建的 Session Meta。带 MCP 增量的写入、Turn 首批写入和完整读取检查全量历史。尾部之前的记录损坏由下一次全量校验报告。
 
@@ -190,7 +190,7 @@ min(contextWindow × 0.8, contextWindow - maxOutputTokens - (10000 + maxOutputTo
 
 每个正常 Step 从宿主取得已提交的有序历史。最近成功的 `summary/end` 是历史的首项，其 MCP 快照作为工具基线。Builder 结合基础工具、基线和后续事件构造消息与工具表。桌面和 CLI 共用这一请求形状，CLI 首轮以空 MCP 基线启动，续跑用同一套 SessionState 重放已提交的载入事件。标题和独立 Summary 继续传显式消息。
 
-Anthropic 专用 Adapter 用 `Anthropic` / `anthropic_messages` 保存原生块。`thinking` 累积思考文本与签名，`redacted_thinking` 单独存为文本为空的统一 thinking 块，密文保留在原生 JSON 中。请求按块回放来源名称严格等于 `Anthropic` 的 JSON，其他 thinking 块跳过。首次回放原生思考块时固定顶层工具表，后续增量按序作为内联变更放在整组工具结果后，同名工具新增用于替换定义。系统提示中的 AGENTS.md 与 Skill 使用持久化基线，普通 Turn 的 AGENTS.md 变化只追加 `context_update` 并更新比较快照，成功 Summary 才替换固定基线。独立 Summary 将通用消息作为文本材料。历史的系统提示和消息前缀仍需满足服务端的签名校验。 [Anthropic Messages 转换](../runtime/model/src/gateway/anthropic/anthropic-messages-adapter.ts) · [Claude 签名前缀规则](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions)
+Anthropic 专用 Adapter 用 `Anthropic` / `anthropic_messages` 保存原生块。`thinking` 累积思考文本与签名，`redacted_thinking` 单独存为文本为空的统一 thinking 块，密文保留在原生 JSON 中。请求按块回放来源名称严格等于 `Anthropic` 的 JSON，其他 thinking 块跳过。首次回放原生思考块时固定顶层工具表，后续增量按序作为内联变更放在整组工具结果后，同名工具新增用于替换定义。系统提示中的 AGENTS.md、MEMORY.md 与 Skill 使用持久化基线，普通 Turn 的 AGENTS.md 与 MEMORY.md 变化只追加 `context_update` 并更新各自比较快照，成功 Summary 才替换固定基线。独立 Summary 将通用消息作为文本材料。历史的系统提示和消息前缀仍需满足服务端的签名校验。 [Anthropic Messages 转换](../runtime/model/src/gateway/anthropic/anthropic-messages-adapter.ts) · [Claude 签名前缀规则](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions)
 
 ## 搜索服务配置管理
 

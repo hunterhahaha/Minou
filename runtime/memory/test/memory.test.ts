@@ -1,110 +1,351 @@
-/** Markdown 记忆的持久化、分类、排序、并发与失败恢复测试。 */
+/** 项目级文件系统记忆核心模块的单元测试：YAML 校验、索引上限、30% Diff、锁与并发、归档。 */
 import assert from "node:assert/strict"
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
-import { MemoryManager, validateMemoryContent } from "../src/index.ts"
+import {
+  computeMemoryUpdate,
+  extractMemoryIndexFilenames,
+  formatMemoryBaselineSection,
+  isValidLeafFilename,
+  parseMemoryIndexStrict,
+  validateMemoryLeaf,
+} from "../src/format.ts"
+import { resolveMemoryCanonicalPath, withMemoryReadLock, withMemoryWriteLock } from "../src/lock.ts"
+import {
+  archiveUnreferencedLeaves,
+  initializeMemoryDirectory,
+  memoryDirectoryForProject,
+  MemorySessionTracker,
+  readMemoryBaseline,
+  writeOrEditMemoryFile,
+} from "../src/store.ts"
+import { INITIAL_MEMORY_INDEX, MAX_MEMORY_INDEX_ENTRIES, MEMORY_LOCK_FILE } from "../src/types.ts"
 
-const PROJECT = "00000000-0000-4000-8000-000000000001"
-const TIME = "2026-10-09T01:02:03.004Z"
-const entry = { level1: "工具", level2: "文件", content: "用户偏好小步修改。" }
-const selection = [{ level1: "工具", level2: ["文件"] }]
+const PROJECT_ID = "00000000-0000-4000-8000-000000000021"
 
-/** @returns 正常、错误与恢复路径验证完成。 @throws AssertionError 行为偏离存储契约。 */
+/** 构造合法的叶子文件 Markdown 原文。 */
+function leafDoc(name: string, description: string, type: string, body: string): string {
+  return `---\nname: ${name}\ndescription: ${description}\ntype: ${type}\n---\n\n${body}\n`
+}
+
+/** 验证文件名规则、YAML frontmatter 校验与索引格式校验。 */
+function testValidationAndFormatting(): void {
+  assert.equal(isValidLeafFilename("auth-gotcha.md"), true)
+  for (const invalid of ["", ".", "..", ".hidden.md", "_archive.md", "_draft.md", "MEMORY.md", "memory.md", "sub/a.md", "sub\\a.md", "plain.txt", " .md", "a.md "]) {
+    assert.equal(isValidLeafFilename(invalid), false, `expected invalid filename: ${invalid}`)
+  }
+
+  const parsed = validateMemoryLeaf(leafDoc("Auth Gotcha", "Token refresh rules", "feedback", "Always rotate token before retry."))
+  assert.deepEqual(parsed.meta, { name: "Auth Gotcha", description: "Token refresh rules", type: "feedback" })
+  assert.match(parsed.body, /Always rotate token/)
+
+  for (const badLeaf of [
+    "No frontmatter",
+    "---\nname: a\ndescription: b\n---\n\nBody",
+    "---\nname: a\ndescription: b\ntype: invalid_type\n---\n\nBody",
+    "---\nname: a\ndescription: b\ntype: user\nextra: 1\n---\n\nBody",
+    "---\nname: line1\\nline2\ndescription: \"\"\ntype: project\n---\n\nBody",
+    "---\nname: \"line1\nline2\"\ndescription: b\ntype: project\n---\n\nBody",
+    "---\nname: a\ndescription: b\ntype: reference\n---\n\n   \n",
+  ]) {
+    assert.throws(() => validateMemoryLeaf(badLeaf), { code: "MEMORY_LEAF_INVALID" })
+  }
+
+  const validIndex = "# Memory\n\n## Decisions\n\n- [auth.md](auth.md) - token/auth: keep single refresh path\n- [prefs.md](prefs.md) - UI prefs: concise replies\n"
+  const entries = parseMemoryIndexStrict(validIndex)
+  assert.deepEqual(entries.map((entry) => entry.filename), ["auth.md", "prefs.md"])
+  assert.deepEqual([...extractMemoryIndexFilenames(validIndex)], ["auth.md", "prefs.md"])
+
+  for (const badIndex of [
+    "- plain bullet without link",
+    "- [a.md](b.md) - mismatch link",
+    "- [sub/a.md](sub/a.md) - nested path",
+    "- [a.md](a.md) -   ",
+    "- [a.md](a.md) - first\n- [A.md](A.md) - duplicate case",
+  ]) {
+    assert.throws(() => parseMemoryIndexStrict(badIndex), { code: "MEMORY_INDEX_INVALID" })
+  }
+
+  assert.equal(formatMemoryBaselineSection(""), "")
+  assert.equal(formatMemoryBaselineSection("# Memory\n"), "<memory_md>\n# Memory\n</memory_md>")
+}
+
+/** 验证 30% Diff 阈值、大改动与空/非空切换退回完整版。 */
+function testMemoryDiffThreshold(): void {
+  const makeLines = (count: number) => [
+    "# Memory",
+    ...Array.from({ length: count }, (_, i) => `- [item-${i}.md](item-${i}.md) - trigger-${i}: conclusion-${i}`),
+  ].join("\n") + "\n"
+
+  const tenLines = makeLines(9)
+  assert.equal(computeMemoryUpdate(tenLines, tenLines), null)
+
+  const smallChange = tenLines.replace("conclusion-3", "updated-3")
+  const diffUpdate = computeMemoryUpdate(tenLines, smallChange)
+  assert.ok(diffUpdate !== null)
+  assert.equal(diffUpdate.mode, "diff")
+  assert.match(diffUpdate.content, /<memory_md_update mode="diff">/)
+  assert.match(diffUpdate.content, /```diff/)
+  assert.match(diffUpdate.content, /\+.*updated-3/)
+
+  let largeChange = tenLines
+  for (const idx of [0, 2, 4, 6]) {
+    largeChange = largeChange.replace(`conclusion-${idx}`, `rewritten-${idx}`)
+  }
+  const fullUpdate = computeMemoryUpdate(tenLines, largeChange)
+  assert.ok(fullUpdate !== null)
+  assert.equal(fullUpdate.mode, "full")
+  assert.match(fullUpdate.content, /<memory_md_update mode="full">/)
+  assert.match(fullUpdate.content, /rewritten-6/)
+
+  assert.equal(computeMemoryUpdate("", tenLines)?.mode, "full")
+  const emptied = computeMemoryUpdate(tenLines, "")
+  assert.equal(emptied?.mode, "full")
+  assert.match(emptied!.content, /deleted or is empty/)
+}
+
+/** 验证初始化、仅允许 edit、引用完整性、200 条上限与乐观并发冲突。 */
+async function testStoreGuardsAndConcurrency(root: string): Promise<void> {
+  const projectDir = join(root, "sessions", PROJECT_ID)
+  await mkdir(projectDir, { recursive: true })
+  await initializeMemoryDirectory(projectDir)
+  const memDir = memoryDirectoryForProject(root, PROJECT_ID)
+  const canonicalDir = await resolveMemoryCanonicalPath(memDir)
+  const indexPath = join(canonicalDir, "MEMORY.md")
+  assert.equal(await readFile(indexPath, "utf8"), INITIAL_MEMORY_INDEX)
+
+  const baseline = await readMemoryBaseline(memDir)
+  assert.equal(baseline.content, INITIAL_MEMORY_INDEX)
+  assert.equal(baseline.hash, createHash("sha256").update(INITIAL_MEMORY_INDEX).digest("hex"))
+
+  const sessionA = new MemorySessionTracker()
+  const sessionB = new MemorySessionTracker()
+  sessionA.recordSeen(indexPath, baseline.hash, true)
+  sessionB.recordSeen(indexPath, baseline.hash, true)
+
+  await assert.rejects(
+    writeOrEditMemoryFile({
+      operation: "write", canonicalTarget: indexPath, canonicalMemoryDir: canonicalDir,
+      tracker: sessionA, content: "# Memory\n- [x.md](x.md) - x: y\n",
+    }),
+    { code: "MEMORY_INDEX_EDIT_ONLY" },
+  )
+
+  await assert.rejects(
+    writeOrEditMemoryFile({
+      operation: "edit", canonicalTarget: indexPath, canonicalMemoryDir: canonicalDir,
+      tracker: sessionA, oldText: "# Memory\n", newText: "# Memory\n- [missing.md](missing.md) - trigger: fact\n",
+    }),
+    { code: "MEMORY_LEAF_MISSING" },
+  )
+
+  const leafAPath = join(canonicalDir, "alpha.md")
+  await writeOrEditMemoryFile({
+    operation: "write", canonicalTarget: leafAPath, canonicalMemoryDir: canonicalDir,
+    tracker: sessionA, content: leafDoc("Alpha", "When checking alpha", "project", "Alpha detail."),
+  })
+  await writeOrEditMemoryFile({
+    operation: "edit", canonicalTarget: indexPath, canonicalMemoryDir: canonicalDir,
+    tracker: sessionA, oldText: "# Memory\n", newText: "# Memory\n- [alpha.md](alpha.md) - alpha: detail\n",
+  })
+
+  await assert.rejects(
+    writeOrEditMemoryFile({
+      operation: "edit", canonicalTarget: indexPath, canonicalMemoryDir: canonicalDir,
+      tracker: sessionB, oldText: "# Memory\n", newText: "# Memory\n- [beta.md](beta.md) - beta: fact\n",
+    }),
+    { code: "MEMORY_CONFLICT" },
+  )
+  await assert.rejects(
+    writeOrEditMemoryFile({
+      operation: "write", canonicalTarget: leafAPath, canonicalMemoryDir: canonicalDir,
+      tracker: sessionB, content: leafDoc("Alpha B", "Overwrite", "project", "Overwrite attempt."),
+    }),
+    { code: "MEMORY_CONFLICT" },
+  )
+
+  await assert.rejects(
+    writeOrEditMemoryFile({
+      operation: "write", canonicalTarget: join(canonicalDir, "_archive", "old.md"), canonicalMemoryDir: canonicalDir,
+      tracker: sessionA, content: leafDoc("Old", "Desc", "project", "Body"),
+    }),
+    { code: "MEMORY_ARCHIVE_FORBIDDEN" },
+  )
+  await assert.rejects(
+    writeOrEditMemoryFile({
+      operation: "write", canonicalTarget: join(canonicalDir, "nested", "leaf.md"), canonicalMemoryDir: canonicalDir,
+      tracker: sessionA, content: leafDoc("Nested", "Desc", "project", "Body"),
+    }),
+    { code: "MEMORY_INVALID_PATH" },
+  )
+
+  const bulkIndexLines = ["# Memory"]
+  for (let i = 1; i <= MAX_MEMORY_INDEX_ENTRIES; i += 1) {
+    const fname = `leaf-${i}.md`
+    await writeFile(join(canonicalDir, fname), leafDoc(`Leaf ${i}`, `Trigger ${i}`, "project", `Body ${i}.`))
+    bulkIndexLines.push(`- [${fname}](${fname}) - t${i}: c${i}`)
+  }
+  const full200 = `${bulkIndexLines.join("\n")}\n`
+  await writeFile(indexPath, full200)
+  sessionA.recordSeen(indexPath, full200)
+
+  await writeOrEditMemoryFile({
+    operation: "write", canonicalTarget: join(canonicalDir, "leaf-201.md"), canonicalMemoryDir: canonicalDir,
+    tracker: sessionA, content: leafDoc("Leaf 201", "Trigger 201", "project", "Body 201."),
+  })
+  await assert.rejects(
+    writeOrEditMemoryFile({
+      operation: "edit", canonicalTarget: indexPath, canonicalMemoryDir: canonicalDir,
+      tracker: sessionA,
+      oldText: "- [leaf-200.md](leaf-200.md) - t200: c200",
+      newText: "- [leaf-200.md](leaf-200.md) - t200: c200\n- [leaf-201.md](leaf-201.md) - t201: c201",
+    }),
+    { code: "MEMORY_INDEX_LIMIT_EXCEEDED" },
+  )
+}
+
+/** 验证目录读写锁、跨进程写锁过期回收与取消信号。 */
+async function testLocksAndCrossProcessRecovery(root: string): Promise<void> {
+  const memDir = join(root, "lock-project", "memory")
+  await mkdir(memDir, { recursive: true })
+  const events: string[] = []
+  let activeReaders = 0
+  let maxConcurrentReaders = 0
+  let releaseReaders!: () => void
+  const readersHold = new Promise<void>((resolveHold) => { releaseReaders = resolveHold })
+  let bothReadersInside!: () => void
+  const bothInside = new Promise<void>((resolveInside) => { bothReadersInside = resolveInside })
+
+  const r1 = withMemoryReadLock(memDir, async () => {
+    activeReaders += 1
+    maxConcurrentReaders = Math.max(maxConcurrentReaders, activeReaders)
+    events.push("r1-start")
+    if (activeReaders === 2) bothReadersInside()
+    await readersHold
+    events.push("r1-end")
+    activeReaders -= 1
+  })
+  const r2 = withMemoryReadLock(memDir, async () => {
+    activeReaders += 1
+    maxConcurrentReaders = Math.max(maxConcurrentReaders, activeReaders)
+    events.push("r2-start")
+    if (activeReaders === 2) bothReadersInside()
+    await readersHold
+    events.push("r2-end")
+    activeReaders -= 1
+  })
+
+  await bothInside
+  const w = withMemoryWriteLock(memDir, async () => {
+    assert.equal(activeReaders, 0)
+    events.push("w-start")
+    await new Promise((r) => setTimeout(r, 20))
+    events.push("w-end")
+  })
+  await new Promise((r) => setTimeout(r, 15))
+  const r3 = withMemoryReadLock(memDir, async () => {
+    events.push("r3-after-write")
+  })
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(events.includes("r3-after-write"), false, "写者排队时新读者不得插队")
+  releaseReaders()
+
+  await Promise.all([r1, r2, w, r3])
+  assert.equal(maxConcurrentReaders, 2)
+  assert.ok(events.indexOf("w-start") > events.indexOf("r1-end"))
+  assert.ok(events.indexOf("w-start") > events.indexOf("r2-end"))
+  assert.ok(events.indexOf("r3-after-write") > events.indexOf("w-end"))
+  assert.equal((await readdir(memDir)).includes(MEMORY_LOCK_FILE), false, "锁文件不得位于 memory/ 目录内")
+
+  const lockPath = join(root, "lock-project", MEMORY_LOCK_FILE)
+  await writeFile(lockPath, JSON.stringify({ pid: 999999999, createdAt: Date.now() - 1000, token: "dead" }))
+  let enteredAfterReclaim = false
+  await withMemoryWriteLock(memDir, async () => { enteredAfterReclaim = true }, { lockTimeoutMs: 500 })
+  assert.equal(enteredAfterReclaim, true)
+
+  await writeFile(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now(), token: "live" }))
+  await assert.rejects(
+    withMemoryWriteLock(memDir, async () => {}, { lockTimeoutMs: 80, staleLockMs: 60_000 }),
+    { code: "MEMORY_LOCK_TIMEOUT" },
+  )
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 30)
+  await assert.rejects(
+    withMemoryWriteLock(memDir, async () => {}, { signal: controller.signal, lockTimeoutMs: 5000, staleLockMs: 60_000 }),
+    { code: "CANCELLED" },
+  )
+  await rm(lockPath, { force: true })
+}
+
+/** 验证后台归档：显式移除立即归档、并发新叶子保留、超时孤儿归档与重名时间戳后缀。 */
+async function testArchiving(root: string): Promise<void> {
+  const fixedNow = Date.UTC(2026, 11, 19, 1, 2, 3)
+  const memDir = join(root, "archive-project", "memory")
+  await mkdir(join(root, "archive-project"), { recursive: true })
+  await initializeMemoryDirectory(join(root, "archive-project"))
+  const indexPath = join(memDir, "MEMORY.md")
+  await writeFile(join(memDir, "keep.md"), leafDoc("Keep", "Keep", "project", "Keep body."))
+  await writeFile(join(memDir, "removed.md"), leafDoc("Removed", "Removed", "project", "Removed body."))
+  await writeFile(join(memDir, "fresh-orphan.md"), leafDoc("Fresh", "Fresh", "project", "Just written by another session."))
+  await writeFile(join(memDir, "stale-orphan.md"), leafDoc("Stale", "Stale", "project", "Old unreferenced leaf."))
+  const freshTime = new Date(fixedNow - 10_000)
+  await utimes(join(memDir, "fresh-orphan.md"), freshTime, freshTime)
+  const staleTime = new Date(fixedNow - 120_000)
+  await utimes(join(memDir, "stale-orphan.md"), staleTime, staleTime)
+  await writeFile(indexPath, "# Memory\n- [keep.md](keep.md) - keep: body\n")
+
+  await mkdir(join(memDir, "_archive"), { recursive: true })
+  await writeFile(join(memDir, "_archive", "removed.md"), "earlier archive")
+
+  const first = await archiveUnreferencedLeaves(memDir, ["removed.md"], {
+    graceMs: 60_000,
+    now: () => fixedNow,
+  })
+  assert.deepEqual(first.archived.map((item) => item.filename).sort(), ["removed.md", "stale-orphan.md"])
+  assert.equal((await lstat(join(memDir, "keep.md"))).isFile(), true)
+  assert.equal((await lstat(join(memDir, "fresh-orphan.md"))).isFile(), true, "60 秒宽限期内的新建孤儿叶子不得被误归档")
+  const archivedFiles = await readdir(join(memDir, "_archive"))
+  assert.ok(archivedFiles.includes("removed.md"))
+  assert.ok(archivedFiles.includes("removed.20261219T010203Z.md"))
+  assert.ok(archivedFiles.includes("stale-orphan.md"))
+}
+
+/** 验证损坏索引时读取基线不抛错且后台归档安全跳过。 */
+async function testMalformedIndexSafety(root: string): Promise<void> {
+  const projectDir = join(root, "malformed-project")
+  await mkdir(projectDir, { recursive: true })
+  await initializeMemoryDirectory(projectDir)
+  const memDir = join(projectDir, "memory")
+  await writeFile(join(memDir, "MEMORY.md"), "manual broken content without valid link format\n")
+  await writeFile(join(memDir, "leaf.md"), leafDoc("Leaf", "Desc", "project", "Body"))
+
+  const baseline = await readMemoryBaseline(memDir)
+  assert.match(baseline.content, /manual broken content/)
+  const archived = await archiveUnreferencedLeaves(memDir, ["leaf.md"])
+  assert.deepEqual(archived.archived, [])
+  assert.equal((await lstat(join(memDir, "leaf.md"))).isFile(), true)
+}
+
+/** 测试入口。 */
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-memory-"))
-  const directory = join(root, "sessions", "default")
-  const path = join(directory, "memory.md")
   try {
-    await mkdir(directory, { recursive: true })
-    await mkdir(join(root, "sessions", PROJECT))
-    const manager = new MemoryManager(root, () => new Date(TIME))
-    assert.throws(() => new MemoryManager("relative"), /绝对路径/)
-    assert.deepEqual(await manager.list("default"), { sections: [] })
-    assert.deepEqual(await manager.read("default", selection), { sections: [{ level1: "工具", level2: "文件", memories: [], truncated: false }] })
-    assert.deepEqual(await manager.write("default", []), { memories: [] })
-    await assert.rejects(lstat(path), { code: "ENOENT" })
-    await assert.rejects(manager.list("../outside"), /projectId 无效/)
-    await assert.rejects(manager.list("00000000-0000-4000-8000-000000000002"), { code: "MEMORY_PROJECT_UNAVAILABLE" })
-
-    const first = await manager.write("default", [entry, { ...entry, level2: "终端", content: "多行\n正文" }, { level1: "架构", level2: "决策", content: "暂不增加依赖。" }])
-    assert.deepEqual(first.memories[0], { level1: "工具", level2: "文件", createdAt: TIME })
-    assert.equal("content" in first.memories[0], false)
-    assert.match(await readFile(path, "utf8"), /<2026-10-09T01:02:03\.004Z>\n用户偏好小步修改。/)
-    assert.deepEqual(await manager.list("default"), { sections: [{ level1: "工具", level2: ["文件", "终端"] }, { level1: "架构", level2: ["决策"] }] })
-    assert.deepEqual(await manager.list(PROJECT), { sections: [] })
-    const bodies = ["末尾保留空行\n\n", "\n首行为空\n正文", "```md\n# 正文中的标题\n<2026-10-09T01:02:03.004Z>\n```", "~~~\n## 正文\n~~~", "### 三级正文标题\n普通文本"]
-    for (const content of bodies) await manager.write("default", [{ ...entry, content }])
-    const restored = new MemoryManager(root)
-    assert.deepEqual((await restored.read("default", selection)).sections[0].memories.map((item) => item.content), [...bodies].reverse().concat(entry.content))
-    await manager.write(PROJECT, [{ ...entry, content: "另一个项目" }])
-    assert.equal((await manager.read(PROJECT, selection)).sections[0].memories[0].content, "另一个项目")
-
-    const before = await readFile(path, "utf8")
-    for (const content of ["", " \n ", "正文\n# 冲突", "  ## 冲突", "正文\n<2026-10-09T01:02:03.004Z>", "```\n未闭合", "~~~\n未闭合"]) {
-      assert.throws(() => validateMemoryContent(content), { code: "INVALID_TOOL_ARGUMENTS" })
-      await assert.rejects(manager.write("default", [entry, { ...entry, content }]), { code: "INVALID_TOOL_ARGUMENTS" })
-    }
-    await assert.rejects(manager.write("default", [{ ...entry, level1: "一级\n分类" }]), { code: "INVALID_TOOL_ARGUMENTS" })
-    assert.equal(await readFile(path, "utf8"), before, "整批校验失败不能追加前面的有效记录")
-
-    const external = "# 工具\n\n## 文件\n\n<2026-10-09T10:00:00+08:00>\n较早\n\n<2026-10-09T02:30:00Z>\n较晚\n\n<2026-10-09T02:30:00.000Z>\n同一时刻后追加\n\n## 终端\n\n<2026-10-09T01:00:00Z>\n单条\n"
-    await writeFile(path, external.replace(/\n/g, "\r\n"))
-    const requested = [{ level1: "工具", level2: ["文件", "终端", "缺失"] }, { level1: "缺失", level2: ["分类"] }]
-    const limited = await manager.read("default", requested, 2)
-    assert.deepEqual(limited.sections[0].memories.map((item) => item.content), ["同一时刻后追加", "较晚"])
-    assert.deepEqual(limited.sections.map((item) => item.truncated), [true, false, false, false])
-    assert.equal((await manager.read("default", selection)).sections[0].memories.length, 3)
-    assert.equal((await manager.read("default", selection, 3)).sections[0].truncated, false)
-    assert.deepEqual(await manager.read("default", []), { sections: [] })
-    assert.deepEqual(await manager.read("default", [{ level1: "工具", level2: [] }]), { sections: [] })
-    for (const limit of [0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) await assert.rejects(manager.read("default", selection, limit), { code: "INVALID_TOOL_ARGUMENTS" })
-
-    await Promise.all(Array.from({ length: 12 }, (_, index) => manager.write("default", [{ ...entry, content: `并发 ${index}` }])))
-    const concurrent = (await manager.read("default", selection)).sections[0].memories.map((item) => item.content)
-    assert.equal(concurrent.length, 15)
-    for (let index = 0; index < 12; index += 1) assert.ok(concurrent.includes(`并发 ${index}`))
-    const unchanged = await readFile(path, "utf8")
-    const cancelled = new AbortController()
-    cancelled.abort()
-    await assert.rejects(manager.list("default", cancelled.signal), { code: "CANCELLED" })
-    await assert.rejects(manager.write("default", [entry], cancelled.signal), { code: "CANCELLED" })
-    let clockCalls = 0
-    const brokenClock = new MemoryManager(root, () => ++clockCalls === 2 ? new Date(NaN) : new Date(TIME))
-    await assert.rejects(brokenClock.write("default", [entry, entry]), RangeError)
-    assert.equal(await readFile(path, "utf8"), unchanged)
-    await brokenClock.write("default", [entry])
-    const preCommit = new AbortController()
-    const cancellingClock = new MemoryManager(root, () => { preCommit.abort(); return new Date(TIME) })
-    const beforeCancel = await readFile(path, "utf8")
-    await assert.rejects(cancellingClock.write("default", [entry], preCommit.signal), { code: "CANCELLED" })
-    assert.equal(await readFile(path, "utf8"), beforeCancel)
-    assert.equal((await readdir(directory)).some((name) => name.endsWith(".tmp")), false)
-
-    if (process.platform === "win32") {
-      await chmod(path, 0o444)
-      try {
-        await assert.rejects(manager.write("default", [entry]), { code: "MEMORY_WRITE_FAILED" })
-        assert.equal(await readFile(path, "utf8"), beforeCancel)
-        assert.equal((await readdir(directory)).some((name) => name.endsWith(".tmp")), false)
-      } finally { await chmod(path, 0o666) }
-      await manager.write("default", [entry])
-    }
-
-    for (const corrupt of ["孤立正文", "## 缺少一级分类", "# 工具\n## 文件\n<2026-02-30T00:00:00Z>\n日期无效", "# 工具\n## 文件\n<2026-10-09T00:00:00Z>\n", "# 工具\n## 文件\n<2026-10-09T00:00:00Z>\n```\n未闭合", "# 工具\n# 工具", "# 工具\n## 文件\n## 文件"]) {
-      await writeFile(path, corrupt)
-      await assert.rejects(manager.list("default"), { code: "MEMORY_FORMAT_INVALID" })
-      await assert.rejects(manager.write("default", [entry]), { code: "MEMORY_FORMAT_INVALID" })
-      assert.equal(await readFile(path, "utf8"), corrupt)
-    }
-    await rm(path)
-    await mkdir(path)
-    await assert.rejects(manager.read("default", selection), { code: "MEMORY_FILE_INVALID" })
-    await assert.rejects(manager.write("default", [entry]), { code: "MEMORY_FILE_INVALID" })
-    console.log("memory.test.ts: 持久化、排序、并发与失败恢复通过")
+    testValidationAndFormatting()
+    testMemoryDiffThreshold()
+    await testStoreGuardsAndConcurrency(root)
+    await testLocksAndCrossProcessRecovery(root)
+    await testArchiving(root)
+    await testMalformedIndexSafety(root)
+    console.log("memory.test.ts: YAML校验、30% Diff、200上限、双层并发锁与后台归档通过")
   } finally {
-    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep), "清理范围必须位于测试临时目录")
+    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep))
     await rm(root, { recursive: true, force: true })
   }
 }
-main().catch((error: unknown) => { console.error(error); process.exitCode = 1 })
+
+void main().catch((error: unknown) => {
+  console.error(error)
+  process.exitCode = 1
+})

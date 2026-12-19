@@ -1,7 +1,7 @@
 /**
  * Session Meta 与派生文件的初始化、校验、串行更新和事件恢复。
  *
- * 管理共享 SQLite Meta、contextstate.json、agents_md.snapshot 和 tool_output 目录。
+ * 管理共享 SQLite Meta、contextstate.json、agents_md.snapshot、memory_md.snapshot 和 tool_output 目录。
  * 初始化缺失状态时优先使用最近提交 Summary 的基线，否则解析当前来源；
  * 恢复依据已校验事件重建 Usage 和已提交上下文，不修改 Event Log。
  */
@@ -137,6 +137,11 @@ export interface SessionContextState {
     hash: string
     content: string
   }
+  /** 固定 MEMORY.md 索引内容与比较哈希。 */
+  memorymd: {
+    hash: string
+    content: string
+  }
   /** 已载入 Skill 来源及增量比较状态。 */
   skills: {
     id: string
@@ -151,6 +156,13 @@ export interface CurrentSessionBaseline {
   /** 固定 AGENTS.md 内容与比较哈希。 */
   agentsmd: {
     /** 当前实际参与比较的 AGENTS.md 绝对路径。 */
+    path: string
+    hash: string
+    content: string
+  }
+  /** 固定 MEMORY.md 索引内容与比较哈希。 */
+  memorymd: {
+    /** 当前实际参与比较的 MEMORY.md 绝对路径。 */
     path: string
     hash: string
     content: string
@@ -226,11 +238,11 @@ export interface FileSessionState {
    */
   synchronizeUsage(): Promise<void>
   /**
-   * 读取持久化的 AGENTS.md 与 Skill 固定内容，普通 Turn 的更新另由事件追加。
+   * 读取持久化的 AGENTS.md、MEMORY.md 与 Skill 固定内容，普通 Turn 的更新另由事件追加。
    * @returns 从 Session Context State 重读并复制的系统提示基线；成功 Summary 才替换它。
    * @throws Error 状态文件无效或无法读取时抛出。
    */
-  readSystemBaseline(): Promise<Pick<SessionContextState, "agentsmd" | "skills">>
+  readSystemBaseline(): Promise<Pick<SessionContextState, "agentsmd" | "memorymd" | "skills">>
   /**
    * 按当前有效来源静默更新已载入记录的 enabled 状态。
    * @param current 已完成目录同步和来源合并的当前 Skill 条目。
@@ -305,12 +317,13 @@ export interface FileSessionState {
    */
   repairDerivedState(events: readonly SessionEvent[]): Promise<void>
   /**
-   * 读取已有 Session 在下一 Turn 开始前需要比较的 AGENTS.md 快照和 Skill 状态。
+   * 读取已有 Session 在下一 Turn 开始前需要比较的 AGENTS.md、MEMORY.md 快照和 Skill 状态。
    * @returns 与当前磁盘状态脱离引用关系的比较值。
    * @throws Error 当派生状态缺失或结构无效时抛出。
    */
   readContextComparisonState(): Promise<{
     agentsSnapshot: string
+    memorySnapshot: string
     skills: SessionSkillContextState
   }>
 }
@@ -374,18 +387,20 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
     await runSerialized(queue, async () => {
       await requireDirectory(paths.sessionDirectory, "Session 目录")
 
-      const [rawMeta, contextState, snapshot] = await Promise.all([
+      const [rawMeta, contextState, snapshot, memorySnapshot] = await Promise.all([
         Promise.resolve(readSessionMeta(paths.metaDatabasePath, paths.projectId, paths.sessionId, paths.kind === "member")),
         readOptionalJson(paths.contextStatePath, isSessionContextState),
         readOptionalTextFile(paths.agentsSnapshotPath),
+        readOptionalTextFile(paths.memorySnapshotPath),
       ])
       const meta = isSessionMeta(rawMeta, paths.projectId, paths.sessionId) ? rawMeta : undefined
       await ensureDirectory(paths.toolOutputDirectory, "Session Tool Output 目录")
 
       const needsMeta = meta === undefined
       const needsAgentBaseline = contextState === undefined || snapshot === undefined
+      const needsMemoryBaseline = contextState === undefined || memorySnapshot === undefined
       const needsContextState = contextState === undefined
-      if (!needsMeta && !needsAgentBaseline && !needsContextState) return
+      if (!needsMeta && !needsAgentBaseline && !needsMemoryBaseline && !needsContextState) return
 
       const rawEvents = await options.readEvents()
       const summary = rawEvents.filter((event) => isRecord(event) && event.type === "summary/end").at(-1) as SummaryEndEvent | undefined
@@ -437,16 +452,28 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
             hash: baseline.agentsmd.hash,
             content: baseline.agentsmd.content,
           },
+          memorymd: {
+            hash: baseline.memorymd.hash,
+            content: baseline.memorymd.content,
+          },
           skills: { id: summary?.eventId ?? "initial", content: baseline.skills.content },
           mcp: structuredClone(baseline.mcp),
         }
-      } else if (needsAgentBaseline) {
+      } else if (needsAgentBaseline || needsMemoryBaseline) {
         nextContextState = {
           ...contextState,
-          agentsmd: {
-            hash: baseline.agentsmd.hash,
-            content: baseline.agentsmd.content,
-          },
+          ...(needsAgentBaseline ? {
+            agentsmd: {
+              hash: baseline.agentsmd.hash,
+              content: baseline.agentsmd.content,
+            },
+          } : {}),
+          ...(needsMemoryBaseline ? {
+            memorymd: {
+              hash: baseline.memorymd.hash,
+              content: baseline.memorymd.content,
+            },
+          } : {}),
         }
       }
       if (needsMeta || needsContextState) {
@@ -457,6 +484,9 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
 
       if (needsAgentBaseline) {
         await atomicWriteText(paths.agentsSnapshotPath, baseline.agentsmd.content)
+      }
+      if (needsMemoryBaseline) {
+        await atomicWriteText(paths.memorySnapshotPath, baseline.memorymd.content)
       }
     })
   }
@@ -489,6 +519,7 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
         "Session Context State",
       )
       const snapshot = await readRequiredTextFile(paths.agentsSnapshotPath, "AGENTS.md 比较快照")
+      const memorySnapshot = await readRequiredTextFile(paths.memorySnapshotPath, "MEMORY.md 比较快照")
 
       const nextMeta: SessionMeta = {
         ...meta,
@@ -500,6 +531,7 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
       }
       let nextContextState = contextState
       let nextSnapshot = snapshot
+      let nextMemorySnapshot = memorySnapshot
 
       const loaded = new Map((meta.loadedMcpTools ?? []).map((entry) => [entry.name, entry]))
       for (const event of events) {
@@ -520,15 +552,21 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
           ...contextState,
           mcp: structuredClone(summary.baseline.mcp),
           agentsmd: { hash: summary.baseline.agentsmd.hash, content: summary.baseline.agentsmd.content },
+          memorymd: { hash: summary.baseline.memorymd.hash, content: summary.baseline.memorymd.content },
           skills: { id: summary.eventId, content: summary.baseline.skills.content },
         }
         nextSnapshot = summary.baseline.agentsmd.content
+        nextMemorySnapshot = summary.baseline.memorymd.content
         nextMeta.skills = { id: summary.eventId, entries: cloneSkillEntries(summary.baseline.skills.entries) }
       }
 
       const latestAgentsUpdate = findLatestAgentsUpdate(effectiveEvents)
       if (latestAgentsUpdate !== undefined) {
         nextSnapshot = latestAgentsUpdate.source.fullContent
+      }
+      const latestMemoryUpdate = findLatestMemoryUpdate(effectiveEvents)
+      if (latestMemoryUpdate !== undefined) {
+        nextMemorySnapshot = latestMemoryUpdate.source.fullContent
       }
 
       const skillEvents = effectiveEvents.filter(isSkillContextUpdate)
@@ -558,6 +596,7 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
         await atomicWriteJson(paths.contextStatePath, nextContextState)
       }
       if (snapshot !== nextSnapshot) await atomicWriteText(paths.agentsSnapshotPath, nextSnapshot)
+      if (memorySnapshot !== nextMemorySnapshot) await atomicWriteText(paths.memorySnapshotPath, nextMemorySnapshot)
 
     })
   }
@@ -565,12 +604,15 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
   /** 在 SessionState 串行队列中读取 Turn 开始增量比较状态。 */
   const readContextComparisonState = async (): Promise<{
     agentsSnapshot: string
+    memorySnapshot: string
     skills: SessionSkillContextState
   }> => runSerialized(queue, async () => {
     const meta = readRequiredMeta(paths)
     const agentsSnapshot = await readRequiredTextFile(paths.agentsSnapshotPath, "AGENTS.md 比较快照")
+    const memorySnapshot = await readRequiredTextFile(paths.memorySnapshotPath, "MEMORY.md 比较快照")
     return {
       agentsSnapshot,
+      memorySnapshot,
       skills: {
         id: meta.skills.id,
         entries: cloneSkillEntries(meta.skills.entries),
@@ -588,7 +630,7 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
     }),
     readSystemBaseline: () => runSerialized(queue, async () => {
       const state = await readRequiredJson(paths.contextStatePath, isSessionContextState, "Session Context State")
-      return structuredClone({ agentsmd: state.agentsmd, skills: state.skills })
+      return structuredClone({ agentsmd: state.agentsmd, memorymd: state.memorymd, skills: state.skills })
     }),
     synchronizeSkillStatus: (current) => runSerialized(queue, async () => {
       if (!isSkillEntries(current)) throw new Error("当前 Skill 来源状态无效。")
@@ -741,6 +783,8 @@ interface SessionStatePaths {
   contextStatePath: string
   /** AGENTS.md 增量比较快照。 */
   agentsSnapshotPath: string
+  /** MEMORY.md 增量比较快照。 */
+  memorySnapshotPath: string
   /** 大型工具输出目录。 */
   toolOutputDirectory: string
 }
@@ -785,6 +829,7 @@ function resolveStatePaths(
     kind,
     contextStatePath: join(sessionDirectory, "contextstate.json"),
     agentsSnapshotPath: join(sessionDirectory, "agents_md.snapshot"),
+    memorySnapshotPath: join(sessionDirectory, "memory_md.snapshot"),
     toolOutputDirectory: join(sessionDirectory, "tool_output"),
   }
 }
@@ -867,6 +912,25 @@ function findLatestAgentsUpdate(
 }
 
 /**
+ * 找出最后一条已提交的 MEMORY.md 增量。
+ * @param events 已通过 SessionRuntime 校验的事件。
+ * @returns 最后一条 MEMORY.md 增量；不存在时返回 undefined。
+ */
+function findLatestMemoryUpdate(
+  events: readonly SessionEvent[],
+): (ContextUpdateEvent & { source: Extract<ContextUpdateEvent["source"], { type: "memory_md" }> }) | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event.type === "context_update" && event.source.type === "memory_md") {
+      return event as ContextUpdateEvent & {
+        source: Extract<ContextUpdateEvent["source"], { type: "memory_md" }>
+      }
+    }
+  }
+  return undefined
+}
+
+/**
  * 判断事件是否为 Skill 上下文增量。
  * @param event 待判断的 Session 事件。
  * @returns 事件是否为 Skill `context_update`。
@@ -924,6 +988,12 @@ export function validateCurrentBaseline(baseline: CurrentSessionBaseline): void 
     || !isAbsolute(baseline.agentsmd.path)
   ) {
     throw new Error("当前 Session 基线的 agentsmd 无效。")
+  }
+  if (
+    !isAgentsState(baseline.memorymd)
+    || !isAbsolute(baseline.memorymd.path)
+  ) {
+    throw new Error("当前 Session 基线的 memorymd 无效。")
   }
   if (
     !isRecord(baseline.skills)
@@ -1205,6 +1275,7 @@ function readRequiredMeta(paths: SessionStatePaths): SessionMeta {
 function isSessionContextState(value: unknown): value is SessionContextState {
   return isRecord(value)
     && isAgentsState(value.agentsmd)
+    && isAgentsState(value.memorymd)
     && isRecord(value.skills)
     && typeof value.skills.id === "string"
     && typeof value.skills.content === "string"

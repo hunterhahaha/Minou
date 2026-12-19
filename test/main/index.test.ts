@@ -196,6 +196,11 @@ function startupFixture(
       hash: "agents-hash",
       content: "Always verify changes.",
     },
+    memorymd: {
+      path: join(profile, "MEMORY.md"),
+      hash: "memory-hash",
+      content: "",
+    },
     skills: {
       content: "Available skills.",
       entries: [],
@@ -353,6 +358,11 @@ async function testCreatesProjectSessionRuntime(): Promise<void> {
                 hash: "injected-agents-hash",
                 content: "Injected AGENTS content.",
               },
+              memorymd: {
+                path: join(profile, "MEMORY.md"),
+                hash: "injected-memory-hash",
+                content: "",
+              },
               skills: {
                 content: "Injected skills content.",
                 entries: [],
@@ -458,6 +468,11 @@ async function testResolvesContextForEachProject(): Promise<void> {
                   path: join(profile, `AGENTS-${projectId}.md`),
                   hash: `agents-${projectId}`,
                   content: `Rules ${projectId}`,
+                },
+                memorymd: {
+                  path: join(profile, `MEMORY-${projectId}.md`),
+                  hash: `memory-${projectId}`,
+                  content: "",
                 },
                 skills: { content: "", entries: [], descriptions: {} },
                 mcp: [],

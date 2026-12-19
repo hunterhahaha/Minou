@@ -1,6 +1,7 @@
 /** 目录选择与 Project 配置变更的主进程 IPC。 */
 
 import { initializeSkillSource } from "../../runtime/skill/src/index.ts"
+import { initializeMemoryDirectory } from "../../runtime/memory/src/index.ts"
 import { randomUUID } from "node:crypto"
 import { lstat, mkdir, rm, stat, writeFile } from "node:fs/promises"
 import { emptyCommandPermissions } from "../../runtime/tools/src/shell/command-permissions.ts"
@@ -176,6 +177,7 @@ export function registerProjectIpcHandlers(
       created = true
       await mkdir(join(projectDirectory, "workspace"))
       await initializeSkillSource(join(projectDirectory, "skills"))
+      await initializeMemoryDirectory(projectDirectory)
       await writeFile(join(projectDirectory, "permissions.json"), JSON.stringify(emptyCommandPermissions(), null, 2) + "\n", { flag: "wx" })
       const project = {
         version: 1 as const,

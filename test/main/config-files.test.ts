@@ -67,13 +67,19 @@ const invalidTeamWakeupConfigs = [
 /** 运行启动配置的正常与错误路径。 */
 async function main(): Promise<void> {
   await withTempProfile(async profile => {
-    const { paths } = await initializeConfigFilesSnapshot(profile, { skipCommandPermissions: true })
+    const { paths } = await initializeConfigFilesSnapshot(profile, { skipCommandPermissions: true, skipMemory: true })
     const project = join(paths.rootDir, "sessions", "00000000-0000-4000-8000-000000000001")
     const defaultFile = join(paths.rootDir, "sessions", "default", "permissions.json")
+    const defaultMemory = join(paths.rootDir, "sessions", "default", "memory", "MEMORY.md")
     await mkdir(project)
     await assert.rejects(stat(defaultFile), { code: "ENOENT" })
+    await assert.rejects(stat(defaultMemory), { code: "ENOENT" })
     await initializeConfigFilesSnapshot(profile)
     assert.deepEqual(JSON.parse(await readFile(defaultFile, "utf8")), emptyCommandPermissions())
+    assert.equal(await readFile(defaultMemory, "utf8"), "# Memory\n")
+    await writeFile(defaultMemory, "# Memory\n- [keep.md](keep.md) - keep: stay\n")
+    await initializeConfigFilesSnapshot(profile)
+    assert.equal(await readFile(defaultMemory, "utf8"), "# Memory\n- [keep.md](keep.md) - keep: stay\n")
     await assert.rejects(stat(join(project, "permissions.json")), { code: "ENOENT" })
     await writeFile(defaultFile, "{broken")
     await initializeConfigFilesSnapshot(profile)
@@ -95,7 +101,9 @@ async function main(): Promise<void> {
       join(paths.rootDir, "logs"),
       join(paths.rootDir, "sessions", "default"),
       join(paths.rootDir, "sessions", "default", "workspace"),
+      join(paths.rootDir, "sessions", "default", "memory"),
     ]) assert.equal((await stat(directory)).isDirectory(), true)
+    assert.equal(await readFile(join(paths.rootDir, "sessions", "default", "memory", "MEMORY.md"), "utf8"), "# Memory\n")
     assert.equal((await stat(join(paths.rootDir, "events.sqlite"))).isFile(), true)
     assert.equal((await stat(paths.metaDatabasePath)).isFile(), true)
     const searchDatabasePath = join(paths.rootDir, WEB_SEARCH_DATABASE_FILE)

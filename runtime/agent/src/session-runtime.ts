@@ -15,6 +15,14 @@ import { mkdir } from "node:fs/promises"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { DatabaseSync } from "node:sqlite"
+import {
+  archiveUnreferencedLeaves,
+  computeMemoryUpdate,
+  formatMemoryBaselineSection,
+  MEMORY_INDEX_FILE,
+  MemorySessionTracker,
+  resolveMemoryCanonicalPath,
+} from "../../memory/src/index.ts"
 import { compressContext, summaryThreshold } from "../../context/src/index.ts"
 import { generateSessionTitle } from "./session-title.ts"
 import { reviewToolCall } from "./tool-approval.ts"
@@ -161,18 +169,27 @@ export function composeSystemMessage(
   if (!isAbsolute(baseline.agentsmd.path)) {
     throw new Error(`当前 Session 基线的 AGENTS.md 路径不是绝对路径：${baseline.agentsmd.path}`)
   }
+  if (!isAbsolute(baseline.memorymd.path)) {
+    throw new Error(`当前 Session 基线的 MEMORY.md 路径不是绝对路径：${baseline.memorymd.path}`)
+  }
   for (const entry of baseline.skills.entries) {
     if (typeof baseline.skills.descriptions[entry.name] !== "string") {
       throw new Error(`当前 Session 基线缺少 Skill description：${entry.name}`)
     }
   }
-  return [systemPrompt, workspaceInfo, baseline.agentsmd.content, baseline.skills.content]
+  return [
+    systemPrompt,
+    workspaceInfo,
+    baseline.agentsmd.content,
+    formatMemoryBaselineSection(baseline.memorymd.content),
+    baseline.skills.content,
+  ]
     .filter((part) => part.length > 0)
     .join("\n\n")
 }
 
 /**
- * 生成下一 Turn 的上下文增量，规则文件更新排在 Skill 增量之前。
+ * 生成下一 Turn 的上下文增量，规则文件与记忆索引更新排在 Skill 增量之前。
  * @param turn 待开始的 Turn。
  * @param baseline 本轮读取的当前上下文。
  * @param comparison 上次提交后保存的比较快照。
@@ -197,6 +214,22 @@ export function contextUpdates(
         fullContent: baseline.agentsmd.content,
       },
       content: formatAgentsMdUpdate(baseline.agentsmd.content),
+    })
+  }
+
+  const memoryUpdate = computeMemoryUpdate(comparison.memorySnapshot, baseline.memorymd.content)
+  if (memoryUpdate !== null) {
+    updates.push({
+      type: "context_update",
+      turn,
+      source: {
+        type: "memory_md",
+        path: baseline.memorymd.path,
+        hash: baseline.memorymd.hash,
+        mode: memoryUpdate.mode,
+        fullContent: baseline.memorymd.content,
+      },
+      content: memoryUpdate.content,
     })
   }
 
@@ -434,6 +467,10 @@ export class SessionRuntime implements SessionRepairPorts {
   private closed = false
   /** 本实例当前或最近提交的 Turn 编号，供快照和宿主错误关联使用。 */
   private activeTurn: number | undefined
+  /** 当前 Session 对记忆目录文件的已读版本与本轮 MEMORY.md 变更追踪器。 */
+  private readonly memoryTracker = new MemorySessionTracker()
+  /** 本实例 Turn 结束后后台归档记忆叶子的串行链。 */
+  private memoryArchiveTail: Promise<void> = Promise.resolve()
 
   /**
    * 生成新 Session 使用的随机 ID。
@@ -632,12 +669,23 @@ export class SessionRuntime implements SessionRepairPorts {
         (lifecycle.openTurn ?? "无") + "，实际 " + turn)
     }
     const fixed = await this.sessionState.readSystemBaseline()
+    let latestMemoryHash = fixed.memorymd.hash
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]
+      if (event.type === "summary/end") break
+      if (event.type === "context_update" && event.source.type === "memory_md") {
+        latestMemoryHash = event.source.hash
+        break
+      }
+    }
+    await this.seedMemoryIndexSeen(latestMemoryHash, false)
     return modelHistory(composeSystemMessage(
       [this.systemPrompt, this.global.shellRouter?.describe()].filter(Boolean).join("\n"),
       this.projectContext.workspaceInfo,
       {
         ...baseline,
         agentsmd: { ...baseline.agentsmd, ...fixed.agentsmd },
+        memorymd: { ...baseline.memorymd, ...fixed.memorymd },
         skills: { ...baseline.skills, content: fixed.skills.content },
       },
     ), events)
@@ -810,6 +858,13 @@ export class SessionRuntime implements SessionRepairPorts {
             sessionId: this.sessionId,
             tracker: this.trackerFor(context.turn),
             requestApproval: (toolName, path, execution) => requestApproval(toolName, `文件路径需要授权：${path}`, execution),
+            ...(this.projectContext.memoryDirectory !== undefined && {
+              memory: {
+                directory: this.projectContext.memoryDirectory,
+                access: this.team?.identity.role === "member" ? "read-only" : "read-write",
+                tracker: this.memoryTracker,
+              },
+            }),
           },
           processRuntime: {
             projectId: this.projectGroupId,
@@ -1231,6 +1286,7 @@ export class SessionRuntime implements SessionRepairPorts {
     if (appended.length > 0) {
       await this.sessionState.repairDerivedState([...events, ...appended])
     }
+    await this.seedMemoryIndexSeen(baseline.memorymd.hash, true)
     await this.sessionState.synchronizeSkillStatus(baseline.skills.entries)
   }
 
@@ -1365,7 +1421,7 @@ export class SessionRuntime implements SessionRepairPorts {
   }
 
   /**
-   * 保证已提交的 Turn 在成功或失败时都尝试写入结束事件。
+   * 保证已提交的 Turn 在成功或失败时都尝试写入结束事件，并在本轮改动过记忆索引时后台归档未引用叶子。
    * @param turn 已提交的 Turn 编号。
    * @param run 初始化余下状态并执行 AgentLoop 的操作。
    * @returns AgentLoop 结果；返回前已提交 Turn 结束事件。
@@ -1375,32 +1431,74 @@ export class SessionRuntime implements SessionRepairPorts {
     turn: number,
     run: () => Promise<AgentLoopResult>,
   ): Promise<AgentLoopResult> {
-    let result: AgentLoopResult
     try {
-      result = await run()
-    } catch (error) {
-      const appError: AppError = isAppErrorValue(error)
-        ? { source: error.source, code: error.code, message: error.message, ...(error.details === undefined ? {} : { details: error.details }) }
-        : normalizeError(error, "runtime", "TURN_FAILED")
-      try { await this.appendEvent({ type: "app/error", turn, error: appError }) }
-      catch { /** 存储不可用时由宿主报告原错误。 */ }
-      try { await this.appendTurnFileChanges(turn) } catch { /** 保留运行错误。 */ }
-      try { await this.appendEvent({ type: "turn/end", turn, reason: "error" }) }
-      catch { /** 下次恢复时补写。 */ }
-      throw error
+      let result: AgentLoopResult
+      try {
+        result = await run()
+      } catch (error) {
+        const appError: AppError = isAppErrorValue(error)
+          ? { source: error.source, code: error.code, message: error.message, ...(error.details === undefined ? {} : { details: error.details }) }
+          : normalizeError(error, "runtime", "TURN_FAILED")
+        try { await this.appendEvent({ type: "app/error", turn, error: appError }) }
+        catch { /** 存储不可用时由宿主报告原错误。 */ }
+        try { await this.appendTurnFileChanges(turn) } catch { /** 保留运行错误。 */ }
+        try { await this.appendEvent({ type: "turn/end", turn, reason: "error" }) }
+        catch { /** 下次恢复时补写。 */ }
+        throw error
+      }
+      try { await this.appendTurnFileChanges(turn) }
+      catch (error) {
+        try { await this.appendEvent({ type: "turn/end", turn, reason: "error" }) }
+        catch { /** 下次恢复时补写。 */ }
+        throw error
+      }
+      await this.appendEvent({
+        type: "turn/end",
+        turn,
+        reason: result.stopped ? "stopped" : "completed",
+      })
+      return result
+    } finally {
+      this.scheduleMemoryArchive()
     }
-    try { await this.appendTurnFileChanges(turn) }
-    catch (error) {
-      try { await this.appendEvent({ type: "turn/end", turn, reason: "error" }) }
-      catch { /** 下次恢复时补写。 */ }
-      throw error
+  }
+
+  /**
+   * 等待本实例已排队的记忆后台归档完成（供测试与退出收尾使用）。
+   * @returns 当前所有已触发后台归档任务完成时解析。
+   */
+  waitForMemoryArchive(): Promise<void> {
+    return this.memoryArchiveTail
+  }
+
+  /**
+   * 预置或刷新当前会话对 `MEMORY.md` 的已观测版本哈希，使模型无需额外读取即可直接编辑。
+   * @param hash 当前已同步给模型的 `MEMORY.md` SHA-256。
+   * @param overwrite 为 true 时强制覆盖已记录版本（如轮前同步或 Summary 后）。
+   */
+  private async seedMemoryIndexSeen(hash: string, overwrite: boolean): Promise<void> {
+    const memoryDir = this.projectContext.memoryDirectory
+    if (memoryDir === undefined) return
+    const indexPath = await resolveMemoryCanonicalPath(join(memoryDir, MEMORY_INDEX_FILE)).catch(() =>
+      resolve(memoryDir, MEMORY_INDEX_FILE),
+    )
+    if (overwrite || !this.memoryTracker.hasSeen(indexPath)) {
+      this.memoryTracker.recordSeen(indexPath, hash, true)
     }
-    await this.appendEvent({
-      type: "turn/end",
-      turn,
-      reason: result.stopped ? "stopped" : "completed",
-    })
-    return result
+  }
+
+  /**
+   * 若本轮修改过 `MEMORY.md`，则在后台串行归档不再被引用的叶子文件；失败仅记录日志。
+   */
+  private scheduleMemoryArchive(): void {
+    const changes = this.memoryTracker.consumeTurnIndexChanges()
+    const memoryDir = this.projectContext.memoryDirectory
+    if (!changes.indexModified || memoryDir === undefined) return
+    this.memoryArchiveTail = this.memoryArchiveTail
+      .then(() => archiveUnreferencedLeaves(memoryDir, changes.removedLeaves))
+      .then(() => undefined, (error: unknown) => {
+        console.error("后台归档记忆叶子失败。", error)
+      })
   }
 
   /**
@@ -1486,6 +1584,7 @@ export class SessionRuntime implements SessionRepairPorts {
           await this.sessionState.repairDerivedState(committed)
           this.turnBaseline = Promise.resolve(baseline)
           system = systemMessage
+          await this.seedMemoryIndexSeen(baseline.memorymd.hash, true)
         }
         const team = this.team
         /** 唤醒的首批已消费本 Step 的通知额度。 */
@@ -1983,6 +2082,15 @@ function validateSessionEvent(sessionId: string, value: unknown, index: number):
           typeof event.source.fullContent !== "string"
         ) {
           corrupted(sessionId, `第 ${index + 1} 条事件的 agents_md source 无效`)
+        }
+      } else if (event.source.type === "memory_md") {
+        if (
+          !isNonEmptyString(event.source.path) ||
+          !isNonEmptyString(event.source.hash) ||
+          (event.source.mode !== "diff" && event.source.mode !== "full") ||
+          typeof event.source.fullContent !== "string"
+        ) {
+          corrupted(sessionId, `第 ${index + 1} 条事件的 memory_md source 无效`)
         }
       } else if (event.source.type === "skill") {
         if (!Array.isArray(event.source.changes) || event.source.changes.length === 0 || event.source.changes.some((change: unknown) =>

@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     await log.appendTurnStartAndUserMessage([{ type: "turn/start", turn: 1, model }, { type: "user/message", turn: 1, message: { id: "u", role: "user", content: [{ type: "text", text: "test" }] } }])
     const options = { projectId: "default" as const, sessionId: "mcp-state", sessionDirectory, databasePath, metaDatabasePath: paths.metaDatabasePath,
       readEvents: log.readEvents, estimateSkillTokens: (text: string) => text.length,
-      resolveCurrentBaseline: async () => ({ agentsmd: { path: join(root, "AGENTS.md"), hash: "hash", content: "rules" }, skills: { content: "", entries: [], descriptions: {} }, mcp: [] }) }
+      resolveCurrentBaseline: async () => ({ agentsmd: { path: join(root, "AGENTS.md"), hash: "hash", content: "rules" }, memorymd: { path: join(root, "MEMORY.md"), hash: "mem", content: "" }, skills: { content: "", entries: [], descriptions: {} }, mcp: [] }) }
     const state = createFileSessionState(options)
     const invalidBaseline = createFileSessionState({ ...options, resolveCurrentBaseline: async () => ({ ...await options.resolveCurrentBaseline(), additionalMeta: { loadedMcpTools: [{ name: "incomplete" }] } }) })
     await assert.rejects(invalidBaseline.initializeSession(), /loadedMcpTools 无效/)

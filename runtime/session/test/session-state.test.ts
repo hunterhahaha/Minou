@@ -33,6 +33,7 @@ const OTHER_MODEL: ModelRef = { ...MODEL, modelId: "second", name: "Second Model
 function baseline(root: string): CurrentSessionBaseline {
   return {
     agentsmd: { path: join(root, "AGENTS.md"), hash: "hash", content: "rules" },
+    memorymd: { path: join(root, "MEMORY.md"), hash: "memory-hash", content: "# Memory\n" },
     skills: {
       content: "skills",
       entries: [{ name: "alpha", path: join(root, "skills", "alpha"), scope: "global", enabled: true, estimatedTokens: 5 }],
@@ -89,6 +90,7 @@ async function testInitializationAndRename(root: string): Promise<void> {
   assert.deepEqual(meta.loadedMcpTools, baseline(root).additionalMeta?.loadedMcpTools)
   assert.equal(existsSync(join(item.sessionDirectory, "meta.json")), false)
   assert.equal(await readFile(join(item.sessionDirectory, "agents_md.snapshot"), "utf8"), "rules")
+  assert.equal(await readFile(join(item.sessionDirectory, "memory_md.snapshot"), "utf8"), "# Memory\n")
 
   const db = new DatabaseSync(item.metaDatabasePath, { readOnly: true })
   try {
@@ -157,6 +159,11 @@ async function testDerivedRepair(root: string): Promise<void> {
       }, content: "<agents_md_update>new rules</agents_md_update>",
     },
     {
+      type: "context_update", turn: 2, source: {
+        type: "memory_md", path: join(root, "MEMORY.md"), hash: "new-mem-hash", mode: "diff", fullContent: "# Memory\n- [a.md](a.md) - a: b\n",
+      }, content: "<memory_md_update mode=\"diff\">diff</memory_md_update>",
+    },
+    {
       type: "context_update", turn: 2, source: { type: "skill", changes: [
         { type: "new", name: "beta", path: join(root, "skills", "beta"), scope: "project", description: "beta skill" },
       ] }, content: "<skills_update>beta</skills_update>",
@@ -182,12 +189,15 @@ async function testDerivedRepair(root: string): Promise<void> {
     inputTokens: 10, cacheHitTokens: 5, cacheMissTokens: 2, cacheHitRate: 5 / 17,
     latestContextTokens: 19, contextUsageRate: 19 / 200,
   })
-  assert.deepEqual(meta.skills, { id: "event-4", entries: [
+  assert.deepEqual(meta.skills, { id: "event-5", entries: [
     { name: "alpha", path: join(root, "skills", "alpha"), scope: "global", enabled: false, estimatedTokens: 5 },
     { name: "beta", path: join(root, "skills", "beta"), scope: "project", enabled: true, estimatedTokens: 14 },
   ] })
   assert.equal(await readFile(join(item.sessionDirectory, "agents_md.snapshot"), "utf8"), "new rules")
-  assert.deepEqual((await item.state.readSystemBaseline()).agentsmd, { hash: "hash", content: "rules" }, "更新比较快照时保留系统提示的原始基线")
+  assert.equal(await readFile(join(item.sessionDirectory, "memory_md.snapshot"), "utf8"), "# Memory\n- [a.md](a.md) - a: b\n")
+  const fixedBaseline = await item.state.readSystemBaseline()
+  assert.deepEqual(fixedBaseline.agentsmd, { hash: "hash", content: "rules" }, "更新比较快照时保留系统提示的原始基线")
+  assert.deepEqual(fixedBaseline.memorymd, { hash: "memory-hash", content: "# Memory\n" }, "更新 MEMORY.md 快照时保留系统提示的原始基线")
 }
 
 /**

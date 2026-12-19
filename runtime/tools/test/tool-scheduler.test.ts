@@ -411,7 +411,6 @@ function testScheduleGroups(): void {
     "edit",
     "shell",
     "shell_input",
-    "memory_write",
     "mcp_load_tools",
     "tool_search",
   ]) {

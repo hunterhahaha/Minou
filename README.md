@@ -55,10 +55,10 @@ Minou runs locally on your machine with your own model and search API keys. Both
 | **Shell & PTY** | `shell`, `shell_input` | System shell, persistent PTYs and incremental UTF-8 output in 32 shared slots |
 | **Web** | `web_search`, `web_fetch` | Configurable search providers with JMESPath mapping; HTTP/HTTPS fetcher with 5-redirect cap, 5 MiB stream cap, HTML-to-Markdown conversion, and `tool_output/` overflow storage |
 | **MCP** | `tool_search`, `mcp_list_tools`, `mcp_load_tools` | STDIO and Streamable HTTP servers, BM25 search, on-demand tool loading within a 5% context-window token budget with LRU eviction |
-| **Skills & Memory** | `skill_load`, `memory_list`, `memory_read`, `memory_write` | Global and per-Project `SKILL.md` directories (Project overrides Global); cross-conversation Markdown project memory loaded on demand |
+| **Skills & Memory** | `skill_load` (files tools for memory) | Global and per-Project `SKILL.md` directories (Project overrides Global); cross-conversation `memory/` directory (`MEMORY.md` fixed baseline with diff/full sync + flat YAML leaf files + `_archive/`) |
 | **Permissions & Team** | `request_permissions`, `issue_*`, `team_member_*` | Durable session permission requests on desktop, plus role-bound Issue and member tools in Team Mode |
 
-Consecutive read-only tools (`glob`, `grep`, `read`, `skill_load`, `memory_list`, `memory_read`, `mcp_list_tools`, `web_search`, `web_fetch`) are scheduled **concurrently** within the same round, while mutating and dynamic MCP tools execute **exclusively** in order.
+Consecutive read-only tools (`glob`, `grep`, `read`, `skill_load`, `mcp_list_tools`, `web_search`, `web_fetch`) are scheduled **concurrently** within the same round, while mutating and dynamic MCP tools execute **exclusively** in order.
 
 ### Security, OS Sandboxing & Approvals
 - **OS-Level Process Containment (Desktop):** Uses `@microsoft/mxc-sdk` for Windows 11 24H2+ `processcontainer` and Linux `bubblewrap` sandboxing. If startup probing fails, Minou enters blocked mode and requires explicit human approval for native process execution.
@@ -248,7 +248,7 @@ All local state is stored under `%USERPROFILE%\.minou` on Windows (falling back 
 ├── meta.sqlite              # Session metadata, permissions, and usage metrics
 ├── events.sqlite            # Desktop conversation & Team event logs
 ├── skills/                  # Global SKILL.md registry and skill folders
-├── sessions/<group>/        # Built-in workspace, project memory.md, project skills, per-session state
+├── sessions/<group>/        # Built-in workspace, project memory/, project skills, per-session state
 └── logs/cli/<session-id>/   # Standalone CLI event logs, saved session settings, and tool outputs
 ```
 

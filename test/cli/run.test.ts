@@ -166,7 +166,7 @@ async function main(): Promise<void> {
     assert.equal(normal.requests[0].reasoning_effort, "low")
     assert.ok(normal.requests[0].messages[0].content.startsWith(`${SYSTEM_PROMPT}\n\n<workspace_info>`))
     assert.match(normal.requests[0].messages[0].content, /Workspace rule from CLI fixture/)
-    assert.equal(normal.requests[0].tools.some((tool) => ["skill_load", "memory_list", "tool_search"].includes(tool.function.name)), false)
+    assert.equal(normal.requests[0].tools.some((tool) => ["skill_load", "tool_search", "memory_list", "memory_read", "memory_write"].includes(tool.function.name)), false)
     assert.ok(normal.result.record_directory?.endsWith(normal.result.session_id))
     assert.equal(normal.result.event_log_path, join(normal.result.record_directory!, "events.sqlite"))
     const messages = normal.events.filter((event) => event.type === "assistant/message")
@@ -421,11 +421,12 @@ router.MODEL_ADAPTER_REGISTRY = {
     assert.equal(enabled.code, 0, enabled.stderr)
     assert.match(enabled.requests[0].messages[0].content, /global fixture skill description/)
     assert.doesNotMatch(enabled.requests[0].messages[0].content, /private skill body/)
-    for (const name of ["skill_load", "memory_list", "mcp_list_tools"]) assert.ok(enabled.requests[0].tools.some((tool) => tool.function.name === name))
+    for (const name of ["skill_load", "mcp_list_tools"]) assert.ok(enabled.requests[0].tools.some((tool) => tool.function.name === name))
+    for (const removed of ["memory_list", "memory_read", "memory_write"]) assert.equal(enabled.requests[0].tools.some((tool) => tool.function.name === removed), false)
     const initialRules = await readFile(join(workspace, "AGENTS.md"), "utf8")
     const contextPath = join(enabled.result.record_directory!, "contextstate.json")
     const initialContext = JSON.parse(await readFile(contextPath, "utf8"))
-    assert.deepEqual(Object.keys(initialContext).sort(), ["agentsmd", "mcp", "skills"])
+    assert.deepEqual(Object.keys(initialContext).sort(), ["agentsmd", "mcp", "memorymd", "skills"])
     assert.equal(initialContext.agentsmd.content, initialRules)
     const activeSession = enabled.result.session_id
     const noChanges = await resume(activeSession, "First follow-up.")
@@ -486,12 +487,48 @@ router.MODEL_ADAPTER_REGISTRY = {
     await writeFile(registryPath, "do-not-touch")
     await run()
     assert.equal(await readFile(registryPath, "utf8"), "do-not-touch")
-    await writeFile(join(paths.rootDir, "sessions", "default", "memory.md"), "# MemoryFixturePrivate\n## Detail\n")
-    const memory = await run(["--isolate", "skill,mcp"], (_body, attempt, response) => attempt === 1
-      ? reply(response, [{ name: "memory_list", args: {} }], "") : reply(response))
-    assert.equal(memory.code, 0)
-    assert.doesNotMatch(memory.requests[0].messages[0].content, /MemoryFixturePrivate/)
-    assert.match(memory.requests[1].messages.at(-1)!.content, /MemoryFixturePrivate/)
+    const cliMemDir = join(paths.rootDir, "sessions", "default", "memory")
+    await writeFile(join(cliMemDir, "cli-old.md"), "---\nname: Old CLI Note\ndescription: CLI note\ntype: project\n---\n\nPrivateCliBody.\n")
+    await writeFile(join(cliMemDir, "MEMORY.md"), "# Memory\n- [cli-old.md](cli-old.md) - cli: MemoryFixturePrivate\n")
+    const isolatedMem = await run(["--isolate", "skill,memory,mcp"], (_body, attempt, response) => attempt === 1
+      ? reply(response, [{ name: "read", args: { path: join(cliMemDir, "cli-old.md") } }], "") : reply(response))
+    assert.equal(isolatedMem.code, 0)
+    assert.doesNotMatch(isolatedMem.requests[0].messages[0].content, /MemoryFixturePrivate/)
+    assert.doesNotMatch(isolatedMem.requests[0].messages[0].content, /"memoryDirectory":/)
+    assert.doesNotMatch(isolatedMem.requests[1].messages.at(-1)!.content, /PrivateCliBody/)
+
+    const memory = await run(["--isolate", "skill,mcp"], (_body, attempt, response) => {
+      if (attempt === 1) {
+        return reply(response, [{ name: "read", args: { path: join(cliMemDir, "cli-old.md") } }], "")
+      }
+      if (attempt === 2) {
+        return reply(response, [{
+          name: "write",
+          args: {
+            path: join(cliMemDir, "cli-new.md"),
+            content: "---\nname: New CLI Note\ndescription: Updated CLI note\ntype: feedback\n---\n\nUpdatedCliBody.\n",
+          },
+        }], "")
+      }
+      if (attempt === 3) {
+        return reply(response, [{
+          name: "edit",
+          args: {
+            path: join(cliMemDir, "MEMORY.md"),
+            oldText: "- [cli-old.md](cli-old.md) - cli: MemoryFixturePrivate",
+            newText: "- [cli-new.md](cli-new.md) - cli: UpdatedCliTakeaway",
+          },
+        }], "")
+      }
+      return reply(response)
+    })
+    assert.equal(memory.code, 0, memory.stderr)
+    assert.match(memory.requests[0].messages[0].content, /MemoryFixturePrivate/)
+    assert.match(memory.requests[0].messages[0].content, /"memoryDirectory":/)
+    assert.match(memory.requests[1].messages.at(-1)!.content, /PrivateCliBody/)
+    assert.equal(existsSync(join(cliMemDir, "cli-old.md")), false, "本轮移出索引的叶子应在 CLI 退出前完成归档")
+    assert.equal(existsSync(join(cliMemDir, "_archive", "cli-old.md")), true)
+    assert.match(await readFile(join(cliMemDir, "MEMORY.md"), "utf8"), /UpdatedCliTakeaway/)
     assert.equal(await readFile(registryPath, "utf8"), "do-not-touch")
 
     const configuredMcp = await createMCPTestServer([testTool("configured_remote")])

@@ -19,9 +19,6 @@ export const BUILTIN_TOOL_NAMES = [
   "shell_input",
   "request_permissions",
   "skill_load",
-  "memory_list",
-  "memory_read",
-  "memory_write",
   "mcp_list_tools",
   "mcp_load_tools",
   "tool_search",
@@ -47,7 +44,7 @@ type ToolRecoveryEffect = "atomic" | "read-only" | "unknown"
 const BUILTIN_RECOVERY_EFFECT = {
   glob: "read-only", grep: "read-only", read: "read-only", write: "unknown", edit: "unknown",
   shell: "unknown", shell_input: "unknown", request_permissions: "unknown",
-  skill_load: "read-only", memory_list: "read-only", memory_read: "read-only", memory_write: "unknown",
+  skill_load: "read-only",
   mcp_list_tools: "read-only", mcp_load_tools: "atomic", tool_search: "atomic",
   web_search: "unknown", web_fetch: "unknown", update_plan: "atomic", ask_user: "read-only",
   issue_list: "read-only", issue_read: "read-only", issue_create: "atomic", issue_update_task: "atomic",

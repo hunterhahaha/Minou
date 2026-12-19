@@ -55,10 +55,10 @@ Minou 在本机运行，直接接入你自己的模型和搜索服务 API Key。
 | **Shell 与终端** | `shell`、`shell_input` | 系统 Shell、持久交互式 PTY 和按字节续读，共享 32 个名额 |
 | **联网检索与抓取** | `web_search`、`web_fetch` | 可配置搜索服务商与 JMESPath 映射；HTTP/HTTPS 抓取支持最多 5 次重定向、5 MiB 流式上限、HTML 转 Markdown 及超长正文自动落盘 |
 | **MCP 生态** | `tool_search`、`mcp_list_tools`、`mcp_load_tools` | 支持 STDIO 与 Streamable HTTP 服务，BM25 检索并按需载入工具，按模型窗口 5% 预算自动 LRU 淘汰 |
-| **技能与记忆** | `skill_load`、`memory_list`、`memory_read`、`memory_write` | Global / Project 两级 `SKILL.md`（Project 覆盖 Global）；同项目跨对话共享 Markdown 记忆并按需读写 |
+| **技能与记忆** | `skill_load`（记忆通过文件工具读写） | Global / Project 两级 `SKILL.md`（Project 覆盖 Global）；同项目跨对话共享 `memory/` 目录（`MEMORY.md` 基线注入与增量同步 + YAML 叶子文件 + `_archive/` 归档） |
 | **权限与团队** | `request_permissions`、`issue_*`、`team_member_*` | 桌面会话级授权申请，团队模式下按角色开放 Issue 和成员工具 |
 
-工具调度器会对连续的共享只读调用（`glob`、`grep`、`read`、`skill_load`、`memory_list`、`memory_read`、`mcp_list_tools`、`web_search`、`web_fetch`）实行**同轮并发**，而写操作、进程工具与动态 MCP 工具默认**独占串行**，兼顾速度与安全。
+工具调度器会对连续的共享只读调用（`glob`、`grep`、`read`、`skill_load`、`mcp_list_tools`、`web_search`、`web_fetch`）实行**同轮并发**，而写操作、进程工具与动态 MCP 工具默认**独占串行**，兼顾速度与安全。
 
 ### 安全边界、系统级沙箱与审批
 - **操作系统级进程隔离（桌面端）：**集成 `@microsoft/mxc-sdk`，支持 Windows 11 24H2+ `processcontainer` 与 Linux `bubblewrap`。启动探测失败时自动降级为受阻模式，要求进程工具经人工显式确认后才以原生方式运行。
@@ -248,7 +248,7 @@ Windows 桌面端所有数据集中保存在 `%USERPROFILE%\.minou`；macOS、Li
 ├── meta.sqlite              # 会话 Meta、持久权限与用量统计
 ├── events.sqlite            # 桌面普通对话与 Team 协作事件日志
 ├── skills/                  # Global 技能注册表与 SKILL.md 目录
-├── sessions/<group>/        # 分组内置工作区、项目 memory.md、项目技能与会话派生状态
+├── sessions/<group>/        # 分组内置工作区、项目 memory/、项目技能与会话派生状态
 └── logs/cli/<session-id>/   # CLI 独立事件日志、会话设置库与工具输出文件
 ```
 

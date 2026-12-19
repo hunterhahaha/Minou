@@ -1,9 +1,15 @@
 /** 五个文件工具的登记、参数检查与文件操作；路径和 ripgrep 设施位于 filesystem/。 */
 import { createReadStream } from "node:fs"
 import { lstat, mkdir, readFile, stat, writeFile } from "node:fs/promises"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import type { AppError } from "../../../error/src/types.ts"
+import {
+  MEMORY_ARCHIVE_DIR,
+  readMemoryFileHash,
+  withMemoryReadLock,
+  writeOrEditMemoryFile,
+} from "../../../memory/src/index.ts"
 import type { SandboxMode } from "../../../session/src/session-state.ts"
 import { canonicalPath, isWithinRoot, runRipgrep } from "../filesystem/index.ts"
 import { renderEdit, renderGlob, renderGrep, renderRead, renderWrite } from "../render/index.ts"
@@ -200,10 +206,19 @@ function validateEdit(value: unknown): ToolArgumentValidation<EditInput> {
  */
 async function authorizedPath<T extends object>(
   name: FileToolName, inputPath: string, context: ToolExecutionContext<T>, dependencies: FileToolDependencies,
-): Promise<string> {
+): Promise<{ path: string; memoryDir?: string }> {
   const runtime = context.fileRuntime
   if (runtime === undefined) throw coded("FILE_RUNTIME_MISSING", "当前 Session 缺少文件工具运行上下文")
   const path = await canonicalPath(inputPath)
+  const memoryDir = runtime.memory ? await canonicalPath(runtime.memory.directory) : undefined
+  if (memoryDir !== undefined && isWithinRoot(path, memoryDir)) {
+    if ((name === "write" || name === "edit") && runtime.memory!.access !== "read-write") {
+      throw coded("MEMORY_READ_ONLY", "当前会话仅允许读取项目记忆，不允许修改")
+    }
+    if (context.signal.aborted) throw coded("CANCELLED", "工具调用已取消")
+    if (await canonicalPath(inputPath) !== path) throw coded("PATH_CHANGED", "权限检查期间目标路径发生变化")
+    return { path, memoryDir }
+  }
   if (dependencies.sandbox !== undefined) {
     const execution = (context.validatedArguments as { execution?: ExecutionPermission }).execution
     if (!execution) throw coded("INVALID_TOOL_ARGUMENTS", "文件执行模式无效")
@@ -237,7 +252,7 @@ async function authorizedPath<T extends object>(
     }
     if (context.signal.aborted) throw coded("CANCELLED", "工具调用已取消")
     if (await canonicalPath(inputPath) !== path) throw coded("PATH_CHANGED", "权限检查期间目标路径发生变化")
-    return path
+    return { path }
   }
   const state = dependencies.loadAccess(runtime.projectId, runtime.sessionId)
   const outputDirectory = context.processRuntime?.outputDirectory
@@ -264,7 +279,7 @@ async function authorizedPath<T extends object>(
     if (await canonicalPath(inputPath) !== current) throw coded("PATH_CHANGED", "审批期间目标路径发生变化")
   }
   if (context.signal.aborted) throw coded("CANCELLED", "工具调用已取消")
-  return current
+  return { path: current }
 }
 
 /**
@@ -310,20 +325,35 @@ async function requireKind(path: string, directory: boolean): Promise<void> {
  */
 async function executeGlob(input: GlobInput, context: ToolExecutionContext<GlobInput>, deps: FileToolDependencies): Promise<GlobResult | AppError> {
   try {
-    const path = await authorizedPath("glob", input.path, context, deps)
+    const { path, memoryDir } = await authorizedPath("glob", input.path, context, deps)
+    const archiveDir = memoryDir !== undefined ? join(memoryDir, MEMORY_ARCHIVE_DIR) : undefined
+    if (archiveDir !== undefined && isWithinRoot(path, archiveDir)) {
+      return { files: [], truncated: false }
+    }
     await requireKind(path, true)
     const limit = input.limit ?? 100
-    const raw: string[] = []
-    const truncated = await runRipgrep(deps.rgPath, ["--no-config", "--no-follow", "--files", "--glob", input.pattern, "--", path], context.signal, (line) => {
-      raw.push(line)
-      return raw.length <= limit
-    })
-    const files: string[] = []
-    for (const item of raw.slice(0, limit)) {
-      const candidate = await canonicalPath(item)
-      if (isWithinRoot(candidate, path)) files.push(candidate)
+    const run = async (): Promise<GlobResult> => {
+      const raw: string[] = []
+      const args = [
+        "--no-config", "--no-follow", "--files",
+        "--glob", input.pattern,
+        ...(memoryDir !== undefined ? ["--glob", `!**/${MEMORY_ARCHIVE_DIR}/**`] : []),
+        "--", path,
+      ]
+      const truncated = await runRipgrep(deps.rgPath, args, context.signal, (line) => {
+        raw.push(line)
+        return raw.length <= limit
+      })
+      const files: string[] = []
+      for (const item of raw.slice(0, limit)) {
+        const candidate = await canonicalPath(item)
+        if (!isWithinRoot(candidate, path)) continue
+        if (archiveDir !== undefined && isWithinRoot(candidate, archiveDir)) continue
+        files.push(candidate)
+      }
+      return { files, truncated }
     }
-    return { files, truncated }
+    return memoryDir !== undefined ? await withMemoryReadLock(memoryDir, run, context.signal) : await run()
   } catch (error) { return fileError(error, "GLOB_FAILED") }
 }
 
@@ -336,35 +366,50 @@ async function executeGlob(input: GlobInput, context: ToolExecutionContext<GlobI
  */
 async function executeGrep(input: GrepInput, context: ToolExecutionContext<GrepInput>, deps: FileToolDependencies): Promise<GrepResult | AppError> {
   try {
-    const path = await authorizedPath("grep", input.path, context, deps)
+    const { path, memoryDir } = await authorizedPath("grep", input.path, context, deps)
+    const archiveDir = memoryDir !== undefined ? join(memoryDir, MEMORY_ARCHIVE_DIR) : undefined
+    if (archiveDir !== undefined && isWithinRoot(path, archiveDir)) {
+      return { matches: [], truncated: false }
+    }
     const kind = await stat(path)
     if (!kind.isDirectory() && !kind.isFile()) throw coded("INVALID_FILE_TYPE", "grep 目标必须是普通文件或目录")
-    const args = ["--no-config", "--no-follow", "--json", ...(input.literal ? ["--fixed-strings"] : []), ...(input.ignoreCase ? ["--ignore-case"] : []), ...(input.include ? ["--glob", input.include] : []), "--", input.pattern, path]
     const limit = input.limit ?? 100
-    const raw: GrepMatch[] = []
-    const truncated = await runRipgrep(deps.rgPath, args, context.signal, (line) => {
-      const event = JSON.parse(line) as { type?: string; data?: { path?: { text?: string }; line_number?: number; lines?: { text?: string } } }
-      if (event.type !== "match" || typeof event.data?.path?.text !== "string" || typeof event.data.line_number !== "number") return true
-      raw.push({ path: event.data.path.text, line: event.data.line_number, text: event.data.lines?.text?.replace(/\r?\n$/, "") ?? "" })
-      return raw.length <= limit
-    })
-    const matches: GrepMatch[] = []
-    for (const match of raw.slice(0, limit)) {
-      if (context.signal.aborted) throw coded("CANCELLED", "工具调用已取消")
-      const candidate = await canonicalPath(match.path)
-      if (!(kind.isFile() ? candidate === path : isWithinRoot(candidate, path))) continue
-      match.path = candidate
-      if ((input.context ?? 0) > 0) {
-        const lines = (await readFile(candidate, "utf8")).split(/\r?\n/)
-        const distance = input.context ?? 0
-        match.before = lines.slice(Math.max(0, match.line - distance - 1), match.line - 1)
-          .map((text, index) => ({ line: Math.max(1, match.line - distance) + index, text }))
-        match.after = lines.slice(match.line, match.line + distance)
-          .map((text, index) => ({ line: match.line + index + 1, text }))
+    const run = async (): Promise<GrepResult> => {
+      const args = [
+        "--no-config", "--no-follow", "--json",
+        ...(input.literal ? ["--fixed-strings"] : []),
+        ...(input.ignoreCase ? ["--ignore-case"] : []),
+        ...(input.include ? ["--glob", input.include] : []),
+        ...(memoryDir !== undefined ? ["--glob", `!**/${MEMORY_ARCHIVE_DIR}/**`] : []),
+        "--", input.pattern, path,
+      ]
+      const raw: GrepMatch[] = []
+      const truncated = await runRipgrep(deps.rgPath, args, context.signal, (line) => {
+        const event = JSON.parse(line) as { type?: string; data?: { path?: { text?: string }; line_number?: number; lines?: { text?: string } } }
+        if (event.type !== "match" || typeof event.data?.path?.text !== "string" || typeof event.data.line_number !== "number") return true
+        raw.push({ path: event.data.path.text, line: event.data.line_number, text: event.data.lines?.text?.replace(/\r?\n$/, "") ?? "" })
+        return raw.length <= limit
+      })
+      const matches: GrepMatch[] = []
+      for (const match of raw.slice(0, limit)) {
+        if (context.signal.aborted) throw coded("CANCELLED", "工具调用已取消")
+        const candidate = await canonicalPath(match.path)
+        if (!(kind.isFile() ? candidate === path : isWithinRoot(candidate, path))) continue
+        if (archiveDir !== undefined && isWithinRoot(candidate, archiveDir)) continue
+        match.path = candidate
+        if ((input.context ?? 0) > 0) {
+          const lines = (await readFile(candidate, "utf8")).split(/\r?\n/)
+          const distance = input.context ?? 0
+          match.before = lines.slice(Math.max(0, match.line - distance - 1), match.line - 1)
+            .map((text, index) => ({ line: Math.max(1, match.line - distance) + index, text }))
+          match.after = lines.slice(match.line, match.line + distance)
+            .map((text, index) => ({ line: match.line + index + 1, text }))
+        }
+        matches.push(match)
       }
-      matches.push(match)
+      return { matches, truncated }
     }
-    return { matches, truncated }
+    return memoryDir !== undefined ? await withMemoryReadLock(memoryDir, run, context.signal) : await run()
   } catch (error) { return fileError(error, "GREP_FAILED") }
 }
 
@@ -377,47 +422,54 @@ async function executeGrep(input: GrepInput, context: ToolExecutionContext<GrepI
  */
 async function executeRead(input: ReadInput, context: ToolExecutionContext<ReadInput>, deps: FileToolDependencies): Promise<ReadResult | AppError> {
   try {
-    const path = await authorizedPath("read", input.path, context, deps)
+    const { path, memoryDir } = await authorizedPath("read", input.path, context, deps)
     await requireKind(path, false)
-    const offset = input.offset ?? 1
-    const limit = input.limit ?? 500
-    const lines: ReadResult["lines"] = []
-    let number = 0
-    let bytes = 0
-    let truncated = false
-    let nextOffset: number | undefined
-    let nextColumn: number | undefined
-    const stream = createReadStream(path, { encoding: "utf8" })
-    const reader = createInterface({ input: stream, crlfDelay: Infinity })
-    try {
-      for await (const line of reader) {
-        if (context.signal.aborted) throw coded("CANCELLED", "工具调用已取消")
-        number += 1
-        if (number < offset) continue
-        const start = number === offset ? (input.column ?? 1) - 1 : 0
-        if (start > line.length || (start > 0 && /[\uD800-\uDBFF]/.test(line[start - 1]) && /[\uDC00-\uDFFF]/.test(line[start] ?? ""))) {
-          throw coded("INVALID_COLUMN", "column 超出起始行或位于 Unicode 字符内部，请使用返回的续读位置")
+    const run = async (): Promise<ReadResult> => {
+      const memoryHash = memoryDir !== undefined ? await readMemoryFileHash(path) : undefined
+      const offset = input.offset ?? 1
+      const limit = input.limit ?? 500
+      const lines: ReadResult["lines"] = []
+      let number = 0
+      let bytes = 0
+      let truncated = false
+      let nextOffset: number | undefined
+      let nextColumn: number | undefined
+      const stream = createReadStream(path, { encoding: "utf8" })
+      const reader = createInterface({ input: stream, crlfDelay: Infinity })
+      try {
+        for await (const line of reader) {
+          if (context.signal.aborted) throw coded("CANCELLED", "工具调用已取消")
+          number += 1
+          if (number < offset) continue
+          const start = number === offset ? (input.column ?? 1) - 1 : 0
+          if (start > line.length || (start > 0 && /[\uD800-\uDBFF]/.test(line[start - 1]) && /[\uDC00-\uDFFF]/.test(line[start] ?? ""))) {
+            throw coded("INVALID_COLUMN", "column 超出起始行或位于 Unicode 字符内部，请使用返回的续读位置")
+          }
+          let end = Math.min(line.length, start + 2000)
+          if (end < line.length && /[\uD800-\uDBFF]/.test(line[end - 1]) && /[\uDC00-\uDFFF]/.test(line[end])) end--
+          const text = line.slice(start, end)
+          if (lines.length >= limit || bytes + Buffer.byteLength(text, "utf8") > 50 * 1024) {
+            truncated = true
+            nextOffset = number
+            if (start > 0) nextColumn = start + 1
+            break
+          }
+          lines.push({ number, text, ...(start === 0 ? {} : { column: start + 1 }) })
+          bytes += Buffer.byteLength(text, "utf8")
+          if (end < line.length) {
+            truncated = true
+            nextOffset = number
+            nextColumn = end + 1
+            break
+          }
         }
-        let end = Math.min(line.length, start + 2000)
-        if (end < line.length && /[\uD800-\uDBFF]/.test(line[end - 1]) && /[\uDC00-\uDFFF]/.test(line[end])) end--
-        const text = line.slice(start, end)
-        if (lines.length >= limit || bytes + Buffer.byteLength(text, "utf8") > 50 * 1024) {
-          truncated = true
-          nextOffset = number
-          if (start > 0) nextColumn = start + 1
-          break
-        }
-        lines.push({ number, text, ...(start === 0 ? {} : { column: start + 1 }) })
-        bytes += Buffer.byteLength(text, "utf8")
-        if (end < line.length) {
-          truncated = true
-          nextOffset = number
-          nextColumn = end + 1
-          break
-        }
+      } finally { reader.close(); stream.destroy() }
+      if (memoryHash !== undefined) {
+        context.fileRuntime!.memory!.tracker.recordSeen(path, memoryHash, true)
       }
-    } finally { reader.close(); stream.destroy() }
-    return { path, offset, lines, truncated, ...(nextOffset === undefined ? {} : { nextOffset }), ...(nextColumn === undefined ? {} : { nextColumn }) }
+      return { path, offset, lines, truncated, ...(nextOffset === undefined ? {} : { nextOffset }), ...(nextColumn === undefined ? {} : { nextColumn }) }
+    }
+    return memoryDir !== undefined ? await withMemoryReadLock(memoryDir, run, context.signal) : await run()
   } catch (error) { return fileError(error, "READ_FAILED") }
 }
 
@@ -430,9 +482,20 @@ async function executeRead(input: ReadInput, context: ToolExecutionContext<ReadI
  */
 async function executeWrite(input: WriteInput, context: ToolExecutionContext<WriteInput>, deps: FileToolDependencies): Promise<WriteResult | AppError> {
   try {
-    const path = await authorizedPath("write", input.path, context, deps)
+    const { path, memoryDir } = await authorizedPath("write", input.path, context, deps)
     assertAllowedTextPath(path)
     assertValidTextContent(input.content)
+    if (memoryDir !== undefined) {
+      const result = await writeOrEditMemoryFile({
+        operation: "write",
+        canonicalTarget: path,
+        canonicalMemoryDir: memoryDir,
+        tracker: context.fileRuntime!.memory!.tracker,
+        content: input.content,
+        signal: context.signal,
+      })
+      return { path, operation: result.operation, bytesWritten: result.bytesWritten }
+    }
     const tracker = context.fileRuntime?.tracker
     if (tracker === undefined) throw coded("FILE_RUNTIME_MISSING", "当前 Session 缺少文件变更追踪器")
     let before: Buffer | null = null
@@ -458,9 +521,21 @@ async function executeWrite(input: WriteInput, context: ToolExecutionContext<Wri
  */
 async function executeEdit(input: EditInput, context: ToolExecutionContext<EditInput>, deps: FileToolDependencies): Promise<EditResult | AppError> {
   try {
-    const path = await authorizedPath("edit", input.path, context, deps)
+    const { path, memoryDir } = await authorizedPath("edit", input.path, context, deps)
     assertAllowedTextPath(path)
     assertValidTextContent(input.newText)
+    if (memoryDir !== undefined) {
+      const result = await writeOrEditMemoryFile({
+        operation: "edit",
+        canonicalTarget: path,
+        canonicalMemoryDir: memoryDir,
+        tracker: context.fileRuntime!.memory!.tracker,
+        oldText: input.oldText,
+        newText: input.newText,
+        signal: context.signal,
+      })
+      return { path, replacements: 1, bytesWritten: result.bytesWritten }
+    }
     await requireKind(path, false)
     const { buffer: before, text: content } = await readVerifiedUtf8File(path)
     const first = content.indexOf(input.oldText)

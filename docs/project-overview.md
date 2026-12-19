@@ -23,7 +23,7 @@ Minou 是本地运行的 Coding Agent 应用，提供 Electron 桌面工作区�
 | 网页抓取 | `web_fetch` 接收 URL，最多五次跳转，共用 30 秒超时；最多读取 5 MiB 解压后正文，超限丢弃；HTML 转 Markdown，最终文本超过 32 KiB 时返回开头、保存全文并在末尾提供路径，桌面与 CLI 共用 | [抓取工具](../runtime/tools/src/web-fetch/index.ts) |
 | MCP | STDIO / Streamable HTTP 连接、目录发现、搜索、按需载入、调用和设置管理 | [MCPManager](../runtime/mcp/src/manager.ts)、[mcp-ipc.ts](../src/main/mcp-ipc.ts) |
 | Skill | Global / Project 来源同步、启停管理、描述注入及完整正文按需读取 | [SkillManager](../runtime/skill/src/manager.ts)、[skill-ipc.ts](../src/main/skill-ipc.ts) |
-| 项目记忆 | 按分类列索引、按需读正文、整批追加；同一 Project 的对话共用 | [MemoryManager](../runtime/memory/src/index.ts) |
+| 项目记忆 | `sessions/<group>/memory/` 目录、`MEMORY.md` 固定基线与 Turn 前增量/全量同步、带 YAML 头平铺叶子文件（内置文件工具读写）、读写锁与后台 `_archive/` 归档；同一 Project 的对话共用，Team Member 只读 | [memory 模块](../runtime/memory/src/index.ts) |
 | 桌面上下文压缩 | Step 前检查压力，独立请求生成 Summary，按已提交事件恢复 | [summary.ts](../runtime/context/src/summary.ts)、[SessionRuntime](../runtime/agent/src/session-runtime.ts) |
 | Headless CLI | 命令行任务与选项、JSONL 事件、可选 JSON 运行结果与纯文本回答文件、限步、超时、内置工具白名单、MCP 来源选择及模型审核 | [CLI 入口](../src/cli/main.ts)、[协议](../src/cli/protocol.ts) |
 

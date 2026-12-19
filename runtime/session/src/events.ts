@@ -311,6 +311,7 @@ export interface ContextUpdateEvent extends EventBase {
   turn: number
   source:
     | { type: "agents_md"; path: string; hash: string; fullContent: string }
+    | { type: "memory_md"; path: string; hash: string; mode: "diff" | "full"; fullContent: string }
     | { type: "skill"; changes: SkillContextChange[] }
   /** 当前消息或上下文记录的内容。 */
   content: string
@@ -376,8 +377,8 @@ export interface SummaryEndEvent extends EventBase {
   throughEventSeq: number
   /** 压缩本身的 Usage，不进入正常 Agent Usage。 */
   usage?: Usage
-  /** 最新 AGENTS.md / Skills 完整基线及 MCP 工具定义。 */
-  baseline: Pick<CurrentSessionBaseline, "agentsmd" | "skills" | "mcp">
+  /** 最新 AGENTS.md / MEMORY.md / Skills 完整基线及 MCP 工具定义。 */
+  baseline: Pick<CurrentSessionBaseline, "agentsmd" | "memorymd" | "skills" | "mcp">
 }
 
 export interface FileDiffHunk {

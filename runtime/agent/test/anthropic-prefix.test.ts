@@ -68,11 +68,16 @@ async function testPrefix(initialRules: string): Promise<void> {
   }), { contextWindow: MODEL.contextWindow, maxOutputTokens: MODEL.maxOutputTokens })
   const sessionDirectory = join(paths.rootDir, "sessions", "default", "prefix")
   const agentsPath = join(paths.rootDir, "sessions", "default", "workspace", "AGENTS.md")
+  const memoryIndexPath = join(paths.rootDir, "sessions", "default", "memory", "MEMORY.md")
   const versions = [initialRules, "rules-v2", "", "rules-v3"]
+  const initialMemory = "# Memory\n- [init.md](init.md) - init: initial\n"
+  const memoryVersions = [initialMemory, "# Memory\n- [init.md](init.md) - init: v2\n", "# Memory\n", "# Memory\n- [v3.md](v3.md) - v3: v3\n"]
   let runtime: SessionRuntime | undefined
   try {
     for (const [index, rules] of versions.entries()) {
+      const mem = memoryVersions[index]
       await writeFile(agentsPath, rules)
+      await writeFile(memoryIndexPath, mem)
       runtime = new SessionRuntime({
         projectGroupId: "default", sessionId: "prefix", sessionDirectory,
         databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath,
@@ -86,15 +91,21 @@ async function testPrefix(initialRules: string): Promise<void> {
         await (await runtime.continueSession(input)).completion
       }
       const body = provider.requests.at(-1)!.body
-      assert.equal(body.system, provider.requests[0].body.system, "规则更新和重启不能改写旧思考的系统前缀")
+      assert.equal(body.system, provider.requests[0].body.system, "规则与记忆更新和重启不能改写旧思考的系统前缀")
       assert.deepEqual(body.tools, provider.requests[0].body.tools)
       const events = await runtime.readEvents() as SessionEvent[]
-      assert.equal(events.filter((event) => event.type === "context_update").length, index)
+      assert.equal(events.filter((event) => event.type === "context_update").length, index * 2)
       assert.equal(events.some((event) => event.type === "app/error"), false)
       if (index > 0 && rules !== "") assert.match(JSON.stringify(body.messages), new RegExp(rules))
-      const state = JSON.parse(await readFile(join(sessionDirectory, "contextstate.json"), "utf8")) as { agentsmd: { content: string } }
+      if (index > 0) assert.match(JSON.stringify(body.messages), /memory_md_update/)
+      const state = JSON.parse(await readFile(join(sessionDirectory, "contextstate.json"), "utf8")) as {
+        agentsmd: { content: string }
+        memorymd: { content: string }
+      }
       assert.equal(state.agentsmd.content, initialRules)
+      assert.equal(state.memorymd.content, initialMemory)
       assert.equal(await readFile(join(sessionDirectory, "agents_md.snapshot"), "utf8"), rules)
+      assert.equal(await readFile(join(sessionDirectory, "memory_md.snapshot"), "utf8"), mem)
       runtime.close()
     }
     assert.equal(mismatches, 0)

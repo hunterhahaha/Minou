@@ -20,14 +20,19 @@
 │  └─ <skill-name>/SKILL.md
 ├─ sessions/
 │  └─ <project-id 或 default>/
+│     ├─ .memory.lock             跨进程记忆写互斥锁（写入期间临时存在）
 │     ├─ workspace/               分组内置工作目录
-│     ├─ memory.md                首次有效写入时创建
+│     ├─ memory/                  项目记忆目录（启动/新建 Project 时初始化）
+│     │  ├─ MEMORY.md             索引文件（200 条上限）
+│     │  ├─ <leaf>.md             带 YAML 头的平铺记忆叶子文件
+│     │  └─ _archive/             后台自动归档的未引用叶子文件
 │     ├─ skills/                  Project 来源；default 使用 Global
 │     │  ├─ registry.json
 │     │  └─ <skill-name>/SKILL.md
 │     └─ <session-id>/
 │        ├─ contextstate.json
 │        ├─ agents_md.snapshot
+│        ├─ memory_md.snapshot
 │        └─ tool_output/
 └─ logs/
    └─ cli/<session-id>/
@@ -35,6 +40,7 @@
       ├─ cli-session.sqlite       首次 run 的执行设置与进程锁
       ├─ contextstate.json        与桌面同格式的固定上下文
       ├─ agents_md.snapshot       下一轮比较使用的规则快照
+      ├─ memory_md.snapshot       下一轮比较使用的记忆索引快照
       └─ tool_output/
 ```
 
@@ -297,8 +303,8 @@ Meta 不等同于 Event Log：名称和运行设置有自己的写入入口，Us
 
 ### 会话派生文件
 
-- `contextstate.json` 保存 `agentsmd: { hash, content }`、`skills: { id, content }` 和 `mcp` 定义数组。`agentsmd` 是系统提示中的固定基线，普通规则更新不替换它；成功 Summary 后切换到摘要基线。MCP 数组初始为空，成功 Summary 提交后才替换为该次摘要的工具定义快照。
-- `agents_md.snapshot` 保存参与增量比较的最新规则快照，普通规则更新通过 `context_update` 回放。
+- `contextstate.json` 保存 `agentsmd: { hash, content }`、`memorymd: { hash, content }`、`skills: { id, content }` 和 `mcp` 定义数组。`agentsmd` 与 `memorymd` 是系统提示中的固定基线，普通 Turn 更新不替换它们；成功 Summary 后切换到摘要基线。MCP 数组初始为空，成功 Summary 提交后才替换为该次摘要的工具定义快照。
+- `agents_md.snapshot` 与 `memory_md.snapshot` 分别保存参与下一 Turn 增量比较的最新规则快照与记忆索引快照，普通更新通过 `context_update` 回放。
 - `tool_output/` 保存工具输出文件；具体输出路径由工具实现创建。`web_fetch` 的最终处理文本超过 32 KiB 时，完整 UTF-8 文本保存为 `web_fetch_<本机生成 UUID>.md`，独占创建、不覆盖已有文件；小结果不创建文件，全文不包含截断提示。桌面使用当前会话目录，CLI 使用 `.minou/logs/cli/<内部 session-id>/tool_output/`。模型可见结果仅保存正文前缀及末尾截断说明、绝对路径；恢复历史时不重新获取或加载全文。
 
 SessionState 基于已校验日志修复派生状态。成功 Summary 的 `summary/end` 带覆盖范围与完整基线。恢复时使用该记录修复基线文件，并从 Meta 的 MCP 游标之后补应用已提交的增量。缺少 Meta 时从完整日志重建载入集合。
@@ -334,6 +340,7 @@ Skill 的 YAML frontmatter 提供 description。模型上下文每条 name + des
 
 ## 项目记忆
 
-[MemoryManager](../runtime/memory/src/index.ts) 使用 `sessions/<project-id>/memory.md`，default 有自己的文件。缺失时读取为空，首次有效写入才创建。Markdown 使用一级、二级分类标题与 UTC ISO 毫秒时间记录；工具支持列索引、按二级分类读取和整批追加。
+[memory 模块](../runtime/memory/src/index.ts) 使用 `sessions/<project-id>/memory/` 目录，default 与各 Project 分组独立保存，并在启动与新建 Project 时初始化空索引 `MEMORY.md`（初始内容 `# Memory\n`）。
 
-同一分组通过共享 Manager 的写入队列串行提交，同目录临时文件替换完成保存。格式损坏或写入失败保留原文件，不自动修复。记忆不保存在 workspace 数据库，也不默认作为系统消息正文注入。
+- **索引与叶子格式**：`MEMORY.md` 仅允许一/二级标题、空行与符合 `- [文件名.md](文件名.md) - 适用场景/触发词：核心结论或避坑点` 的单行索引，硬上限 200 条（超限时仅允许净减少条数以合并精简）；非空 `MEMORY.md` 仅允许 `edit`，禁止 `write` 整文件覆盖。叶子文件须单级平铺在 `memory/` 下，以且仅以含 `name`、`description`、`type`（`user` / `feedback` / `project` / `reference`）的 YAML frontmatter 与非空 Markdown 正文构成。
+- **并发、权限与归档**：系统消息通过 `<memory_md>` 与 `<memory_md_update>` 注入并增量同步 `MEMORY.md`；模型直接使用内置文件工具读写 `memory/`（即使处于 `sandbox-read-only` 模式，普通会话与 Team Router 仍获授权，Team Member 仅只读，且变更不记入 `turn/file_changes`）。读写受进程内目录公平读写锁、父目录 `.memory.lock` 与 `MemorySessionTracker` 会话级哈希守卫保护；本轮修改过 `MEMORY.md` 时，Turn 结束后在后台将未引用叶子归档到 `memory/_archive/`。记忆不保存在 workspace 数据库中。

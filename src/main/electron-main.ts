@@ -13,11 +13,9 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from "electron"
 
 import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { initNetworkDispatcher } from "../../runtime/network/src/dispatcher.ts"
-import { MemoryManager } from "../../runtime/memory/src/index.ts"
 import {
   detectMxcBackend,
   registerFileTools,
-  registerMemoryTools,
   registerWebSearchTool,
   registerWebFetchTool,
   WEB_SEARCH_DATABASE_FILE,
@@ -63,8 +61,6 @@ async function main(): Promise<void> {
     sandbox,
     loadAccess: (projectId, sessionId) => loadFileAccessState(paths, projectId, sessionId),
   })
-  const memoryManager = new MemoryManager(paths.rootDir)
-  registerMemoryTools(toolRegistry, renderRegistry, memoryManager)
   registerWebSearchTool(toolRegistry, renderRegistry, join(paths.rootDir, WEB_SEARCH_DATABASE_FILE), estimateLocalTokens)
   registerWebFetchTool(toolRegistry, renderRegistry)
   const sessionRuntimeGlobal = new SessionRuntimeGlobal(paths, toolRegistry, renderRegistry, sandbox, config.mxcEnvironment, () => config.runtime)

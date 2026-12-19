@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** 独立 Node CLI 装配入口：直接组合现有 Runtime，无 Electron 或 IPC。 */
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
@@ -12,7 +12,13 @@ import { runAgentLoop, toolResultEvent } from "../../runtime/agent/src/loop.ts"
 import { reviewToolCall } from "../../runtime/agent/src/tool-approval.ts"
 import { createAbortError } from "../../runtime/error/src/abort.ts"
 import { MCPManager } from "../../runtime/mcp/src/index.ts"
-import { MemoryManager } from "../../runtime/memory/src/index.ts"
+import {
+  archiveUnreferencedLeaves,
+  MEMORY_INDEX_FILE,
+  MemorySessionTracker,
+  readMemoryBaseline,
+  resolveMemoryCanonicalPath,
+} from "../../runtime/memory/src/index.ts"
 import type { ModelRef } from "../../runtime/model/src/types.ts"
 import { initNetworkDispatcher } from "../../runtime/network/src/dispatcher.ts"
 import { createFileSessionEventLog, initializeSessionEventDatabase } from "../../runtime/session/src/event-log.ts"
@@ -25,7 +31,7 @@ import { buildSkillContext } from "../../runtime/skill/src/context.ts"
 import { TurnFileChangeTracker } from "../../runtime/session/src/file-changes.ts"
 import { SkillManager } from "../../runtime/skill/src/index.ts"
 import {
-  bundledRipgrepPath, createExecuteToolCall, registerFileTools, registerMemoryTools, registerMCPTools,
+  bundledRipgrepPath, createExecuteToolCall, registerFileTools, registerMCPTools,
   registerShellTools, registerSkillTools, RenderRegistry, ShellRouter, ToolRegistry,
   registerWebSearchTool, WEB_SEARCH_DATABASE_FILE,
   registerWebFetchTool,
@@ -120,7 +126,6 @@ export function toolGroup(name: string, registry: ToolRegistry, tty = false): To
   if (name === "shell") return tty ? "terminal" : "shell"
   if (["mcp_list_tools", "mcp_load_tools", "tool_search"].includes(name)) return "mcp"
   if (name === "skill_load") return "skill"
-  if (["memory_list", "memory_read", "memory_write"].includes(name)) return "memory"
   return undefined
 }
 
@@ -182,6 +187,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   let timeout: ReturnType<typeof setTimeout> | undefined
   let abandonTimer: ReturnType<typeof setTimeout> | undefined
   let outputTail: Promise<void> = Promise.resolve()
+  let memoryDirectory: string | undefined
+  let memoryTracker: MemorySessionTracker | undefined
   let mcp: MCPManager | undefined
   let shell: ShellRouter | undefined
   let dispatcher: ReturnType<typeof initNetworkDispatcher> | undefined
@@ -300,7 +307,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (!request || prompt === undefined) throw new Error("CLI 请求未初始化。")
     timeout = setTimeout(() => stop("timeout"), request.timeoutSeconds * 1000)
     const { paths, config } = await initializeConfigFilesSnapshot(userProfile, {
-      skipSkills: request.isolated.skill, skipCommandPermissions: true,
+      skipSkills: request.isolated.skill, skipMemory: request.isolated.memory, skipCommandPermissions: true,
     })
     checkStopped()
     recordDirectory = directory
@@ -338,7 +345,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     /** @returns 本次固定的沙箱模式和新进程初始目录。 */
     const processAccess = () => ({ sandboxMode: mode, cwd: workspace, roots })
     registerShellTools(tools, renders, shell, processAccess)
-    if (!request.isolated.memory) registerMemoryTools(tools, renders, new MemoryManager(paths.rootDir))
     const skills = request.isolated.skill ? undefined : new SkillManager(paths.rootDir, estimateLocalTokens)
     if (skills) registerSkillTools(tools, renders, skills)
     if (!request.isolated.mcp) {
@@ -392,12 +398,20 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       })
     }
     const agentsPath = join(workspace, "AGENTS.md")
+    const memoryIndexPath = join(paths.rootDir, "sessions", "default", "memory", MEMORY_INDEX_FILE)
+    if (!request.isolated.memory) {
+      memoryDirectory = join(paths.rootDir, "sessions", "default", "memory")
+      memoryTracker = new MemorySessionTracker()
+    }
     let turnBaseline: Promise<CurrentSessionBaseline> | undefined
     /** @returns 本轮用于初始化和比较的同一份项目上下文。 */
     const resolveCurrentBaseline = (): Promise<CurrentSessionBaseline> => turnBaseline ??= Promise.all([
       readAgentsBaseline(agentsPath, true),
+      memoryDirectory
+        ? readMemoryBaseline(memoryDirectory)
+        : Promise.resolve({ path: memoryIndexPath, content: "", hash: createHash("sha256").update("").digest("hex") }),
       skills?.resolveSkills("default") ?? buildSkillContext([], estimateLocalTokens),
-    ]).then(([agentsmd, skillBaseline]) => ({ agentsmd, skills: skillBaseline, mcp: [] }))
+    ]).then(([agentsmd, memorymd, skillBaseline]) => ({ agentsmd, memorymd, skills: skillBaseline, mcp: [] }))
     const sessionState = createFileSessionState({
       projectId: "default", sessionId, sessionDirectory: directory, databasePath,
       metaDatabasePath: paths.metaDatabasePath, initialSettings: { model: selectedModel, sandboxMode: mode },
@@ -428,11 +442,22 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const comparison = await sessionState.readContextComparisonState()
     const updates = contextUpdates(turn, baseline, comparison)
     const fixed = await sessionState.readSystemBaseline()
-    const workspaceInfo = `<workspace_info>\n${JSON.stringify({ cwd: workspace, directories: [workspace], allowedRoots: roots, toolOutputDirectory: outputDirectory }, null, 2)}\n</workspace_info>`
+    const workspaceInfo = `<workspace_info>\n${JSON.stringify({
+      cwd: workspace,
+      directories: [workspace],
+      allowedRoots: roots,
+      toolOutputDirectory: outputDirectory,
+      ...(memoryDirectory ? { memoryDirectory } : {}),
+    }, null, 2)}\n</workspace_info>`
     const system = composeSystemMessage(systemPrompt, workspaceInfo + "\n" + shell.describe(), {
       ...baseline, agentsmd: { ...baseline.agentsmd, ...fixed.agentsmd },
+      memorymd: { ...baseline.memorymd, ...fixed.memorymd },
       skills: { ...baseline.skills, content: fixed.skills.content },
     })
+    if (memoryTracker) {
+      const canonicalIndex = await resolveMemoryCanonicalPath(memoryIndexPath).catch(() => resolve(memoryIndexPath))
+      memoryTracker.recordSeen(canonicalIndex, baseline.memorymd.hash, true)
+    }
     checkStopped()
     const initial = await log.appendTurnStartAndUserMessage([
       { type: "turn/start", turn, model: selectedModel },
@@ -495,7 +520,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         }
         return executeTool(name, args, {
           ...context, projectId: "default",
-          fileRuntime: { projectId: "default", sessionId, tracker, requestApproval: approve },
+          fileRuntime: {
+            projectId: "default", sessionId, tracker, requestApproval: approve,
+            ...(memoryDirectory && memoryTracker ? {
+              memory: { directory: memoryDirectory, access: "read-write" as const, tracker: memoryTracker },
+            } : {}),
+          },
           processRuntime: { projectId: "default", sessionId, outputDirectory, requestApproval: approve, allowedShell },
           ...(mcp ? { mcpRuntime: {
             projectId: "default", sessionId, contextWindow: adapter.contextWindow,
@@ -562,6 +592,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
       /** stdout 失败统一在日志收尾后处理。 */
       await publishCommittedEvents(committed).catch(() => undefined)
+      if (memoryDirectory && memoryTracker) {
+        const memoryChanges = memoryTracker.consumeTurnIndexChanges()
+        if (memoryChanges.indexModified) {
+          await withinGrace(archiveUnreferencedLeaves(memoryDirectory, memoryChanges.removedLeaves), CLEANUP_MS)
+            .catch((err) => { console.error("CLI 后台归档记忆叶子失败。", err) })
+        }
+      }
     }
     try { session?.close() }
     catch {

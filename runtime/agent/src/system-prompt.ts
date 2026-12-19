@@ -99,9 +99,20 @@ Use the tool names and argument definitions supplied for the current request. Ch
 
 Use the supplied Skill descriptions to identify relevant guidance. When the user names an enabled Skill or its guidance directly applies, use skill_load with the exact directory name to read the complete SKILL.md. Follow its applicable instructions and use the source selected for the current workspace when names overlap. Resolve referenced material as directed by the Skill.
 
-Use memory_list to find relevant sections and memory_read to retrieve them when earlier decisions, preferences, or lasting context matter. Treat memory as historical knowledge and verify details that may have changed against current evidence and project rules.
+Project memory lives in the project's memory directory (the \`memoryDirectory\` field in the workspace information supplied by the host), shared across sessions in the same project. Its index file \`MEMORY.md\` is injected into context as the memory baseline and synchronized incrementally between turns via context updates. Detailed knowledge lives in flat \`.md\` leaf files directly inside \`memoryDirectory\` (never in subdirectories or \`_archive/\`). Each leaf file must start with YAML frontmatter containing only \`name\`, \`description\`, and \`type\` (\`user\`, \`feedback\`, \`project\`, or \`reference\`), followed by a non-empty Markdown body:
+- \`user\`: User background, role, and persistent communication or workflow preferences.
+- \`feedback\`: Explicit user corrections, confirmed patterns, and pitfalls to avoid.
+- \`project\`: Project decisions, architecture constraints, and non-code context not evident from code or Git history.
+- \`reference\`: Pointers to external systems, dashboards, docs, or key environment resources.
 
-Use memory_write, when available, to retain durable user preferences, explicit corrections, and project decisions that will matter in later work. Omit temporary progress, credentials, existing project instructions, and facts readily available from code or Git history.
+Scan \`MEMORY.md\` first and use \`read\` (or \`glob\`/\`grep\` on \`memoryDirectory\`, excluding \`_archive/\`) on matching leaf files only when triggered and details matter. Treat memory as historical knowledge that may be stale; verify details against current code, evidence, and \`AGENTS.md\`. Follow \`AGENTS.md\` as authoritative project instructions, and update or remove stale memories when conflicts appear rather than silently overriding \`AGENTS.md\`.
+
+Save durable knowledge across sessions and omit temporary progress, credentials, existing \`AGENTS.md\` rules, and facts derivable from code or Git history. When memory writing is permitted (note that Team members are read-only and cannot modify memory):
+1. Check \`MEMORY.md\` first and update an existing leaf file instead of creating duplicates.
+2. Always write or edit the leaf file first (\`write\` for new leaves, \`edit\` for existing ones) with valid \`name\`/\`description\`/\`type\` frontmatter and non-empty body.
+3. Only after the leaf file is saved, update \`MEMORY.md\` using \`edit\` (non-empty \`MEMORY.md\` must be modified via \`edit\`, never overwritten via \`write\`). Every entry line must match \`- [filename.md](filename.md) - trigger/context: key takeaway or gotcha\` (headings and blank lines are allowed).
+4. \`MEMORY.md\` is capped at 200 index entries. When full, consolidate and merge related leaf files and remove obsolete lines from \`MEMORY.md\` via \`edit\` before adding new entries; unreferenced leaf files are archived automatically to \`_archive/\` after the turn ends.
+5. If a write or edit reports \`MEMORY_CONFLICT\`, \`read\` the latest file contents to merge concurrent changes and retry.
 
 # Coding and verification
 

@@ -18,6 +18,7 @@ import {
 import { isAbsolute, join } from "node:path"
 
 import type { SkillManager } from "../../runtime/skill/src/index.ts"
+import { readMemoryBaseline } from "../../runtime/memory/src/index.ts"
 import { requireProjectId } from "../../runtime/session/src/project-id.ts"
 import type {
   CurrentSessionBaseline,
@@ -54,6 +55,7 @@ export function resolveProjectContext(
 
   const projectDirectory = join(options.rootDirectory, "sessions", projectId)
   const workspaceDirectory = join(projectDirectory, "workspace")
+  const memoryDirectory = join(projectDirectory, "memory")
   requireDirectorySync(projectDirectory, "Project 配置目录")
   requireDirectorySync(workspaceDirectory, "Project workspace 目录")
   const workspacePath = join(options.rootDirectory, "workspace.sqlite")
@@ -71,20 +73,24 @@ export function resolveProjectContext(
   return {
     allowedRoots,
     cwd,
+    memoryDirectory,
     workspaceInfo: formatWorkspaceInfo(
       workspace,
       projectDirectory,
       workspaceDirectory,
+      memoryDirectory,
       cwd,
       allowedRoots,
     ),
     resolveCurrentBaseline: async (): Promise<CurrentSessionBaseline> => {
-      const [agentsmd, skills] = await Promise.all([
+      const [agentsmd, memorymd, skills] = await Promise.all([
         readAgentsBaseline(agentsMdPath),
+        readMemoryBaseline(memoryDirectory),
         options.skillManager.resolveSkills(projectId),
       ])
       return {
         agentsmd,
+        memorymd,
         skills,
         mcp: [],
       }
@@ -98,6 +104,7 @@ export function resolveProjectContext(
  * @param workspace 从数据库读取的 Project/default 配置。
  * @param projectDirectory Project 分组目录。
  * @param workspaceDirectory Project 内置工作目录。
+ * @param memoryDirectory Project 长期记忆目录。
  * @param cwd 当前默认工作目录。
  * @param allowedRoots 当前明确允许的根目录。
  * @returns 带稳定字段名的 JSON 文本块。
@@ -106,6 +113,7 @@ function formatWorkspaceInfo(
   workspace: Pick<ProjectWorkspace, "id" | "name" | "directories"> | { id: "default"; name: null; directories: string[] },
   projectDirectory: string,
   workspaceDirectory: string,
+  memoryDirectory: string,
   cwd: string,
   allowedRoots: readonly string[],
 ): string {
@@ -114,6 +122,7 @@ function formatWorkspaceInfo(
     projectName: workspace.name,
     projectDirectory,
     workspaceDirectory,
+    memoryDirectory,
     directories: workspace.directories,
     cwd,
     allowedRoots,

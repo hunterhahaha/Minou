@@ -79,7 +79,7 @@ node ".\dist\src\cli\main.js" run `
 | `--restrict-system-tools <true\|false>` | 默认 `false`。设为 `true` 时启用内置工具白名单。 |
 | `--system-tools <names>` | 逗号分隔的工具名，进程按 `shell`、`terminal` 类别选择。开启白名单且列表为空时，所有内置工具均不开放。 |
 | `--sandbox-mode <mode>` | 默认 `sandbox-full-access`。可选 `full-access`、`sandbox-full-access`、`sandbox-read-only`、`auto`。 |
-| `--auto-approve-groups <groups>` | 默认空列表。逗号分隔的工具组，可选 `file`、`shell`、`terminal`、`mcp`、`skill`、`memory`。 |
+| `--auto-approve-groups <groups>` | 默认空列表。逗号分隔的工具组，可选 `file`、`shell`、`terminal`、`mcp`、`skill`。 |
 | `--auto-approve-tools <names>` | 默认空列表，接收逗号分隔的工具名，进程按 `shell`、`terminal` 类别批准。 |
 | `--output <path>` | 可选，按 UTF-8 写入最终回答正文，保留原有换行。扩展名任意，父目录必须已存在。 |
 | `--outputjson <path>` | 可选，将最终运行结果写入 JSON 文件。父目录必须已存在，路径须与 `--output` 不同。 |
@@ -93,7 +93,7 @@ node ".\dist\src\cli\main.js" run `
 
 ## 5. 上下文、模块与用户配置
 
-初始上下文由现有基础 System Prompt、本次工作区信息、工作区根目录的 `AGENTS.md`、已启用的 Global Skill 描述和任务正文构成。没有 `AGENTS.md` 时继续运行。
+初始上下文由现有基础 System Prompt、本次工作区信息、工作区根目录的 `AGENTS.md`、default 分组的 `MEMORY.md`（未隔离 memory 时）、已启用的 Global Skill 描述和任务正文构成。没有 `AGENTS.md` 或 `MEMORY.md` 时继续运行。
 
 `--workspace` 决定本次工具工作目录和文件允许范围，不会绑定同路径的桌面 Project。普通 Shell 与 PTY 的初始目录为 workspace。文件工具可以读写本会话的 `tool_output`，包括工作区只读时。该授权不扩展到父目录或其他会话。CLI 原生进程由启动审批控制，文件工具的目录限制不会为已批准的原生进程提供操作系统级隔离。
 
@@ -102,7 +102,7 @@ node ".\dist\src\cli\main.js" run `
 | 开关 | 为 `true` 时 | 省略或为 `false` 时 |
 | --- | --- | --- |
 | `--isolate skill` | 跳过启动阶段 Global/Project Skill 来源初始化和 registry 扫描；不创建 SkillManager、不注册 `skill_load`、不注入描述。 | 使用已启用的 Global Skill，按现有配置运行。 |
-| `--isolate memory` | 不创建 MemoryManager、不注册 Memory 工具、不访问 default Memory。 | 使用 default 分组；正文由工具按需访问，不主动加入初始上下文。 |
+| `--isolate memory` | 跳过启动阶段 `default/memory` 初始化；不读取 `MEMORY.md` 基线、不在 `<workspace_info>` 暴露 `memoryDirectory`、不向文件工具授予记忆目录访问且不触发归档。 | 使用 `sessions/default/memory/`；`MEMORY.md` 注入初始上下文并在续跑 Turn 增量同步，内置文件工具可读写叶子与编辑索引，退出前自动归档未引用叶子。 |
 | `--isolate mcp` | 不创建 MCPManager、不连接服务、不注册发现或远端工具。 | 保留 MCP 模块，按本次 MCP 文件和 `--use-configured-mcp` 选择连接。 |
 
 例如只关闭 Skill 和 Memory，保留 MCP：
@@ -115,7 +115,7 @@ node ".\dist\src\cli\main.js" run --prompt "查看当前项目并总结结果" -
 
 ### 限制内置工具
 
-启用白名单后，进程工具以外的名称必须是本次可用的精确注册名，区分大小写。未知名称或被模块隔离排除的工具会使请求失败。名单覆盖 `skill_load`、Memory 工具和 MCP 的内置发现与载入工具。远端 MCP 工具仍通过允许使用的 MCP 载入工具在后续 Step 中开放。关闭白名单时，CLI 按各模块的配置开放内置工具。
+启用白名单后，进程工具以外的名称必须是本次可用的精确注册名，区分大小写。未知名称或被模块隔离排除的工具会使请求失败。名单覆盖 `skill_load` 与 MCP 的内置发现和载入工具（项目记忆直接通过 `file` 工具读写，不设独立记忆工具）。远端 MCP 工具仍通过允许使用的 MCP 载入工具在后续 Step 中开放。关闭白名单时，CLI 按各模块的配置开放内置工具。
 
 进程白名单与两种自动批准名单使用相同的类别。只开放 `shell` 时允许普通命令，只开放 `terminal` 时允许交互式 PTY。任一类别都会向模型提供 `shell` 和 `shell_input` 两个入口。创建时根据 `tty` 判断类别，续读或写入时核对归属并沿用目标类别。`shell_input` 不能单独列入白名单。
 
@@ -153,7 +153,6 @@ Bash 和 PowerShell 的 `shell` 在各模式下都先判断完整命令。只有
 | `terminal` | 交互式终端，`tty` 为 `true` |
 | `mcp` | `mcp_list_tools`、`mcp_load_tools`、`tool_search`，以及注册元数据为 `kind=mcp` 的远端工具 |
 | `skill` | `skill_load` |
-| `memory` | `memory_list`、`memory_read`、`memory_write` |
 
 除进程类别外，具体工具名精确匹配注册名，不支持通配符。远端 MCP 工具的分组依据注册元数据，不靠名字前缀识别。
 
@@ -290,7 +289,7 @@ minou continue --session-id <id> --prompt "基于上一轮的结果，继续处�
 
 `continue` 要求 `--session-id` 和 `--prompt`，可另传 `--shell-timeout-ms`，省略时恢复 120000 毫秒。工作区、模型选择、内置工具及进程类别、MCP 服务与允许的工具、审批、总超时与 Step 上限来自首次 run 保存的会话设置。MCP 工具可在首次确定的范围内按需载入。续跑时重连原服务并恢复已载入的工具。相同会话已在执行时，第二个进程会收到占用错误。
 
-每次续跑先恢复已有日志，再检查当前 AGENTS.md 和已启用 Skill。实际增量排在新 Turn 的开始事件之前，模型同时收到原有基线和历史。JSONL 只输出本次提交的事件，包括必要的恢复事件。缺少会话设置的早期 CLI 日志会返回错误。
+每次续跑先恢复已有日志，再检查当前 `AGENTS.md`、default `MEMORY.md`（未隔离 memory 时）和已启用 Skill。实际增量排在新 Turn 的开始事件之前，模型同时收到原有基线和历史。JSONL 只输出本次提交的事件，包括必要的恢复事件。缺少会话设置的早期 CLI 日志会返回错误。
 
 ## 11. 本地运行记录与错误排查
 
@@ -305,6 +304,7 @@ minou continue --session-id <id> --prompt "基于上一轮的结果，继续处�
         cli-session.sqlite
         contextstate.json
         agents_md.snapshot
+        memory_md.snapshot
         tool_output/
 ```
 

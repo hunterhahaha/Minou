@@ -827,6 +827,11 @@ async function testConcreteRuntimeBindings(): Promise<void> {
         hash: "hash-1",
         content: "Use npm.\nRun tests before committing.",
       },
+      memorymd: {
+        path: join(root, "MEMORY.md"),
+        hash: "mem-hash-1",
+        content: "",
+      },
       skills: {
         content: "skills-1",
         entries: [{ name: "alpha", path: join(root, "skills", "alpha"), scope: "global" as const, enabled: true, estimatedTokens: 5 }],
@@ -897,6 +902,11 @@ async function testConcreteRuntimeBindings(): Promise<void> {
         hash: "hash-2",
         content: "Use pnpm.\r\nRun tests before committing.\r\n",
       },
+      memorymd: {
+        path: join(root, "MEMORY.md"),
+        hash: "mem-hash-1",
+        content: "",
+      },
       skills: {
         content: "skills-2",
         entries: [{ name: "beta", path: join(root, "skills", "beta"), scope: "project" as const, enabled: true, estimatedTokens: 4 }],
@@ -957,7 +967,7 @@ async function testConcreteRuntimeBindings(): Promise<void> {
       summary: "Earlier context summary.",
       fromEventSeq: 2,
       throughEventSeq: log.at(-1)!.seq,
-      baseline: { agentsmd: baseline.agentsmd, skills: baseline.skills, mcp: [] },
+      baseline: { agentsmd: baseline.agentsmd, memorymd: baseline.memorymd, skills: baseline.skills, mcp: [] },
     })
     assert.deepEqual(await runtime.buildContent(2), [
       { role: "system", content: "system\n\nworkspace\n\nUse npm.\nRun tests before committing.\n\nskills-1" },
@@ -987,11 +997,13 @@ async function testEmptyAndUnchangedAgentsMdUpdates(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-agents-md-updates-"))
   try {
     const path = join(root, "AGENTS.md")
+    const memoryPath = join(root, "MEMORY.md")
     const previousContent = "Use npm."
     const skills = { content: "", entries: [], descriptions: {} }
-    const comparison = { agentsSnapshot: previousContent, skills: { id: null, entries: [] } }
+    const memorymd = { path: memoryPath, hash: "mem-empty", content: "" }
+    const comparison = { agentsSnapshot: previousContent, memorySnapshot: "", skills: { id: null, entries: [] } }
     await writeFile(path, previousContent)
-    const current = { agentsmd: await readAgentsBaseline(path), skills, mcp: [] }
+    const current = { agentsmd: await readAgentsBaseline(path), memorymd, skills, mcp: [] }
     assert.deepEqual(contextUpdates(2, current, comparison), [])
     await rm(path)
 
@@ -1007,7 +1019,7 @@ async function testEmptyAndUnchangedAgentsMdUpdates(): Promise<void> {
     for (const fileContent of [undefined, "", " \t\r\n"]) {
       if (fileContent !== undefined) await writeFile(path, fileContent)
       const agentsmd = await readAgentsBaseline(path)
-      const baseline = { agentsmd, skills, mcp: [] }
+      const baseline = { agentsmd, memorymd, skills, mcp: [] }
       assert.equal(agentsmd.content, fileContent ?? "")
       assert.deepEqual(contextUpdates(2, baseline, comparison), [{
         type: "context_update",
@@ -1074,6 +1086,7 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
       workspaceInfo: "workspace",
       resolveCurrentBaseline: async (): Promise<CurrentSessionBaseline> => ({
         agentsmd: { path: join(root, "AGENTS.md"), hash: "empty", content: "" },
+        memorymd: { path: join(root, "MEMORY.md"), hash: "empty", content: "" },
         skills: { content: "", entries: [], descriptions: {} }, mcp: [],
       }),
     }),

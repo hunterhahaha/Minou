@@ -13,6 +13,7 @@ import type { SessionLoadedMCPTool } from "../../mcp/src/types.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
 import type { TeamToolRuntime } from "./team/types.ts"
 import type { AskUserParams, AskUserResult } from "./ask-user/types.ts"
+import type { MemoryAccessMode, MemorySessionTracker } from "../../memory/src/index.ts"
 
 /**
  * AgentLoop 交给统一工具执行入口的调用身份。
@@ -30,7 +31,7 @@ export interface ToolCallContext {
   askUser?(input: AskUserParams, signal: AbortSignal): Promise<AskUserResult>
   /** 仅 Team Runtime 注入的协作权限与操作。 */
   teamRuntime?: TeamToolRuntime
-  /** SessionRuntime 注入的 Project/default 身份；记忆工具要求此字段，模型不可指定。 */
+  /** SessionRuntime 注入的 Project/default 身份，模型不可指定。 */
   projectId?: string
   /** 当前工具调用所属的 Turn 编号。 */
   turn: number
@@ -132,6 +133,15 @@ export interface FileToolRuntimeContext {
    * @returns 用户决定或 Stop 产生的 cancelled。
    */
   requestApproval(toolName: string, path: string, context: ToolExecutionContext<object>): Promise<ApprovalDecision>
+  /** 当前会话绑定的项目记忆目录、权限级别与并发版本追踪器；隔离模式下省略。 */
+  memory?: {
+    /** 当前项目 `memory/` 目录绝对路径。 */
+    directory: string
+    /** 普通会话和 Router 为 read-write，Team 成员为 read-only。 */
+    access: MemoryAccessMode
+    /** 当前会话的已读哈希与本轮变更追踪器。 */
+    tracker: MemorySessionTracker
+  }
 }
 
 /**

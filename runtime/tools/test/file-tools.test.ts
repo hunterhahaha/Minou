@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
+import { initializeMemoryDirectory, MemorySessionTracker, resolveMemoryCanonicalPath } from "../../memory/src/index.ts"
 import type { SandboxMode } from "../../session/src/session-state.ts"
 import { bundledRipgrepPath, runRipgrep } from "../src/filesystem/index.ts"
 import { registerFileTools, type FileAccessState } from "../src/file/index.ts"
@@ -275,6 +276,100 @@ async function main(): Promise<void> {
     const readUnknown = await execute("read", { path: unknownExtText }, guardContext)
     assert.equal(readUnknown.status, "success")
     assert.match(content(readUnknown), /1 \| all:/)
+
+    // 项目记忆目录接入文件工具（桌面 sandbox 分支 + CLI 无 sandbox 分支）
+    const projectDir = join(root, "memory-project")
+    await mkdir(projectDir)
+    await initializeMemoryDirectory(projectDir)
+    const memoryDir = join(projectDir, "memory")
+    const canonicalMemDir = await resolveMemoryCanonicalPath(memoryDir)
+    const indexPath = join(canonicalMemDir, "MEMORY.md")
+    const archiveDir = join(canonicalMemDir, "_archive")
+    await mkdir(archiveDir)
+    await writeFile(join(archiveDir, "old.md"), "---\nname: Old\ndescription: Archived\ntype: project\n---\n\nOld token.\n")
+
+    const desktopTools = new ToolRegistry()
+    const desktopRenders = new RenderRegistry()
+    registerFileTools(desktopTools, desktopRenders, {
+      rgPath, sandbox: null,
+      loadAccess: () => ({ sandboxMode: "sandbox-read-only", roots: [workspace] }),
+    })
+    const executeDesktop = createExecuteToolCall(desktopTools, desktopRenders)
+
+    const memTrackerA = new MemorySessionTracker()
+    const memTrackerB = new MemorySessionTracker()
+    const codeTracker = new TurnFileChangeTracker()
+    const rwContext: ToolCallContext = {
+      ...context,
+      fileRuntime: {
+        ...context.fileRuntime!,
+        tracker: codeTracker,
+        memory: { directory: memoryDir, access: "read-write", tracker: memTrackerA },
+      },
+    }
+    const memberContext: ToolCallContext = {
+      ...context,
+      fileRuntime: {
+        ...context.fileRuntime!,
+        tracker: new TurnFileChangeTracker(),
+        memory: { directory: memoryDir, access: "read-only", tracker: memTrackerB },
+      },
+    }
+
+    // 即使在 sandbox-read-only 下也可直接读 MEMORY.md 并写记忆叶子，且不污染 TurnFileChangeTracker
+    assert.equal((await executeDesktop("read", { path: indexPath }, rwContext)).status, "success")
+    assert.equal((await execute("read", { path: indexPath }, memberContext)).status, "success")
+    assert.equal(code(await executeDesktop("write", {
+      path: join(memoryDir, "rule.md"),
+      content: "---\nname: Rule\ndescription: Bad leaf without type\n---\n\nBody\n",
+    }, rwContext)), "MEMORY_LEAF_INVALID")
+    const leafPath = join(memoryDir, "rule.md")
+    assert.equal((await executeDesktop("write", {
+      path: leafPath,
+      content: "---\nname: Rule\ndescription: Use pnpm\ntype: feedback\n---\n\nAlways run pnpm test.\n",
+    }, rwContext)).status, "success")
+    assert.equal(code(await executeDesktop("write", { path: indexPath, content: "# Memory\n" }, rwContext)), "MEMORY_INDEX_EDIT_ONLY")
+    assert.equal((await executeDesktop("edit", {
+      path: indexPath, oldText: "# Memory\n", newText: "# Memory\n- [rule.md](rule.md) - pnpm: always run pnpm test\n",
+    }, rwContext)).status, "success")
+    assert.equal(codeTracker.summarize().length, 0, "记忆修改不得污染本轮代码变更 diff")
+
+    // Team Member 只读拦截
+    assert.equal(code(await executeDesktop("write", {
+      path: join(memoryDir, "member-note.md"),
+      content: "---\nname: N\ndescription: D\ntype: user\n---\n\nBody\n",
+    }, memberContext)), "MEMORY_READ_ONLY")
+    assert.equal(code(await execute("edit", {
+      path: indexPath, oldText: "# Memory", newText: "# Memory X",
+    }, memberContext)), "MEMORY_READ_ONLY")
+
+    // glob / grep 自动排除 _archive/
+    const memGlob = await executeDesktop("glob", { path: memoryDir, pattern: "*.md" }, rwContext)
+    assert.equal(memGlob.status, "success")
+    assert.doesNotMatch(content(memGlob), /_archive/)
+    assert.match(content(memGlob), /rule\.md/)
+    const archiveGlob = await execute("glob", { path: archiveDir, pattern: "*" }, memberContext)
+    assert.equal(content(archiveGlob), "No files found.")
+    const memGrep = await execute("grep", { path: memoryDir, pattern: "Old token" }, memberContext)
+    assert.equal(content(memGrep), "No matches found.")
+
+    // 另一会话持有旧哈希时触发 MEMORY_CONFLICT，read 刷新后即可恢复编辑
+    const sessionBTracker = new MemorySessionTracker()
+    const sessionBContext: ToolCallContext = {
+      ...context,
+      fileRuntime: {
+        ...context.fileRuntime!,
+        tracker: new TurnFileChangeTracker(),
+        memory: { directory: memoryDir, access: "read-write", tracker: sessionBTracker },
+      },
+    }
+    assert.equal(code(await execute("edit", {
+      path: leafPath, oldText: "pnpm test", newText: "pnpm build",
+    }, sessionBContext)), "MEMORY_CONFLICT")
+    assert.equal((await execute("read", { path: leafPath }, sessionBContext)).status, "success")
+    assert.equal((await execute("edit", {
+      path: leafPath, oldText: "pnpm test", newText: "pnpm build",
+    }, sessionBContext)).status, "success")
 
     console.log("file-tools.test.ts: 文件工具、权限与 render 断言通过")
   } finally { await rm(root, { recursive: true, force: true }) }

@@ -142,7 +142,7 @@ export function teamAllowsTool(name: string, role?: TeamToolRole): boolean {
     return role !== undefined && roles.includes(role)
   }
   if (role === "router") return name !== "tool_search" && !name.startsWith("mcp_")
-  return role !== "member" || !name.startsWith("memory_")
+  return true
 }
 
 /**

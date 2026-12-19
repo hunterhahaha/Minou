@@ -62,6 +62,7 @@ async function fixture(root: string) {
     const global = {
       resolveProjectContext: () => ({ workspaceInfo: "", resolveCurrentBaseline: async (): Promise<CurrentSessionBaseline> => ({
         agentsmd: { path: join(root, "AGENTS.md"), hash: "empty", content: "" },
+        memorymd: { path: join(root, "MEMORY.md"), hash: "empty", content: "" },
         skills: { content: "", entries: [], descriptions: {} }, mcp: [],
       }) }),
       createTurnModelAdapter: async (): Promise<ModelAdapter> => ({

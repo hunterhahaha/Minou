@@ -64,6 +64,7 @@ async function fixture(profile: string, approval = false) {
     resolveProjectContext: () => ({
       workspaceInfo: "test workspace",
       resolveCurrentBaseline: async () => ({ agentsmd: { path: join(profile, "AGENTS.md"), hash: "test", content: "rules" },
+        memorymd: { path: join(profile, "MEMORY.md"), hash: "test-mem", content: "" },
         skills: { content: "", entries: [], descriptions: {} }, mcp: [] }),
     }),
     estimateSkillTokens: () => 0,

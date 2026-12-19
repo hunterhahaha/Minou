@@ -378,6 +378,7 @@ async function verifyDeferredTools(model: ModelConfig): Promise<void> {
 
     append({ type: "summary/end", turn: 3, summaryId: "summary_1", fromEventSeq: 1, throughEventSeq: log.length,
       summary: "Compressed history", baseline: { agentsmd: { path: "", hash: "", content: "" },
+        memorymd: { path: "", hash: "", content: "" },
         skills: { content: "", entries: [], descriptions: {} }, mcp: [first] } })
     const resumed = vendor.buildRequest({ ...request, context: { history: modelHistory("system", log) } }, { modelConfig: model })
     assert.equal(resumed.protocol, "responses")

@@ -55,6 +55,7 @@ function baseline(root: string, version: string): CurrentSessionBaseline {
   if (version === "v3") { entries.push({ name: "gamma", path: join(root, "skills", "gamma"), scope: "project", enabled: true, estimatedTokens: 8 }); descriptions.gamma = "gamma" }
   return {
     agentsmd: { path: join(root, "AGENTS.md"), hash: version, content: `agents-${version}` },
+    memorymd: { path: join(root, "MEMORY.md"), hash: `mem-${version}`, content: `# Memory ${version}\n` },
     skills: { content: `skills-${version}`, entries, descriptions },
     mcp: [],
   }
@@ -225,11 +226,11 @@ async function testRepeatedCompression(root: string): Promise<void> {
     assert.equal(events.find((value) => value.seq === event.throughEventSeq)!.type, "step/end")
   }
   const compactRequests = h.requests.filter((request) => request.toolChoice === "none")
-  assert.equal(requestMessages(compactRequests[0])[0].content, "original system\n\nworkspace\n\nagents-v2\n\nskills-v2")
+  assert.equal(requestMessages(compactRequests[0])[0].content, "original system\n\nworkspace\n\nagents-v2\n\n<memory_md>\n# Memory v2\n</memory_md>\n\nskills-v2")
   assert.ok(requestMessages(compactRequests[0]).some((message) => message.role === "tool"))
   assert.ok(requestMessages(compactRequests[1]).some((message) => message.content === "summary-1"))
   assert.deepEqual(requestMessages(h.requests[4]), [
-    { role: "system", content: "original system\n\nworkspace\n\nagents-v3\n\nskills-v3" }, { role: "user", content: "summary-2" },
+    { role: "system", content: "original system\n\nworkspace\n\nagents-v3\n\n<memory_md>\n# Memory v3\n</memory_md>\n\nskills-v3" }, { role: "user", content: "summary-2" },
   ])
   for (let index = 0; index < h.requests.length; index++) {
     assert.deepEqual(splitSystemMessage(h.requests[index]).tools.map((tool) => tool.name), index === 0 ? ["read"] : ["read", MCP.name])
@@ -271,11 +272,14 @@ async function testNewTurnAndRecovery(root: string): Promise<void> {
   const before = JSON.stringify(events)
   await writeFile(join(h.directory, "contextstate.json"), "invalid state")
   await writeFile(join(h.directory, "agents_md.snapshot"), "stale")
+  await writeFile(join(h.directory, "memory_md.snapshot"), "stale-memory")
   h.setBaseline("v3")
   const restored = h.create()
   await restored.repairSession()
   assert.equal((await h.context()).skills.content, "skills-v2")
+  assert.equal((await h.context()).memorymd.content, "# Memory v2\n")
   assert.equal(await readFile(join(h.directory, "agents_md.snapshot"), "utf8"), "agents-v2")
+  assert.equal(await readFile(join(h.directory, "memory_md.snapshot"), "utf8"), "# Memory v2\n")
   assert.equal(JSON.stringify(await restored.readEvents()), before, "恢复不得改写原始历史")
   await restored.prepareExistingTurn()
   await restored.appendTurnStartAndUserMessage([
@@ -288,6 +292,8 @@ async function testNewTurnAndRecovery(root: string): Promise<void> {
   assert.ok(content.some((message) => JSON.stringify(message).includes("agents-v3")))
   await restored.repairSession()
   assert.equal(await readFile(join(h.directory, "agents_md.snapshot"), "utf8"), "agents-v3")
+  assert.equal(await readFile(join(h.directory, "memory_md.snapshot"), "utf8"), "# Memory v3\n")
+  assert.equal((await h.context()).memorymd.content, "# Memory v2\n", "普通增量不改变固定 MEMORY.md 基线")
   assert.ok(h.meta().skills.entries.some((entry) => entry.name === "gamma" && entry.enabled))
   assert.equal((await h.context()).skills.id, summary.eventId, "普通增量不改变固定基线版本")
   assert.notEqual(h.meta().skills.id, summary.eventId, "覆盖终点后的新 Skill 增量推进比较游标")
@@ -390,7 +396,7 @@ async function testInvalidCoverage(root: string): Promise<void> {
     await h.runtime.appendEvent({ type: "step/end", turn: 1, step: 1, reason: "completed" })
     const value = baseline(root, "v1")
     await h.runtime.appendEvent({ type: "summary/start", summaryId: "invalid", turn: 1, fromEventSeq, throughEventSeq })
-    await h.runtime.appendEvent({ type: "summary/end", summaryId: "invalid", turn: 1, summary: "invalid", fromEventSeq, throughEventSeq, baseline: { agentsmd: value.agentsmd, skills: value.skills, mcp: [] } })
+    await h.runtime.appendEvent({ type: "summary/end", summaryId: "invalid", turn: 1, summary: "invalid", fromEventSeq, throughEventSeq, baseline: { agentsmd: value.agentsmd, memorymd: value.memorymd, skills: value.skills, mcp: [] } })
     const before = await h.runtime.readEvents()
     await assert.rejects(h.runtime.repairSession(), (error: unknown) => error instanceof SessionLogCorruptedError && /覆盖端点|截断/.test(error.message))
     assert.deepEqual(await h.runtime.readEvents(), before)
@@ -414,7 +420,7 @@ async function testInvalidPairing(root: string): Promise<void> {
     await h.runtime.initializeSession()
     const value = baseline(root, "v1")
     const start = { type: "summary/start" as const, summaryId: "pair", turn: 1, fromEventSeq: 2, throughEventSeq: 2 }
-    const end = { ...start, type: "summary/end" as const, summary: "summary", baseline: { agentsmd: value.agentsmd, skills: value.skills, mcp: [] } }
+    const end = { ...start, type: "summary/end" as const, summary: "summary", baseline: { agentsmd: value.agentsmd, memorymd: value.memorymd, skills: value.skills, mcp: [] } }
     if (mode !== "orphan") await h.runtime.appendEvent(start)
     if (mode === "duplicate-start") await h.runtime.appendEvent(start)
     else {
