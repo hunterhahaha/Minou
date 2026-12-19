@@ -42,20 +42,20 @@
   --shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.05);
 }
 :root[data-theme="dark"] {
-  color-scheme: dark; --canvas: #18181b; --surface: #202024; --surface-muted: #27272c;
-  --popover: #222226; --focus-ring: #a1a1aa;
-  --field: #25252a; --field-focus: #1b1b1f; --surface-focus: #232328;
-  --sidebar: #121214; --hover: #2c2c32; --selected: #323239; --text: #e4e4e7;
-  --text-strong: #fafafa; --secondary: #b4b4bd; --muted: #9d9da7; --border: #2e2e34;
-  --border-subtle: #242429; --border-strong: #3f3f46; --accent: #f4f4f5; --accent-hover: #ffffff; --accent-soft: #2e2e35;
-  --on-accent: #18181b;
+  color-scheme: dark; --canvas: #151515; --surface: #1e1e1e; --surface-muted: #262626;
+  --popover: #242424; --focus-ring: #a3a3a3;
+  --field: #242424; --field-focus: #191919; --surface-focus: #232323;
+  --sidebar: #2a2a2a; --hover: #323232; --selected: #363636; --text: #e5e5e5;
+  --text-strong: #f5f5f5; --secondary: #b8b8b8; --muted: #a1a1a1; --border: #313131;
+  --border-subtle: #262626; --border-strong: #404040; --accent: #f4f4f5; --accent-hover: #ffffff; --accent-soft: #2e2e2e;
+  --on-accent: #151515;
   --selection-bg: rgba(96, 165, 250, 0.32);
   --shell-gradient: var(--sidebar);
   --chrome-gradient: var(--sidebar);
   --sidebar-gradient: var(--sidebar);
   --panel-gradient: var(--canvas);
   --surface-gradient: var(--surface);
-  --code-background: #202024; --code-text: #e4e4e7; --scrim: #09090bcc;
+  --code-background: #1c1c1c; --code-text: #e5e5e5; --scrim: #0a0a0acc;
   --error: #fca5a5; --error-bg: #3b1d1f; --warning: #fcd34d; --warning-bg: #342915; --success: #86efac;
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --shadow-small: 0 2px 10px rgba(0, 0, 0, 0.28);
@@ -135,7 +135,7 @@ kbd { font: var(--font-size-caption)/var(--line-height-caption) var(--font-ui); 
 .sidebar-create-item:hover { color: var(--text-strong); background: var(--hover); }
 .sidebar-create-item[aria-current="page"] { color: var(--text-strong); background: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card); font-weight: 450; }
 .sidebar-create-item[aria-current="page"] > svg { color: var(--text-strong); }
-:root[data-theme="dark"] .sidebar-create-item[aria-current="page"] { background: var(--surface); border-color: var(--border); }
+:root[data-theme="dark"] .sidebar-create-item[aria-current="page"] { background: var(--selected); border-color: var(--border-strong); }
 /** 两侧各预留同宽滚动条槽，向外抵消槽宽与焦点留白，使列表与工具栏的左右边缘一致。 */
 .sidebar-scroll { flex: 1; min-height: 0; margin: 0 calc(-1 * var(--sidebar-space-3)); padding: var(--sidebar-space-1); overflow: auto; scrollbar-gutter: stable both-edges; scrollbar-width: auto; scrollbar-color: auto; }
 .sidebar-scroll::-webkit-scrollbar { width: var(--sidebar-space-2); height: var(--sidebar-space-2); }
@@ -186,6 +186,7 @@ kbd { font: var(--font-size-caption)/var(--line-height-caption) var(--font-ui); 
 .retry-button { padding: 0 3px; border: 0; color: var(--accent); background: transparent; text-decoration: underline; text-underline-offset: 3px; }
 .sidebar .retry-button { min-width: var(--sidebar-row-height); min-height: var(--sidebar-row-height); padding: var(--sidebar-space-2); border-radius: var(--sidebar-radius); }
 .sidebar-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--sidebar-space-2); flex: none; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+:root[data-theme="dark"] .sidebar-footer { border-top-color: #363636; }
 .sidebar-settings, .sidebar-theme { display: flex; align-items: center; justify-content: center; gap: var(--sidebar-space-2); min-height: 32px; padding: 0 var(--sidebar-space-2); border: 0; border-radius: var(--radius-control); color: var(--secondary); background: transparent; font-size: var(--sidebar-font-size); line-height: var(--line-height-ui); }
 .sidebar-settings { justify-content: flex-start; }
 .sidebar-theme { width: 32px; padding: 0; }
@@ -216,7 +217,7 @@ kbd { font: var(--font-size-caption)/var(--line-height-caption) var(--font-ui); 
 .welcome-mark { display: block; width: 48px; height: 48px; border-radius: 12px; }
 .welcome h1 { margin: 0; color: var(--text-strong); font-size: var(--font-size-greeting); line-height: var(--line-height-greeting); font-weight: 400; }
 .welcome-dock { align-self: end; min-width: 0; padding-top: var(--space-6); }
-.composer-dock { display: flex; flex-direction: column; width: 100%; min-width: 0; padding: var(--space-1); border: 1px solid var(--border-subtle); border-radius: var(--radius-dialog); background: color-mix(in srgb, var(--field) 60%, var(--canvas)); transition: border-color .15s, background .15s; }
+.composer-dock { display: flex; flex-direction: column; width: 100%; min-width: 0; padding: var(--space-1); border: 1px solid var(--border-subtle); border-radius: var(--radius-dialog); background: color-mix(in srgb, var(--surface) 42%, var(--canvas)); transition: border-color .15s, background .15s; }
 :root:not([data-theme="dark"]) .composer-dock { background: color-mix(in srgb, var(--field) 38%, var(--canvas)); }
 .composer-context-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 32px; padding: 2px 4px 4px; color: var(--secondary); font-size: var(--font-size-ui); line-height: var(--line-height-ui); }
 .composer-context-controls { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
