@@ -218,7 +218,7 @@ async function main() {
 
   await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   await writeFile(join(process.cwd(), "dist/skill-settings-wide.png"), (await window.webContents.capturePage()).toPNG())
-  for (const [width, expectedNavWidth] of [[1024, 240], [800, 212], [684, 212]]) {
+  for (const [width, expectedNavWidth] of [[1024, 196], [800, 184], [684, 184]]) {
     window.setContentSize(width, 680)
     await until(() => evaluate(`innerWidth === ${width}`))
     assert.equal(await evaluate(`document.querySelector('.settings-dialog-nav').offsetWidth`), expectedNavWidth, "设置左栏按断点保持固定宽度")

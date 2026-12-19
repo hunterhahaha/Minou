@@ -99,7 +99,7 @@
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 .settings-dialog-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
-.settings-dialog-nav { display: flex; flex-direction: column; flex: 0 0 240px; min-height: 0; padding: 6px 12px 12px; background: var(--settings-nav-bg); }
+.settings-dialog-nav { display: flex; flex-direction: column; flex: 0 0 196px; min-height: 0; padding: 6px 10px 12px; background: var(--settings-nav-bg); }
 .settings-nav-top { flex: none; margin-bottom: 16px; }
 .settings-back-button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 0 8px; border: 0; border-radius: 7px; color: var(--text); background: transparent; font-size: var(--font-size-ui); line-height: var(--line-height-ui); font-weight: 450; text-align: left; }
 .settings-back-button > svg { flex: none; color: var(--secondary); transition: color .15s; }
@@ -316,7 +316,7 @@
 .mcp-form .settings-danger-button { margin-inline-end: auto; }
 .skill-list:empty { display: none; }
 @media (max-width: 900px) {
-  .settings-dialog-nav { flex: 0 0 212px; }
+  .settings-dialog-nav { flex: 0 0 184px; }
 }
 @container (max-width: 600px) {
   .provider-management, .mcp-management { flex-direction: column; }

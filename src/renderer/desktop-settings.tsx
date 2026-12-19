@@ -23,7 +23,6 @@ export function DesktopSettings({ onBusyChange, onNotify }: { onBusyChange: (bus
       if (!active) return
       setSettings(value)
       setBehavior(value.behavior)
-      onNotify("已保存。")
     }).catch(() => {
       if (active) setLoadError(true)
     })
