@@ -24,6 +24,7 @@ import type { ModelAdapter, ModelRef } from "../../runtime/model/src/types.ts"
 import type { SessionEvent } from "../../runtime/session/src/events.ts"
 import type { CurrentSessionBaseline } from "../../runtime/session/src/session-state.ts"
 import { INITIAL_SESSION_NAME, initializeSessionMetaDatabase, readSessionMeta } from "../../runtime/session/src/meta-store.ts"
+import { ASK_USER_PROMPT, UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
 import { initializeSessionEventDatabase } from "../../runtime/session/src/event-log.ts"
 import { initializeWorkspaceDatabase, readDefaultWorkspace, readProjectWorkspace, saveProjectWorkspace } from "../../src/main/workspace-store.ts"
 import type { SessionData, SessionUpdate } from "../../src/preload/session-api.ts"
@@ -283,6 +284,7 @@ async function testRegistersIpcAndWindowLifecycle(): Promise<void> {
       SESSION_IPC_CHANNELS.exportSessionMarkdown,
       SESSION_IPC_CHANNELS.updateSessionSettings,
       SESSION_IPC_CHANNELS.decideSessionApproval,
+      SESSION_IPC_CHANNELS.answerSessionQuestion,
       STARTUP_DATA_IPC_CHANNELS.listProjects,
       STARTUP_DATA_IPC_CHANNELS.listDefaultSessions,
       STARTUP_DATA_IPC_CHANNELS.listProviders,
@@ -415,6 +417,8 @@ async function testCreatesProjectSessionRuntime(): Promise<void> {
         role: "system",
         content: [
           "Injected system prompt.",
+          UPDATE_PLAN_PROMPT,
+          ASK_USER_PROMPT,
           `Injected workspace info for ${PROJECT_ID}.`,
           "Injected AGENTS content.",
           "Injected skills content.",

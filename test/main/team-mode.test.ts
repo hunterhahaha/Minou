@@ -169,11 +169,12 @@ async function main(): Promise<void> {
       async *stream(request, signal) {
         const history = request.context.history
         if (!history) {
-          if (String(requestMessages(request)[0]?.content).includes("只能批准目标清楚")) {
-            const material = JSON.parse(String(requestMessages(request)[1].content))
-            assert.ok(material.turnContext.some(({ role }: { role: string }) => role === "team_context"))
-            assert.ok(material.turnContext.every(({ role }: { role: string }) => role !== "user"))
-            const riskLevel = JSON.stringify(material).includes("first assignment") ? "medium" : "low"
+          const reviewMessages = requestMessages(request)
+          if (String(reviewMessages[0]?.content).includes("tool-call reviewer for a Member in Minou Team mode")) {
+            const historyItems = reviewMessages.slice(1, -1).map(({ content }) => JSON.parse(String(content)) as { type: string })
+            assert.ok(historyItems.some(({ type }) => type === "team_context"))
+            assert.ok(historyItems.every(({ type }) => type !== "current_user_message" && type !== "historical_user_message"))
+            const riskLevel = JSON.stringify(historyItems).includes("decision granted") ? "low" : "medium"
             approvalRisks.push(riskLevel)
             yield { type: "block_start", index: 0, blockType: "text" }
             yield { type: "block_end", index: 0, block: { type: "text", text: JSON.stringify({ riskLevel, approved: true }) } }
