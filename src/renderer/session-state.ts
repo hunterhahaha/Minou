@@ -47,6 +47,8 @@ export interface SessionView {
   operationError?: string
   /** 当前正在提交用户操作，防止重复点击。 */
   busy?: boolean
+  /** 当前活动 Turn 的实时已耗时（毫秒）；未运行或无有效 turn/start 时为 undefined。 */
+  activeTurnElapsedMs?: number
 }
 /**
  * @param projectId 所属分组。
@@ -122,6 +124,57 @@ export function throughSeq(events: readonly SessionLiveEvent[]): number {
 export function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
 /**
+ * 计算一对起止时间戳之间的非负毫秒差。
+ * @param startCreatedAt Turn 开始事件的 ISO 时间字符串。
+ * @param endCreatedAt Turn 结束事件的 ISO 时间字符串。
+ * @returns 合法时间戳的非负差值（毫秒）；任一时间无效时返回 undefined。
+ */
+export function turnDurationMs(startCreatedAt: string, endCreatedAt: string): number | undefined {
+  const start = Date.parse(startCreatedAt)
+  const end = Date.parse(endCreatedAt)
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined
+  return Math.max(0, end - start)
+}
+
+/**
+ * 查找当前尚未闭合 Turn 的 `turn/start` 毫秒时间戳。
+ * @param events 单个对话的事件列表。
+ * @param turn 可选的目标 Turn 编号；省略时匹配最后一个未闭合的 `turn/start`。
+ * @returns 未闭合 `turn/start` 的时间戳（毫秒）；不存在或时间无效时返回 undefined。
+ */
+export function activeTurnStartedAt(events: readonly SessionLiveEvent[], turn?: number): number | undefined {
+  const endedTurns = new Set<number>()
+  let matched: Extract<SessionEvent, { type: "turn/start" }> | undefined
+  for (const event of events) {
+    if ("streamSeq" in event) continue
+    if (event.type === "turn/end") endedTurns.add(event.turn)
+    else if (event.type === "turn/start" && (turn === undefined || event.turn === turn)) matched = event
+  }
+  if (!matched || endedTurns.has(matched.turn)) return undefined
+  const startedAt = Date.parse(matched.createdAt)
+  return Number.isFinite(startedAt) ? startedAt : undefined
+}
+
+/**
+ * 将 Turn 运行耗时格式化为紧凑的等宽可读文本。
+ * @param durationMs 非负耗时毫秒数。
+ * @param live 是否为运行中的实时计时；false 时小于 1 秒显示 `< 1s`。
+ * @returns 面向界面展示的耗时字符串（如 `0s`、`< 1s`、`12s`、`1m 05s`、`1h 02m 05s`）。
+ */
+export function formatTurnDuration(durationMs: number, live = false): string {
+  const clamped = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0
+  if (!live && clamped < 1000) return "< 1s"
+  const totalSeconds = live ? Math.floor(clamped / 1000) : Math.round(clamped / 1000)
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  const pad = (value: number) => String(value).padStart(2, "0")
+  if (hours > 0) return `${hours}h ${pad(minutes)}m ${pad(seconds)}s`
+  return `${minutes}m ${pad(seconds)}s`
+}
+
+/**
  * Workspace 持有一个实例；路由卸载保留字典、草稿和未完成请求，工作区卸载取消订阅。
  * 变更通知携带对话键，首次加载和缺口修复共用同一个请求表。
  */
@@ -141,12 +194,40 @@ export class WorkspaceSessionState {
   private readonly api: Pick<MinouPreloadApi, "getSessionData">
   /** Workspace 的 React 更新通知。 */
   private readonly changed: (key: SessionKey) => void
+  /** 读取当前毫秒时间戳的时钟函数，默认使用系统时间。 */
+  private readonly now: () => number
+  /** 每个正在运行对话各自维护的实时计时器。 */
+  private readonly turnTimers = new Map<SessionKey, { startedAt: number; timer: ReturnType<typeof setInterval> }>()
   /**
    * 构造一个由 Workspace 持有的缓存实例。
    * @param api preload 查询能力。
    * @param changed 通知状态改变的对话键。
+   * @param now 可选的时钟函数，供测试注入确定时间。
    */
-  constructor(api: Pick<MinouPreloadApi, "getSessionData">, changed: (key: SessionKey) => void) { this.api = api; this.changed = changed }
+  constructor(api: Pick<MinouPreloadApi, "getSessionData">, changed: (key: SessionKey) => void, now: () => number = Date.now) {
+    this.api = api
+    this.changed = changed
+    this.now = now
+  }
+  /**
+   * 停止并清理指定对话的运行计时器及实时耗时缓存。
+   * @param key 对话联合身份。
+   */
+  clearTimer(key: SessionKey): void {
+    const active = this.turnTimers.get(key)
+    if (active) {
+      clearInterval(active.timer)
+      this.turnTimers.delete(key)
+    }
+    const view = this.sessionViewsByKey[key]
+    if (view && view.activeTurnElapsedMs !== undefined) view.activeTurnElapsedMs = undefined
+  }
+  /**
+   * 清理当前工作区维护的所有对话计时器；在工作区卸载时调用。
+   */
+  dispose(): void {
+    for (const key of [...this.turnTimers.keys()]) this.clearTimer(key)
+  }
   /**
    * @param key 联合身份。
    * @returns 键是否已经完整初始化。
@@ -215,6 +296,7 @@ export class WorkspaceSessionState {
     }
     this.acceptControl(key, data.control)
     this.releaseControl(key)
+    this.syncTurnTimer(key)
     this.changed(key)
   }
   /**
@@ -243,6 +325,7 @@ export class WorkspaceSessionState {
       }
       this.acceptControl(key, update.control)
     } else if (update.kind === "error") this.view(key).operationError = update.error.message
+    this.syncTurnTimer(key)
     this.changed(key)
     if (this.needsRepair(key)) void this.load(update.projectId, update.sessionId, true).catch(() => {})
   }
@@ -284,7 +367,48 @@ export class WorkspaceSessionState {
     if (this.has(key) && view.pendingControl && view.pendingControl.throughSeq <= throughSeq(this.sessionEventsByKey[key])) {
       view.control = view.pendingControl
       view.pendingControl = undefined
+      this.syncTurnTimer(key)
     }
+  }
+  /**
+   * 依据当前控制阶段与未闭合的 `turn/start` 同步该对话的实时计时器；
+   * Turn 结束（收到 `turn/end`）或对话回到 `idle` 时立即清理计时器。
+   * @param key 对话联合身份。
+   */
+  private syncTurnTimer(key: SessionKey): void {
+    const view = this.sessionViewsByKey[key]
+    const control = view?.control
+    const isRunning = control?.phase === "running" || control?.phase === "stopping"
+    const events = this.sessionEventsByKey[key] ?? this.pendingEventsRef.get(key) ?? []
+    const startedAt = isRunning ? activeTurnStartedAt(events, control.currentTurn) : undefined
+    if (startedAt === undefined || !view) {
+      this.clearTimer(key)
+      return
+    }
+    view.activeTurnElapsedMs = Math.max(0, this.now() - startedAt)
+    const existing = this.turnTimers.get(key)
+    if (existing?.startedAt === startedAt) return
+    if (existing) {
+      clearInterval(existing.timer)
+      this.turnTimers.delete(key)
+    }
+    const timer = setInterval(() => {
+      const currentView = this.sessionViewsByKey[key]
+      const currentControl = currentView?.control
+      const stillRunning = currentControl?.phase === "running" || currentControl?.phase === "stopping"
+      const currentEvents = this.sessionEventsByKey[key] ?? this.pendingEventsRef.get(key) ?? []
+      if (!stillRunning || activeTurnStartedAt(currentEvents, currentControl?.currentTurn) !== startedAt) {
+        this.clearTimer(key)
+        this.changed(key)
+        return
+      }
+      currentView.activeTurnElapsedMs = Math.max(0, this.now() - startedAt)
+      this.changed(key)
+    }, 1000)
+    if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") {
+      timer.unref()
+    }
+    this.turnTimers.set(key, { startedAt, timer })
   }
 }
 
@@ -324,6 +448,8 @@ export interface CompletedTurnDisplay {
   turn: number
   /** 原始 turn/end 的结束原因。 */
   reason: Extract<SessionEvent, { type: "turn/end" }>["reason"]
+  /** 非 error 终态由 turn/start 与 turn/end 计算得到的运行耗时（毫秒）。 */
+  durationMs?: number
   /** 保持原投影顺序的非最终正文内容，包含结束状态事件。 */
   process: ChatItem[]
   /** completed 时最后一条权威消息的全部 text 块；其它终态或无正文时为空。 */
@@ -346,6 +472,7 @@ export function projectSessionEvents(events: readonly SessionLiveEvent[]): ChatD
     blocks: Map<string, { index: number; block: AssistantContentBlock; committed?: true }>
     authoritative: boolean
   }>()
+  const starts = new Map<number, Extract<SessionEvent, { type: "turn/start" }>>()
   const endings = new Map<number, Extract<SessionEvent, { type: "turn/end" }>>()
   const lastMessageSteps = new Map<number, number>()
   for (const event of events) {
@@ -357,6 +484,7 @@ export function projectSessionEvents(events: readonly SessionLiveEvent[]): ChatD
       }
       continue
     }
+    if (event.type === "turn/start") starts.set(event.turn, event)
     if (event.type === "turn/end") endings.set(event.turn, event)
     if (event.type === "assistant/block_start" || event.type === "assistant/block_delta" || event.type === "assistant/block_end" || event.type === "assistant/message") {
       const key = JSON.stringify([event.turn, event.step])
@@ -410,10 +538,18 @@ export function projectSessionEvents(events: readonly SessionLiveEvent[]): ChatD
   })
   /** 每个已结束 Turn 的整体展示与外部用户消息；只存本次投影派生数据。 */
   const completed = new Map<number, { display: CompletedTurnDisplay; users: EventDisplay[] }>()
-  for (const [turn, end] of endings) completed.set(turn, {
-    display: { kind: "completed-turn", id: JSON.stringify(["turn", turn]), turn, reason: end.reason, process: [], finalAnswer: [] },
-    users: [],
-  })
+  for (const [turn, end] of endings) {
+    const start = starts.get(turn)
+    const durationMs = end.reason !== "error" && start ? turnDurationMs(start.createdAt, end.createdAt) : undefined
+    completed.set(turn, {
+      display: {
+        kind: "completed-turn", id: JSON.stringify(["turn", turn]), turn, reason: end.reason,
+        ...(durationMs === undefined ? {} : { durationMs }),
+        process: [], finalAnswer: [],
+      },
+      users: [],
+    })
+  }
   for (const item of visible) {
     const turn = item.kind === "assistant" ? item.turn : item.event.turn
     const group = turn === undefined ? undefined : completed.get(turn)

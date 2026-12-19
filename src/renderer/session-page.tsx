@@ -6,7 +6,7 @@ import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, FileChange, FileReference, McpToolApprovalPayload, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { stepKey } from "../../runtime/session/src/events.ts"
 import type { ProviderSummary, SandboxMode, SessionSettingsPatch } from "../preload/session-api.ts"
-import { errorMessage, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
+import { errorMessage, formatTurnDuration, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
 import { MarkdownContent } from "./markdown-content.tsx"
 import { ComposerInput } from "./composer-input.tsx"
 import { serializeComposerMessage } from "./composer-message.ts"
@@ -362,7 +362,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
           const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes")
           const process = block.process.filter((item) => item.kind !== "event" || (item.event.type !== "turn/end" && item.event.type !== "turn/file_changes" && item.event.type !== "approval/request" && !pairedResultIds.has(item.id)))
           return <div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
-            <div className="message-label"><span className="assistant-avatar"><IconSparkles size={13} /></span><strong>Minou</strong><span>协作伙伴</span></div>
+            <div className="message-label"><span className="assistant-avatar"><IconSparkles size={13} /></span><strong>Minou</strong><span>协作伙伴</span>{block.durationMs !== undefined && <span className="turn-duration" data-turn-duration="completed" title={`用时 ${formatTurnDuration(block.durationMs)}`}>{formatTurnDuration(block.durationMs)}</span>}</div>
             {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{process.map((item) => itemView(item))}</details>}
             {block.finalAnswer.length > 0 && <div className="final-answer">
               {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} />)}
@@ -372,7 +372,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
           </div>
         })}
         {control?.phase === "running" && <div className="agent-working" role="status">{control.pendingAskUser
-          ? "等待你的回答" : <><span className="working-dots"><i /><i /><i /></span>Minou 正在处理任务</>}</div>}
+          ? "等待你的回答" : <><span className="working-dots"><i /><i /><i /></span>Minou 正在处理任务</>}{view.activeTurnElapsedMs !== undefined && <span className="turn-duration turn-duration-live" data-turn-duration="live">{formatTurnDuration(view.activeTurnElapsedMs, true)}</span>}</div>}
         <div ref={endRef} />
       </div>
     </div>

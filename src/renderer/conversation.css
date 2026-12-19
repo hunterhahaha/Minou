@@ -79,6 +79,8 @@
 .message-label { display: flex; align-items: center; gap: 7px; margin-bottom: 11px; color: var(--muted); font-size: var(--font-size-note); line-height: var(--line-height-note); }
 .message-label strong { color: var(--text); font-size: var(--font-size-ui); line-height: var(--line-height-ui); font-weight: 600; }
 .message-label > span:last-child:not(.assistant-avatar) { margin-left: 1px; font-size: var(--font-size-note); line-height: var(--line-height-note); }
+.turn-duration { display: inline-flex; align-items: center; color: var(--muted); font-size: var(--font-size-note); line-height: var(--line-height-note); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.turn-duration::before { content: "·"; margin-right: 6px; opacity: .65; }
 .assistant-avatar { display: grid; place-items: center; width: 23px; height: 23px; color: var(--accent); }
 .user-message { width: fit-content; max-width: 86%; margin-left: auto; }
 .user-bubble { width: fit-content; max-width: 100%; margin-left: auto; padding: 12px 17px; border: 0; border-radius: 13px 13px 3px 13px; color: var(--text); background: var(--surface-muted); white-space: pre-wrap; }

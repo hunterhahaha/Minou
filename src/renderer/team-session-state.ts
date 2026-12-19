@@ -86,6 +86,7 @@ export class TeamSessionState {
     const key = sessionKey(projectId, sessionId)
     if (!this.opened.delete(key)) return
     this.receiving.delete(key)
+    this.history.clearTimer(key)
     void this.enqueue(key, () => this.api.unsubscribeTeamSession(projectId, routerId, sessionId))
       .catch((error: unknown) => console.error("解除团队成员订阅失败", error))
   }
@@ -135,5 +136,12 @@ export class TeamSessionState {
     this.tails.set(key, tail)
     void tail.then(() => { if (this.tails.get(key) === tail) this.tails.delete(key) })
     return task
+  }
+
+  /**
+   * 清理所有已打开成员对话的运行计时器；在工作区卸载时调用。
+   */
+  dispose(): void {
+    this.history.dispose()
   }
 }

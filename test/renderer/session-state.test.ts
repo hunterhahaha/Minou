@@ -1,7 +1,16 @@
 /** 无框架断言覆盖工作区缓存与流式投影；不需要 React 或浏览器。 */
 import assert from "node:assert/strict"
 import { serializeComposerMessage } from "../../src/renderer/composer-message.ts"
-import { WorkspaceSessionState, mergeSessionEvents, projectSessionEvents, sessionKey, throughSeq } from "../../src/renderer/session-state.ts"
+import {
+  WorkspaceSessionState,
+  activeTurnStartedAt,
+  formatTurnDuration,
+  mergeSessionEvents,
+  projectSessionEvents,
+  sessionKey,
+  throughSeq,
+  turnDurationMs,
+} from "../../src/renderer/session-state.ts"
 import { TeamSessionState } from "../../src/renderer/team-session-state.ts"
 import type { SessionControl, SessionData } from "../../src/preload/session-api.ts"
 import type { AssistantBlockStreamEvent } from "../../runtime/session/src/events.ts"
@@ -375,12 +384,83 @@ async function testTransientStream(): Promise<void> {
 }
 
 /**
+ * 验证 Turn 耗时计算（completed/stopped 计算、error 忽略）以及按对话隔离的实时计时器启停与清理。
+ * @returns 耗时格式化、投影计算与多对话计时器生命周期断言完成。
+ */
+async function testTurnDurationsAndTimers(): Promise<void> {
+  assert.equal(turnDurationMs("2026-10-08T00:00:00.000Z", "2026-10-08T00:00:12.400Z"), 12400)
+  assert.equal(turnDurationMs("2026-10-08T00:00:12.000Z", "2026-10-08T00:00:05.000Z"), 0, "系统时间回拨时耗时夹紧为 0")
+  assert.equal(turnDurationMs("invalid", "2026-10-08T00:00:05.000Z"), undefined)
+  assert.equal(formatTurnDuration(400, false), "< 1s")
+  assert.equal(formatTurnDuration(400, true), "0s")
+  assert.equal(formatTurnDuration(59000, true), "59s")
+  assert.equal(formatTurnDuration(65000, true), "1m 05s")
+  assert.equal(formatTurnDuration(3725000, false), "1h 02m 05s")
+
+  const timedStart = { ...first, createdAt: "2026-10-08T00:00:00.000Z" }
+  const timedMsg = { ...second, createdAt: "2026-10-08T00:00:00.100Z" }
+  const completedEnd = { ...event(3, { type: "turn/end", turn: 1, reason: "completed" }), createdAt: "2026-10-08T00:00:12.500Z" }
+  const stoppedEnd = { ...event(3, { type: "turn/end", turn: 1, reason: "stopped" }), createdAt: "2026-10-08T00:00:08.000Z" }
+  const errorEnd = { ...event(3, { type: "turn/end", turn: 1, reason: "error" }), createdAt: "2026-10-08T03:00:00.000Z" }
+  const completedTurn = projectSessionEvents([timedStart, timedMsg, completedEnd]).find((item) => item.kind === "completed-turn")
+  const stoppedTurn = projectSessionEvents([timedStart, timedMsg, stoppedEnd]).find((item) => item.kind === "completed-turn")
+  const errorTurn = projectSessionEvents([timedStart, timedMsg, errorEnd]).find((item) => item.kind === "completed-turn")
+  assert.equal(completedTurn?.durationMs, 12500, "completed 依据 turn/start 与 turn/end 计算运行耗时")
+  assert.equal(stoppedTurn?.durationMs, 8000, "stopped 依据 turn/start 与 turn/end 计算运行耗时")
+  assert.equal(errorTurn?.durationMs, undefined, "error 终态不计算运行时间")
+  assert.equal(activeTurnStartedAt([timedStart, timedMsg], 1), Date.parse(timedStart.createdAt))
+  assert.equal(activeTurnStartedAt([timedStart, timedMsg, completedEnd], 1), undefined, "已收到 turn/end 不再视为活动 Turn")
+
+  let nowMs = Date.parse("2026-10-08T00:00:02.000Z")
+  const notified: string[] = []
+  const state = new WorkspaceSessionState(
+    { getSessionData: async () => { throw new Error("unexpected query") } },
+    (key) => { notified.push(key) },
+    () => nowMs,
+  )
+  const keyA = sessionKey("default", "session-a")
+  const keyB = sessionKey("default", "session-b")
+  const startA = { ...event(1, { type: "turn/start", turn: 1, model }, "session-a"), createdAt: "2026-10-08T00:00:00.000Z" }
+  const msgA = { ...event(2, { type: "user/message", turn: 1, message: { id: "ua", role: "user", content: [{ type: "text", text: "A" }] } }, "session-a"), createdAt: "2026-10-08T00:00:00.000Z" }
+  const startB = { ...event(1, { type: "turn/start", turn: 1, model }, "session-b"), createdAt: "2026-10-08T00:00:01.000Z" }
+  const msgB = { ...event(2, { type: "user/message", turn: 1, message: { id: "ub", role: "user", content: [{ type: "text", text: "B" }] } }, "session-b"), createdAt: "2026-10-08T00:00:01.000Z" }
+  state.applyData({ ...data([startA, msgA], 1, "session-a"), control: { ...control(1, 2), phase: "running", currentTurn: 1 } })
+  state.applyData({ ...data([startB, msgB], 1, "session-b"), control: { ...control(1, 2), phase: "running", currentTurn: 1 } })
+  assert.equal(state.view(keyA).activeTurnElapsedMs, 2000, "对话 A 按 turn/start 初始化实时耗时")
+  assert.equal(state.view(keyB).activeTurnElapsedMs, 1000, "对话 B 独立按各自 turn/start 初始化实时耗时")
+
+  nowMs = Date.parse("2026-10-08T00:00:05.000Z")
+  await new Promise((resolve) => setTimeout(resolve, 1150))
+  assert.equal(state.view(keyA).activeTurnElapsedMs, 5000, "对话 A 计时器自动刷新")
+  assert.equal(state.view(keyB).activeTurnElapsedMs, 4000, "对话 B 计时器独立刷新")
+
+  const endA = { ...event(3, { type: "turn/end", turn: 1, reason: "completed" }, "session-a"), createdAt: "2026-10-08T00:00:05.200Z" }
+  state.receive({ kind: "event", projectId: "default", sessionId: "session-a", event: endA })
+  assert.equal(state.view(keyA).activeTurnElapsedMs, undefined, "收到 turn/end 后立即清理对话 A 的实时计时器与耗时")
+  assert.equal(projectSessionEvents(state.sessionEventsByKey[keyA]).find((item) => item.kind === "completed-turn")?.durationMs, 5200)
+  assert.equal(state.view(keyB).activeTurnElapsedMs, 4000, "清理对话 A 不影响仍在运行的对话 B")
+
+  notified.length = 0
+  nowMs = Date.parse("2026-10-08T00:00:07.000Z")
+  await new Promise((resolve) => setTimeout(resolve, 1150))
+  assert.equal(notified.includes(keyA), false, "对话 A 计时器已停止，不再触发重绘")
+  assert.equal(state.view(keyB).activeTurnElapsedMs, 6000, "对话 B 计时器继续推进")
+
+  const endB = { ...event(3, { type: "turn/end", turn: 1, reason: "error" }, "session-b"), createdAt: "2026-10-08T00:00:07.500Z" }
+  state.receive({ kind: "event", projectId: "default", sessionId: "session-b", event: endB })
+  assert.equal(state.view(keyB).activeTurnElapsedMs, undefined, "error 终态同样清理计时器")
+  assert.equal(projectSessionEvents(state.sessionEventsByKey[keyB]).find((item) => item.kind === "completed-turn")?.durationMs, undefined)
+  state.dispose()
+}
+
+/**
  * @returns 当前缓存模块验证结束。
  */
 async function main(): Promise<void> {
   await testCache()
   await testMemberCache()
   await testTransientStream()
+  await testTurnDurationsAndTimers()
   testProjection()
   testEmptyThinking()
   testCompletedTurns()

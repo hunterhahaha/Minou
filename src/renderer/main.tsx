@@ -445,6 +445,7 @@ function Workspace() {
   const [teamSessions] = useState(() => new TeamSessionState(window.minou))
   const [teamMembersRouter, setTeamMembersRouter] = useState<string | null>(null)
   useEffect(() => window.minou.onTeamSessionUpdate((update) => teamSessions.receive(update)), [teamSessions])
+  useEffect(() => () => { sessionsState.dispose(); teamSessions.dispose() }, [sessionsState, teamSessions])
   const [browserTags] = useState(() => new TagManager(() => setBrowserVersion((version) => version + 1)))
   useEffect(() => window.minouBrowser?.onWebTagState((update) => browserTags.receive(update)), [browserTags])
   const newChatView = sessionsState.view(newDraftKey)
