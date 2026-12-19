@@ -12,22 +12,28 @@ const { registerMcpIpcHandlers } = require("../../dist/src/main/mcp-ipc.js")
 const { registerModelIpcHandlers } = require("../../dist/src/main/provider-ipc.js")
 const { registerStartupDataIpcHandlers } = require("../../dist/src/main/startup-data-ipc.js")
 const { listProviders } = require("../../dist/src/main/provider-store.js")
-let window, profile, paths, http, releaseList, listGate
+let window, profile, paths, http, releaseList, listGate, failed = false
 let starts = 0, lists = 0
 const headers = [], rendererErrors = []
 const manager = new MCPManager(() => 1)
-const compatibleDefinitions = [
-  { name: "Protocol fixture", protocol: "responses", url: "https://fixture.example/responses",
-    models: [{ supportsReasoning: true, name: "responses-fixture", contextWindow: 64000, maxOutputTokens: 8192,
-      reasoningLevels: ["medium"], reasoningField: { path: ["reasoning", "effort"] } }] },
-  { name: "Protocol fixture", protocol: "chat_completions", url: "https://fixture.example/chat",
-    models: [{ supportsReasoning: true, name: "chat-fixture", contextWindow: 32000, maxOutputTokens: 4096,
-      reasoningLevels: ["medium"], reasoningField: { path: ["reasoning_effort"] } }] },
-  { name: "Messages fixture", protocol: "anthropic_messages", url: "https://fixture.example/messages",
-    models: [{ supportsReasoning: true, name: "messages-fixture", contextWindow: 64000, maxOutputTokens: 8192,
-      reasoningLevels: ["medium"], reasoningField: { path: ["output_config", "effort"] } }] },
-]
+const compatibleDefinitions = {
+  "Protocol fixture": [
+    { protocol: "responses", url: "https://fixture.example/responses",
+      models: [{ supportsReasoning: true, name: "responses-fixture", contextWindow: 64000, maxOutputTokens: 8192,
+        reasoningLevels: ["medium"], reasoningField: { path: ["reasoning", "effort"] } }] },
+    { protocol: "chat_completions", url: "https://fixture.example/chat",
+      models: [{ supportsReasoning: true, name: "chat-fixture", contextWindow: 32000, maxOutputTokens: 4096,
+        reasoningLevels: ["medium"], reasoningField: { path: ["reasoning_effort"] } }] },
+  ],
+  "Messages fixture": [
+    { protocol: "anthropic_messages", url: "https://fixture.example/messages",
+      models: [{ supportsReasoning: true, name: "messages-fixture", contextWindow: 64000, maxOutputTokens: 8192,
+        reasoningLevels: ["medium"], reasoningField: { path: ["output_config", "effort"] } }] },
+  ],
+}
 app.disableHardwareAcceleration()
+/** 清理结束后统一退出，避免窗口销毁时覆盖测试退出码。 */
+app.on("window-all-closed", () => {})
 
 /** @param condition 异步观察条件。 @returns 十秒内满足条件。 @throws Error 观察超时。 */
 async function until(condition) {
@@ -80,6 +86,15 @@ async function clickText(text) {
 const idle = () => until(() => evaluate(`document.querySelector('.mcp-settings')?.getAttribute('aria-busy') === 'false'`))
 /** @returns 保存操作已结束。 */
 async function save() { await click('[aria-label="保存 MCP"]'); await idle() }
+/** @returns MCP 列表页中按名称点击单列资源卡片进入详情。 */
+async function openMcpServer(name) {
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.settings-resource-row:not(.settings-resource-add)')].find(node => node.querySelector('.settings-resource-title')?.textContent === ${JSON.stringify(name)})
+    if (!row || row.matches(':disabled')) throw new Error('missing MCP row: ' + ${JSON.stringify(name)})
+    row.click()
+  })()`)
+  await until(() => evaluate(`Boolean(document.querySelector('[aria-label="MCP 名称"]'))`))
+}
 /** @returns 已打开 MCP 设置并读取列表。 */
 async function openMcp() {
   await click('.sidebar-settings')
@@ -128,6 +143,8 @@ async function main() {
   await window.loadFile(join(process.cwd(), "dist/src/renderer/index.html"))
   await until(() => evaluate(`Boolean(document.querySelector('.sidebar-settings'))`))
   await openMcp()
+  await click('[aria-label="新增 MCP"]')
+  await until(() => evaluate(`Boolean(document.querySelector('[aria-label="MCP 名称"]'))`))
   await type("MCP 名称", "local")
   await type("MCP 启动命令", "node")
   await type("MCP 工作目录", profile)
@@ -147,6 +164,7 @@ async function main() {
   assert.deepEqual(config.env, { MCP_EXPLICIT: " value ", EMPTY: "" })
   await click('[aria-label="返回对话"]')
   await openMcp()
+  await openMcpServer("local")
   assert.equal(await evaluate(`document.querySelector('[aria-label="启动参数 3"]').value`), " a b ")
   await type("MCP 名称", "local-renamed")
   await click('[aria-label="启用 MCP"]')
@@ -154,7 +172,10 @@ async function main() {
   assert.equal(manager.getConnectionStates().find((state) => state.name === "local-renamed").status, "connected")
   assert.equal(manager.getConnectionStates().some((state) => state.name === "local"), false)
 
+  await click('.settings-detail-back')
+  await until(() => evaluate(`Boolean(document.querySelector('[aria-label="新增 MCP"]'))`))
   await click('[aria-label="新增 MCP"]')
+  await until(() => evaluate(`Boolean(document.querySelector('[aria-label="MCP 名称"]'))`))
   await type("MCP 名称", "remote")
   await type("MCP 传输类型", "streamable-http")
   await type("MCP URL", url)
@@ -183,16 +204,19 @@ async function main() {
   await click('[aria-label="保存 MCP"]')
   await until(() => lists > beforeLists)
   assert.deepEqual(await evaluate(`({ close: document.querySelector('[aria-label="返回对话"]').disabled,
-    refresh: document.querySelector('[aria-label="刷新 MCP"]').disabled,
+    back: document.querySelector('.settings-detail-back').disabled,
     nav: [...document.querySelectorAll('.settings-dialog-nav button')].every(node => node.disabled),
-    save: document.querySelector('[aria-label="保存 MCP"]').matches(':disabled') })`), { close: true, refresh: true, nav: true, save: true })
+    save: document.querySelector('[aria-label="保存 MCP"]').matches(':disabled') })`), { close: true, back: true, nav: true, save: true })
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
   assert.equal(await evaluate(`Boolean(document.querySelector('.settings-dialog'))`), true)
   releaseList(); listGate = undefined
   await idle()
   const beforeRefresh = starts
+  await click('.settings-detail-back')
+  await until(() => evaluate(`Boolean(document.querySelector('[aria-label="刷新 MCP"]'))`))
   await click('[aria-label="刷新 MCP"]'); await idle()
   assert.equal(starts, beforeRefresh + 1)
+  await openMcpServer("remote")
   await type("MCP URL", "http://127.0.0.1:1/mcp")
   await save()
   assert.equal((await readConfigFile(paths.configPath)).mcpServers.find((entry) => entry.name === "remote").url, "http://127.0.0.1:1/mcp")
@@ -228,8 +252,11 @@ async function main() {
   assert.equal(await evaluate(`document.querySelector('.settings-dialog').scrollWidth <= document.querySelector('.settings-dialog').clientWidth`), true)
   await writeFile(join(process.cwd(), "dist/electron-mcp-settings-narrow-preview.png"), (await window.webContents.capturePage()).toPNG())
   window.setSize(1200, 900)
+  await until(() => evaluate(`innerWidth >= 900 && Boolean([...document.querySelectorAll('.settings-dialog-nav button')].find(button => button.textContent.trim() === '模型'))`))
 
   await clickText("模型")
+  await until(() => evaluate(`Boolean(document.querySelector('[aria-label="新增供应商"]'))`))
+  await click('[aria-label="新增供应商"]')
   await until(() => evaluate(`Boolean(document.querySelector('.provider-create-form'))`))
   await input('.provider-create-form input[placeholder="例如：OpenAI"]', "本机模型设置回归")
   await type("供应商协议", "responses")
@@ -237,9 +264,11 @@ async function main() {
   await input('.provider-create-form input[type="password"]', "fixture-only")
   if (!await evaluate(`Boolean(document.querySelector('.create-model-row'))`)) await clickText("添加模型")
   await input('.create-model-row input[placeholder="例如：gpt-4.1"]', "offline-model")
+  await click('.create-model-row [aria-label="支持思考"]')
   await type("推理等级 1", "eco")
   await type("推理等级 2", "max")
   await click('[aria-label="移除推理等级 3"]')
+  await evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
   await type("推理等级 2", "eco")
   assert.equal(await evaluate("document.querySelector('.provider-create-form button[type=\"submit\"]').disabled"), true, "逐项等级拒绝重复值")
   await type("推理等级 2", "")
@@ -251,6 +280,7 @@ async function main() {
   await click('.create-model-row .model-disclosure > summary')
   assert.equal(await evaluate("document.querySelector('[aria-label=\"推理等级 1\"]').value"), "eco", "折叠后草稿仍保留")
   window.webContents.focus()
+  await until(() => evaluate("document.hasFocus()"))
   await evaluate("document.querySelector('[aria-label=\"推理等级说明\"]').focus()")
   await until(() => evaluate("Boolean(document.querySelector('.field-help-tooltip:popover-open'))"))
   assert.equal(await evaluate("document.querySelector('.field-help-tooltip:popover-open').textContent.includes('从低到高')"), true)
@@ -272,7 +302,7 @@ async function main() {
   assert.equal(await evaluate("document.querySelector('.create-model-row .reasoning-preview').textContent.includes('custom')"), true)
   await screenshot("provider-form-wide.png")
   await click('.provider-create-form button[type="submit"]')
-  await until(() => evaluate(`document.querySelector('.provider-detail h3')?.textContent === '本机模型设置回归'`))
+  await until(() => evaluate(`document.querySelector('.provider-detail-heading h3')?.textContent === '本机模型设置回归'`))
   assert.equal(listProviders(paths.providerDatabasePath).length, 1)
   assert.deepEqual(listProviders(paths.providerDatabasePath)[0].models[0].reasoningLevels, ["eco", "max"])
   assert.deepEqual(listProviders(paths.providerDatabasePath)[0].models[0].reasoningField, { path: ["custom", "effort"] })
@@ -290,6 +320,7 @@ async function main() {
   await clickText("新建模型")
   await until(() => evaluate("Boolean(document.querySelector('.new-model-dialog'))"))
   await input('.new-model-dialog input[placeholder="例如：gpt-4.1"]', "defaults-model")
+  await click('.new-model-dialog [aria-label="支持思考"]')
   await click('.new-model-dialog [aria-label="移除推理等级 3"]')
   await click('.new-model-dialog [aria-label="移除推理等级 2"]')
   await click('.new-model-dialog [aria-label="移除推理等级 1"]')
@@ -302,6 +333,9 @@ async function main() {
   assert.deepEqual(listProviders(paths.providerDatabasePath)[0].models[1].reasoningLevels, ["low", "medium", "high"], "新建模型空列表由主进程补入默认等级")
   assert.deepEqual(listProviders(paths.providerDatabasePath)[0].models[1].reasoningField, { path: ["reasoning", "effort"] })
   window.setSize(1200, 900)
+  await until(() => evaluate(`innerWidth >= 900 && Boolean(document.querySelector('.settings-detail-back'))`))
+  await click('.settings-detail-back')
+  await until(() => evaluate("Boolean(document.querySelector('[aria-label=\"新增供应商\"]'))"))
   await click('[aria-label="新增供应商"]')
   await until(() => evaluate("Boolean(document.querySelector('.provider-create-form'))"))
   assert.deepEqual(await evaluate("window.minou.listCompatibleProviders()"), [
@@ -328,16 +362,17 @@ async function main() {
   await type("供应商协议", "chat_completions")
   await input('.provider-create-form input[type="password"]', "fixture-only")
   await click('.provider-create-form button[type="submit"]')
-  await until(() => evaluate("document.querySelector('.provider-detail h3')?.textContent === 'Protocol fixture'"))
+  await until(() => evaluate("document.querySelector('.provider-detail-heading h3')?.textContent === 'Protocol fixture'"))
   const compatible = listProviders(paths.providerDatabasePath).find(entry => entry.name === "Protocol fixture")
   assert.equal(compatible.type, "compatible")
   assert.equal(compatible.protocol, "chat_completions")
   assert.equal(compatible.baseURL, "https://fixture.example/chat")
   assert.equal(compatible.models[0].name, "chat-fixture")
   await clickText("MCP"); await idle()
-  await evaluate(`(() => { [...document.querySelectorAll('.mcp-sidebar button')].find(node => node.querySelector('.provider-list-name')?.textContent === 'remote').click() })()`)
+  await openMcpServer("remote")
   await click('[aria-label="删除 MCP"]'); await idle()
   assert.equal(manager.getConnectionStates().some((state) => state.name === "remote"), false)
+  await openMcpServer("local-renamed")
   await click('[aria-label="删除 MCP"]'); await idle()
   assert.deepEqual((await readConfigFile(paths.configPath)).mcpServers, [])
   assert.deepEqual(manager.listTools(), [])
@@ -346,14 +381,18 @@ async function main() {
   console.log("electron-mcp-settings.test.cjs: 双传输、多值、持久化、启用/改名/删除、刷新、失败恢复、忙碌保护、窄窗口及模型设置回归通过")
 }
 
-void main().catch((error) => { console.error(error); process.exitCode = 1 }).finally(async () => {
-  releaseList?.()
-  if (window && !window.isDestroyed()) window.destroy()
-  await manager.dispose()
-  if (http) { http.closeAllConnections(); await new Promise((resolve) => http.close(resolve)) }
-  if (profile) {
-    assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep))
-    await rm(profile, { recursive: true, force: true })
-  }
-  app.exit(process.exitCode ?? 0)
+void main().catch((error) => { failed = true; console.error(error); if (rendererErrors.length) console.error("rendererErrors:", rendererErrors) }).finally(async () => {
+  try {
+    releaseList?.()
+    if (window && !window.isDestroyed()) window.destroy()
+    await manager.dispose()
+    if (http) { http.closeAllConnections(); await new Promise((resolve) => http.close(resolve)) }
+    if (profile) {
+      assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep))
+      await rm(profile, { recursive: true, force: true, maxRetries: 0 })
+    }
+  } catch (error) {
+    if (process.platform === "win32" && ["EBUSY", "EPERM"].includes(error.code)) console.warn("Chromium 临时目录仍占用，Electron 退出后可清理：" + profile)
+    else { failed = true; console.error(error) }
+  } finally { app.exit(failed ? 1 : 0) }
 })

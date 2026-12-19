@@ -77,6 +77,7 @@ async function main() {
   const global = {
     resolveProjectContext: () => ({ workspaceInfo: "test", resolveCurrentBaseline: async () => ({
       agentsmd: { path: join(profile, "AGENTS.md"), hash: "test", content: "test" },
+      memorymd: { path: join(profile, "MEMORY.md"), hash: "memory", content: "" },
       skills: { content: "", entries: [], descriptions: {} }, mcp: [],
     }) }),
     estimateSkillTokens: () => 0, listToolDefinitions: () => [],
@@ -241,6 +242,7 @@ async function main() {
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.thinking-detail code')].map(node => node.textContent)"), ["本机思考过程"], "运行中只显示带文字的思考")
   assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), 0, "运行中的正文不显示 AI 复制入口")
   assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 1, "运行中的整轮回复只显示一个助手标题")
+  assert.equal(await evaluate("Boolean(document.querySelector('.agent-working [data-turn-duration=\"live\"]')?.textContent?.endsWith('s'))"), true, "运行中通过独立计时器显示实时耗时")
   assert.equal(await evaluate(`document.querySelectorAll('.turn-process, .final-answer').length`), 0, "没有 turn/end 时保持流式展示")
   releaseAnswer()
   await until(() => evaluate(`document.querySelectorAll('.user-bubble').length === 2 && document.querySelector('.session-phase')?.textContent === '准备就绪'`))
@@ -471,10 +473,11 @@ async function main() {
       { type: "turn/end", turn: 1, reason },
     ]
     for (const [index, event] of fixtures.entries()) window.webContents.send(channels.update, { kind: "event", projectId: "default",
-      sessionId: fixtureSession, event: { ...event, eventId: fixtureSession + index, sessionId: fixtureSession, seq: index + 1, createdAt: "2026-10-08T00:00:00.000Z" } })
+      sessionId: fixtureSession, event: { ...event, eventId: fixtureSession + index, sessionId: fixtureSession, seq: index + 1, createdAt: event.type === "turn/end" ? "2026-10-08T00:00:12.000Z" : "2026-10-08T00:00:00.000Z" } })
     await evaluate(`new Promise(resolve => requestAnimationFrame(resolve))`)
     await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, fixtureSession)))
     await until(() => evaluate(`document.querySelector('.chat-page')?.dataset.sessionId === ${JSON.stringify(fixtureSession)} && document.querySelector('.turn-process') !== null`))
+    assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] .message-label [data-turn-duration=\"completed\"]')?.textContent ?? null"), reason === "error" ? null : "12s", "仅 completed 与 stopped 按 turn/start 与 turn/end 显示耗时，error 不显示")
     assert.deepEqual(await evaluate(`({
       open: document.querySelector('.turn-process').open,
       finalCount: document.querySelectorAll('.final-answer').length,
