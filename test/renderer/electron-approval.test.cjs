@@ -251,7 +251,7 @@ async function main() {
   await evaluate("document.querySelector('.approval-actions .settings-secondary-button').click()")
   await until(() => evaluate("!document.querySelector('.approval-popover') && document.querySelector('.session-phase').textContent === '准备就绪'"))
   await evaluate("document.querySelector('.turn-process > summary').click()")
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('.approval-result > summary')].map(node => node.textContent)"), ["审批已批准 · request_permissions", "审批已拒绝 · request_permissions"])
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.tool-detail .tool-approval .tool-section-label')].map(node => node.textContent)"), ["审批已批准", "审批已拒绝"])
   assert.equal(await evaluate("document.querySelectorAll('.turn-process .approval-actions, .turn-process .approval-popover').length"), 0)
   const data = await evaluate("window.minou.getSessionData('default', document.querySelector('.chat-page').dataset.sessionId)")
   const requests = data.events.filter(event => event.type === "approval/request")
@@ -275,7 +275,7 @@ async function main() {
   await until(() => evaluate("!document.querySelector('.approval-popover') && document.querySelector('.session-phase').textContent === '准备就绪'"))
   assert.equal(await evaluate("document.querySelector('.chat-footer > .chat-error')?.textContent"), "这项审批已结束。", "失效决定通过历史查询同步已完成结果")
   await evaluate("document.querySelector('.turn-process > summary').click()")
-  assert.equal(await evaluate("document.querySelector('.approval-result > summary').textContent"), "审批已拒绝 · shell", "失效请求不会覆盖真实审批结果")
+  assert.equal(await evaluate("document.querySelector('.tool-detail .tool-approval .tool-section-label').textContent"), "审批已拒绝", "失效请求不会覆盖真实审批结果")
   holdUpdates = false
   for (const update of heldUpdates.splice(0)) window.webContents.send(channels.update, update)
   const callsBeforeStop = decisionCalls
@@ -284,7 +284,9 @@ async function main() {
   await evaluate("document.querySelector('[aria-label=\"停止\"]').click()")
   await until(() => evaluate("!document.querySelector('.approval-popover') && document.querySelector('.session-phase').textContent === '准备就绪'"))
   await evaluate("document.querySelector('.turn-process > summary').click()")
-  assert.equal(await evaluate("document.querySelector('.approval-result > summary').textContent"), "审批已取消 · shell")
+  assert.equal(await evaluate("document.querySelector('.tool-detail .tool-approval .tool-section-label').textContent"), "审批已取消")
+  assert.equal(await evaluate("document.querySelector('.tool-detail .tool-summary-status')?.textContent"), "审批已取消", "工具摘要使用配对的取消结果")
+  assert.equal(await evaluate("document.querySelectorAll('.approval-result').length"), 0, "已完成的审批没有独立折叠块")
   assert.equal(decisionCalls, callsBeforeStop, "停止由 Runtime 取消，前端不伪造拒绝")
   assert.equal(await evaluate("document.querySelector('.chat-footer > .chat-error')"), null, "停止流程不产生操作错误")
   await screenshot("electron-approval-result")

@@ -91,7 +91,7 @@ async function main() {
   await evaluate('document.querySelector(\'[aria-label="发送消息"]\').click()')
   await until("document.querySelectorAll('.tool-detail').length === 3 && document.body.textContent.includes('抓取验证完成')")
   await until("document.querySelector('.turn-process') !== null && document.querySelector('.session-phase')?.textContent === '准备就绪'")
-  await evaluate("document.querySelectorAll('.turn-process, .tool-detail').forEach(node => { node.open = true })")
+  await evaluate("document.querySelectorAll('.turn-process, .process-group, .tool-detail').forEach(node => { node.open = true })")
   const cards = await evaluate(`Array.from(document.querySelectorAll('.tool-detail'), node => ({ summary: node.querySelector('summary').textContent, text: node.querySelector('.tool-result-content').textContent, error: node.querySelector('.chat-error')?.textContent, rich: !!node.querySelector('.tool-result-content strong') }))`)
   assert.match(cards[0].summary, /web_fetch.*完成/)
   assert.equal(cards[0].text, "Fetched **Markdown** content")

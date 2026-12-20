@@ -523,8 +523,12 @@ async function main() {
       { type: "assistant/block_end", turn: 1, step: 2, blockId: "b2", index: 0, block: { type: "text", text: "改用文件读取工具继续检查。" } },
       { type: "assistant/block_end", turn: 1, step: 2, blockId: "b3", index: 1,
         block: { type: "tool_call", toolCallId: "read1", name: "read", arguments: { path: "README.md" } } },
+      { type: "assistant/block_end", turn: 1, step: 2, blockId: "shell-output", index: 2,
+        block: { type: "tool_call", toolCallId: "shell-output", name: "shell", arguments: { command: "Get-ChildItem" } } },
       ...assistantReply(1, 2, "a2", []),
       { type: "tool/result", turn: 1, step: 2, toolCallEventId: "call2", toolCallId: "read1", blockId: "b3", result: { status: "success", content: [{ type: "text", text: "文件检查完成" }] } },
+      { type: "tool/result", turn: 1, step: 2, toolCallEventId: "shell-output", toolCallId: "shell-output", blockId: "shell-output",
+        result: { status: "success", content: [{ type: "text", text: "命令输出\n".repeat(60) + "exit 3" }] } },
       ...assistantReply(1, 3, "a3", [
         { type: "text", text: "**检查完成**，这是最终结果。" }, { type: "text", text: "仅复制这两段最终正文。" },
       ]),
@@ -567,7 +571,7 @@ async function main() {
       assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn=\"1\"]').firstElementChild.matches('.message-label')"), true, "完成态耗时位于回复的最上面")
     }
     if (index === 1) {
-      assert.equal(await evaluate("document.querySelector('.approval-result > summary').textContent.includes('审批已拒绝')"), true, "执行过程按结果事件显示已拒绝")
+      assert.equal(await evaluate("document.querySelector('.tool-detail .tool-summary-status')?.textContent === '审批已拒绝'"), true, "执行过程按结果事件显示已拒绝")
       await evaluate("document.querySelector('.chat-scroll').scrollTop = 0")
       const disclosureAppearance = `(() => {
         const node = document.querySelector('.thinking-detail > summary'), style = getComputedStyle(node), arrow = getComputedStyle(node, '::after')
@@ -610,11 +614,23 @@ async function main() {
     if (index === 3) {
       await evaluate("document.querySelector('.turn-process > summary').click()")
       await until(() => evaluate("document.querySelector('.turn-process').open"))
-      assert.equal(await evaluate("document.querySelectorAll('.turn-process .assistant-entry').length"), 2, "前两个模型步骤完整保留在执行过程内")
+      assert.deepEqual(await evaluate("[...document.querySelectorAll('.turn-process .assistant-text')].map(node => node.textContent)"), ["我先检查项目中的文件。", "改用文件读取工具继续检查。"], "过程正文保留在原有顺序")
       await evaluate("document.querySelector('[aria-label=\"复制AI回复\"]').click()")
       await until(() => evaluate("window.copiedMessages.at(-1) === '**检查完成**，这是最终结果。\\n\\n仅复制这两段最终正文。'"))
       await evaluate("document.querySelector('.thinking-detail > summary').click(); document.querySelector('.tool-detail > summary').click()")
-      assert.equal(await evaluate("document.querySelector('.tool-detail .process-content code').textContent"), '{\n  "command": "dir"\n}', "工具参数以原始 JSON 代码块呈现")
+      assert.equal(await evaluate("document.querySelector('.shell-command code').textContent"), "dir", "Shell 卡片直接展示命令原文")
+      const shellCard = "document.querySelector('.process-group .shell-detail')"
+      assert.equal(await evaluate(`${shellCard}.querySelector('.tool-summary-status').textContent`), "退出码 3")
+      await evaluate("document.querySelector('.process-group').open = true; " + shellCard + ".open = true")
+      await until(() => evaluate(`Boolean(${shellCard}.querySelector('.shell-output-toggle'))`))
+      const shellOutput = `${shellCard}.querySelector('.shell-output')`
+      assert.equal(await evaluate(`${shellOutput}.textContent`), "命令输出\n".repeat(11) + "命令输出", "预览只渲染前 12 行")
+      await evaluate(`${shellCard}.querySelector('.shell-output-toggle').click()`)
+      assert.equal(await evaluate(`${shellOutput}.textContent`), "命令输出\n".repeat(60) + "exit 3", "展开后同一输出框包含完整结果")
+      assert.equal(await evaluate(`(() => { const output = ${shellOutput}; return getComputedStyle(output).maxHeight === '320px' && output.scrollHeight > output.clientHeight })()`), true, "完整输出仍受限高并在框内滚动")
+      await evaluate(`${shellCard}.querySelector('.shell-output-toggle').click()`)
+      assert.equal(await evaluate(`${shellOutput}.textContent.includes('exit 3')`), false, "收起后恢复部分文本")
+      await evaluate("document.querySelector('.process-group').open = false")
       await copyScreenshot("electron-turn-final")
       await evaluate("document.querySelector('[aria-label=\"切换深色外观\"]').click()")
       await until(() => evaluate("document.documentElement.dataset.theme === 'dark'"))
@@ -711,7 +727,7 @@ async function main() {
   await evaluate("document.querySelector('[aria-label=\"切换浅色外观\"]').click()")
   await until(() => evaluate("document.documentElement.dataset.theme === 'light' && innerWidth === 1200"))
   await pushToolEvents([
-    ...assistantReply(1, 2, "tools2", [toolBlock("shared", "next-step.ts")]),
+    ...assistantReply(1, 2, "tools2", [{ type: "text", text: "接下来检查另外两个文件。" }, toolBlock("shared", "next-step.ts")]),
     { ...toolResult(1, 2, "shared", "失败结果正文"), result: { status: "error", content: [{ type: "text", text: "失败结果正文" }], error: { source: "tool", code: "TEST", message: "失败错误信息" } } },
     ...assistantReply(1, 3, "tools3", [toolBlock("missing", "missing.ts")]),
     toolResult(1, 3, "orphan", "无法配对的结果"),
@@ -727,9 +743,20 @@ async function main() {
     { type: "turn/end", turn: 3, reason: "completed" },
   ])
   const mergedSnapshot = await toolSnapshot()
+  assert.deepEqual(await evaluate(`[...document.querySelector('.turn-process').children].map(node => ({
+    group: node.matches('.process-group') ? node.querySelector('summary').textContent : null,
+    details: node.querySelectorAll('.thinking-detail, .tool-detail').length,
+    text: node.querySelector('.assistant-text')?.textContent ?? null
+  })).slice(1, 4)`), [
+    { group: "思考 1 次 · 读取文件 2 次", details: 3, text: null },
+    { group: null, details: 0, text: "接下来检查另外两个文件。" },
+    { group: "读取文件 2 次", details: 2, text: null },
+  ], "连续思考和调用跨步骤合并，正文隔开两组")
+  await evaluate("document.querySelector('.turn-process > summary').click(); document.querySelector('.process-group > summary').click(); document.querySelector('.process-group .tool-detail > summary').click()")
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.process-group')].map(group => [group.open, group.querySelector('.tool-detail').open])"), [[true, true], [false, false]], "第二层和第三层可以独立展开")
   assert.deepEqual(mergedSnapshot.tools.map(tool => tool.content.at(-1)), [longResult, "第二调用先返回", "失败结果正文", '{\n  "path": "missing.ts"\n}', "第二轮独立结果", "完成轮次结果"])
   assert.equal(mergedSnapshot.tools[2].error, "失败错误信息")
-  assert.equal(mergedSnapshot.tools[3].summary, "工具：read", "无结果不虚构终态")
+  assert.equal(mergedSnapshot.tools[3].summary, "读取missing.ts", "无结果不虚构终态")
   assert.equal(mergedSnapshot.standalone.length, 1)
   assert.ok(mergedSnapshot.standalone[0].includes("无法配对的结果"))
   assert.deepEqual(mergedSnapshot.counts, ["4 项", "1 项", "1 项"], "过程项计数排除已合并结果和只有空思考的步骤")

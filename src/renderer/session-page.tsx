@@ -1,6 +1,6 @@
 /** 从工作区事件字典派生聊天页面；输入操作仅走 preload 的固定 Session API。 */
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
-import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconTool } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconEye, IconGitCompare, IconSearch, IconTerminal2, IconPlayerStop, IconShieldCheck, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, FileChange, FileReference, McpToolApprovalPayload, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
@@ -162,20 +162,118 @@ type ToolResultEvent = Extract<SessionEvent, { type: "tool/result" }>
  * @returns 仅供本次页面渲染使用的关联键。
  */
 function toolDisplayKey(turn: number, step: number, toolCallId: string): string { return JSON.stringify([turn, step, toolCallId]) }
+/** 单项已完成审批在所属工具详情中显示的决定和原因。 */
+type ToolApproval = {
+  /** 对应审批 ID，用于保持同一工具下各项审批的顺序和身份。 */
+  id: string
+  /** 审批事件记录的实际决定。 */
+  decision: ApprovalDecision
+  /** 审批请求提供的原因。 */
+  reason?: string
+}
+
+/** 审批决定在工具详情中的展示文字。 */
+const toolApprovalLabels: Record<ApprovalDecision, string> = {
+  approved: "审批已批准",
+  approved_and_persist: "审批已批准并选择保存规则",
+  approved_and_persist_server: "审批已批准并选择保存规则",
+  denied: "审批已拒绝",
+  cancelled: "审批已取消",
+}
+
 /**
- * 正文渲染 Markdown；思考、工具参数和对应结果在展开后以纯文本代码块展示。
- * @param props Assistant 内容块、可选的唯一对应工具结果事件与网页打开回调。
+ * 从工具输入与已配对结果派生摘要，原始内容仍在工具详情中显示。
+ * @param block 工具调用块。
+ * @param result 唯一关联的结果事件。
+ * @param approval 关联审批的最终决定。
+ * @returns 工具行的动作、对象、状态和分组汇总名称。
+ */
+function describeTool(block: Extract<AssistantContentBlock, { type: "tool_call" }>, result?: ToolResultEvent, approval?: ApprovalDecision) {
+  const args = block.arguments
+  const fields = args && typeof args === "object" ? args as Record<string, unknown> : {}
+  const path = typeof fields.path === "string" ? fields.path : ""
+  const pattern = typeof fields.pattern === "string" ? fields.pattern : ""
+  const command = typeof fields.command === "string" ? fields.command : ""
+  const code = result?.result.status === "error" ? result.result.error.code : undefined
+  const approvalStatus = result?.result.status !== "success"
+    ? approval === "cancelled" ? "审批已取消" : approval === "denied" ? "审批已拒绝" : ""
+    : ""
+  const status = approvalStatus || (code === "CANCELLED" ? "已取消" : result ? result.result.status === "success" ? "完成" : "失败" : "")
+  const completed = result?.result.status === "success"
+  if (block.name === "read" && path) return { action: completed ? "读取了" : "读取", target: path.split(/[/\\]/).filter(Boolean).at(-1) ?? path, title: path, status: completed ? "" : status, count: "读取文件", Icon: IconEye }
+  if ((block.name === "glob" || block.name === "grep") && pattern) return {
+    action: block.name === "glob" ? completed ? "查找了" : "查找" : completed ? "搜索了" : "搜索",
+    target: pattern, title: path ? pattern + " · " + path : pattern, status: completed ? "" : status,
+    count: block.name === "glob" ? "查找文件" : "搜索内容", Icon: IconSearch,
+  }
+  if (block.name === "shell" && command) return {
+    action: "", target: command, title: command, status,
+    count: approvalStatus === "审批已取消" || code === "CANCELLED" ? "命令取消"
+      : approvalStatus === "审批已拒绝" ? "命令被拒绝" : completed ? "运行命令" : "命令调用", Icon: IconTerminal2,
+  }
+  return { action: "工具", target: block.name || "准备调用…", title: block.name, status, count: "工具调用", Icon: IconTool }
+}
+
+/**
+ * 在同一限高输出框内切换文本开头与本次工具返回的完整文本。
+ * @param props 已保存的工具输出文本。
+ * @returns 可滚动的输出预览及按需显示的展开按钮。
+ */
+function ShellOutput({ text }: { text: string }) {
+  const outputRef = useRef<HTMLPreElement>(null)
+  const outputId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const preview = text.slice(0, 1200).split("\n", 12).join("\n").replace(/[\uD800-\uDBFF]$/u, "")
+  const truncated = preview.length < text.length
+
+  return <>
+    <pre ref={outputRef} id={outputId} className="process-content tool-result-content shell-output"
+      aria-label="命令输出" tabIndex={truncated ? 0 : undefined}><code className="language-text">{truncated && !expanded ? preview : text}</code></pre>
+    {truncated && <button type="button" className="shell-output-toggle" aria-controls={outputId}
+      aria-expanded={expanded} onClick={() => {
+        if (outputRef.current) outputRef.current.scrollTop = 0
+        setExpanded(!expanded)
+      }}>
+      {expanded ? "收起输出" : "显示完整输出"}
+    </button>}
+  </>
+}
+
+/**
+ * 渲染正文、思考和工具详情。Shell 使用命令原文及输出预览。
+ * @param props Assistant 内容块、对应工具结果和审批记录，以及网页打开回调。
  * @returns Markdown 正文或思考/工具展开区域；结果不创建独立展开入口。
  */
-function AssistantBlock({ block, toolResult, onOpenWeb }: { block: AssistantContentBlock; toolResult?: ToolResultEvent; onOpenWeb: SessionPageProps["onOpenWeb"] }) {
+function AssistantBlock({ block, toolResult, approvals, onOpenWeb }: { block: AssistantContentBlock; toolResult?: ToolResultEvent; approvals?: ToolApproval[]; onOpenWeb: SessionPageProps["onOpenWeb"] }) {
   if (block.type === "text") return <div className="assistant-text"><TranscriptMarkdown text={block.text} onOpenWeb={onOpenWeb} /></div>
   if (block.type === "thinking") return <details className="chat-detail thinking-detail"><summary><IconBrain size={15} />思考过程</summary><pre className="process-content"><code className="language-text">{block.text}</code></pre></details>
-  return <details className="chat-detail tool-detail"><summary><IconTool size={15} />工具：{block.name || "准备调用…"}{toolResult && (toolResult.result.status === "success" ? " · 完成" : " · 失败")}</summary>
-    <div className="tool-section-label">调用参数</div>
-    <pre className="process-content"><code className="language-text">{printable(block.arguments)}</code></pre>
+  const { action, target, title, status, Icon } = describeTool(block, toolResult, approvals?.at(-1)?.decision)
+  const shell = block.name === "shell" && Icon === IconTerminal2
+  const output = toolResult?.result.content.filter((content) => content.type === "text").map((content) => content.text).join("\n\n") ?? ""
+  // Shell 在已结束的输出末尾附加 exit 行，溢出时再附加文件路径和续读提示。
+  const exitCode = shell && toolResult?.result.status === "success"
+    ? /\nexit (-?\d+)(?:\n完整输出：[^\r\n]+\n请使用 shell 从字节偏移 \d+ 继续读取。)?\s*$/.exec(output)?.[1]
+    : undefined
+  const summaryStatus = exitCode === undefined ? status : "退出码 " + exitCode
+  return <details className={"chat-detail tool-detail" + (shell ? " shell-detail" : "")}><summary>
+    <Icon size={15} aria-hidden="true" />
+    {action && <span>{action}</span>}
+    <span className="tool-summary-target" title={title}>{target}</span>
+    {summaryStatus && <span className="tool-summary-status">{summaryStatus}</span>}
+  </summary>
+    {shell ? <pre className="process-content shell-command" aria-label="命令原文"><code className="language-text">{target}</code></pre> : <>
+      <div className="tool-section-label">调用参数</div>
+      <pre className="process-content"><code className="language-text">{printable(block.arguments)}</code></pre>
+    </>}
+    {approvals?.map(({ id, decision, reason }) => <div key={id} className="tool-approval" data-approval-id={id}>
+      <div className="tool-section-label">{toolApprovalLabels[decision]}</div>
+      {reason && <p>{reason}</p>}
+    </div>)}
     {toolResult && <>
-      <div className="tool-section-label">工具结果</div>
-      <pre className="process-content tool-result-content"><code className="language-text">{toolResult.result.content.filter((content) => content.type === "text").map((content) => content.text).join("\n\n")}</code></pre>
+      {shell ? output && <ShellOutput text={output} /> : <>
+        <div className="tool-section-label">工具结果</div>
+        <pre className="process-content tool-result-content"><code className="language-text">{output}</code></pre>
+      </>}
       {toolResult.result.status === "error" && <p className="chat-error">{toolResult.result.error.message}</p>}
     </>}
   </details>
@@ -285,6 +383,17 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     else toolResults.set(identity, null)
   }
   const approvalRequests = new Map(events.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
+  const toolApprovals = new Map<string, ToolApproval[]>()
+  for (const event of events) {
+    if (event.type !== "approval/result") continue
+    const request = approvalRequests.get(event.approvalId)
+    if (!request) continue
+    const identity = toolDisplayKey(request.turn, request.step, request.toolCallId)
+    if (toolCallCounts.get(identity) !== 1) continue
+    const approvals = toolApprovals.get(identity) ?? []
+    approvals.push({ id: event.approvalId, decision: event.decision, reason: request.reason })
+    toolApprovals.set(identity, approvals)
+  }
   const activeTurn = control?.phase === "running" ? control.currentTurn : undefined
   let firstActiveOutputId: string | undefined
   if (activeTurn !== undefined) {
@@ -292,7 +401,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
       if (block.kind === "completed-turn") continue
       if (block.kind === "assistant") {
         if (block.turn === activeTurn) { firstActiveOutputId = block.id; break }
-      } else if (block.event.turn === activeTurn && block.event.type !== "user/message" && block.event.type !== "approval/request" && !pairedResultIds.has(block.id)) {
+      } else if (block.event.turn === activeTurn && block.event.type !== "user/message" && block.event.type !== "approval/request" && block.event.type !== "approval/result" && !pairedResultIds.has(block.id)) {
         firstActiveOutputId = block.id
         break
       }
@@ -373,13 +482,6 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
       return <div className="user-message"><div className="user-bubble">{messageBody(event.message, projectId, onOpenFile)}</div><div className="message-actions user-message-actions"><MessageCopyButton text={text} label="复制用户消息" /></div></div>
     }
     if (event.type === "app/error") return <p className="chat-error" role="alert">{event.error.message}</p>
-    if (event.type === "approval/result") {
-      const request = approvalRequests.get(event.approvalId)
-      return <details className="chat-detail approval-result" data-approval-id={event.approvalId}><summary><IconShieldCheck size={15} />审批{event.decision === "approved_and_persist" || event.decision === "approved_and_persist_server" ? "已批准并选择保存规则" : event.decision === "approved" ? "已批准" : event.decision === "denied" ? "已拒绝" : "已取消"}{request ? " · " + request.toolName : ""}</summary>
-        {request?.reason && <p>{request.reason}</p>}
-        <pre className="process-content"><code className="language-text">{request ? printable(request.arguments) : event.decision}</code></pre>
-      </details>
-    }
     if (event.type === "tool/result") return <details className="chat-detail"><summary>工具结果 · {event.result.status === "success" ? "完成" : "失败"}</summary>
       <pre className="process-content"><code className="language-text">{event.result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n\n")}</code></pre>
       {event.result.status === "error" && <p className="chat-error">{event.result.error.message}</p>}
@@ -412,14 +514,66 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
    * @returns 对应内容的展示容器；组件 key 在当前对话内稳定。
    */
   function itemView(item: ChatItem) {
-    if (item.kind === "event" && item.event.type === "approval/request") return null
+    if (item.kind === "event" && (item.event.type === "approval/request" || item.event.type === "approval/result")) return null
     if (item.kind === "event" && pairedResultIds.has(item.id)) return null
     return <div className={"chat-entry " + (item.kind === "assistant" ? "assistant-entry" : "")}
       data-user-message-id={item.kind === "event" && item.event.type === "user/message" ? item.event.eventId : undefined}
       key={JSON.stringify([key, item.id])}>
-      {item.kind === "assistant" ? item.blocks.map((content, index) => <AssistantBlock block={content} key={item.blockPositions[index]} onOpenWeb={onOpenWeb}
-        toolResult={content.type === "tool_call" ? toolResults.get(toolDisplayKey(item.turn, item.step, content.toolCallId)) ?? undefined : undefined} />) : eventView(item.event)}
+      {item.kind === "assistant" ? item.blocks.map((content, index) => {
+        const identity = content.type === "tool_call" ? toolDisplayKey(item.turn, item.step, content.toolCallId) : undefined
+        return <AssistantBlock block={content} key={item.blockPositions[index]} onOpenWeb={onOpenWeb}
+          toolResult={identity ? toolResults.get(identity) ?? undefined : undefined}
+          approvals={identity ? toolApprovals.get(identity) : undefined} />
+      }) : eventView(item.event)}
     </div>
+  }
+  /**
+   * 将完成轮次中连续的思考与工具行合并；正文和独立事件结束当前组。
+   * @param process 已过滤配对结果、审批事件和轮次边界的过程条目。
+   * @returns 按原顺序渲染的过程条目与可折叠组。
+   */
+  function processView(process: ChatItem[]) {
+    const rows: ReactNode[] = []
+    let run: { id: string; label: string; node: ReactNode }[] = []
+
+    /** 将已收集的连续条目写入过程列表，并开始下一段。 */
+    function flushRun(): void {
+      if (run.length === 1) rows.push(run[0].node)
+      if (run.length > 1) {
+        const counts = new Map<string, number>()
+        for (const { label } of run) counts.set(label, (counts.get(label) ?? 0) + 1)
+        rows.push(<details className="chat-detail process-group" key={run[0].id}>
+          <summary><IconTool size={15} aria-hidden="true" /><span>{[...counts].map(([label, count]) => label + " " + count + " 次").join(" · ")}</span></summary>
+          <div className="process-group-body">{run.map(({ node }) => node)}</div>
+        </details>)
+      }
+      run = []
+    }
+
+    for (const item of process) {
+      if (item.kind === "event") {
+        flushRun()
+        rows.push(itemView(item))
+        continue
+      }
+      item.blocks.forEach((block, index) => {
+        const id = JSON.stringify([key, item.id, item.blockPositions[index]])
+        const identity = block.type === "tool_call" ? toolDisplayKey(item.turn, item.step, block.toolCallId) : undefined
+        const result = identity ? toolResults.get(identity) ?? undefined : undefined
+        const approvals = identity ? toolApprovals.get(identity) : undefined
+        const node = <div className="chat-entry assistant-entry" key={id}>
+          <AssistantBlock block={block} toolResult={result} approvals={approvals} onOpenWeb={onOpenWeb} />
+        </div>
+        if (block.type === "text") {
+          flushRun()
+          rows.push(node)
+        } else {
+          run.push({ id, label: block.type === "thinking" ? "思考" : describeTool(block, result, approvals?.at(-1)?.decision).count, node })
+        }
+      })
+    }
+    flushRun()
+    return rows
   }
   return <section className="chat-page" ref={pageRef} data-project-id={projectId} data-session-id={sessionId}>
     <div className="session-topline"><span>对话记录 <small>{events.filter((event) => event.type === "user/message").length} 条消息</small></span><span className={`session-phase phase-${control?.phase ?? "loading"}`} role="status"><i className="status-dot" />{!control ? "正在同步" : control.phase === "running" ? "正在运行" : control.phase === "stopping" ? "正在停止" : "准备就绪"}</span></div>
@@ -439,10 +593,10 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
               return workingIndicator && block.id === firstActiveOutputId ? [workingIndicator, rendered] : [rendered]
             }
             const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes")
-            const process = block.process.filter((item) => item.kind !== "event" || (item.event.type !== "turn/end" && item.event.type !== "turn/file_changes" && item.event.type !== "approval/request" && !pairedResultIds.has(item.id)))
+            const process = block.process.filter((item) => item.kind !== "event" || (item.event.type !== "turn/end" && item.event.type !== "turn/file_changes" && item.event.type !== "approval/request" && item.event.type !== "approval/result" && item.event.type !== "summary/start" && item.event.type !== "summary/end" && !pairedResultIds.has(item.id)))
             return [<div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
               {block.durationMs !== undefined && <div className="message-label"><span className="turn-duration" data-turn-duration="completed" title={`工作了 ${formatTurnDuration(block.durationMs)}`}>工作了 {formatTurnDuration(block.durationMs)}</span></div>}
-              {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{process.map((item) => itemView(item))}</details>}
+              {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{processView(process)}</details>}
               {block.finalAnswer.length > 0 && <div className="final-answer">
                 {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} />)}
               </div>}

@@ -203,6 +203,24 @@
 @media (prefers-reduced-motion: reduce) { .chat-detail > summary, .chat-detail > summary::after { transition: none; } }
 .turn-process[open] { padding-bottom: 4px; }
 .turn-process .chat-entry { margin-bottom: 10px; font-size: var(--font-size-prose); line-height: var(--line-height-prose); }
+.process-group > summary { width: 100%; }
+.process-group > summary::after, .tool-detail > summary::after { margin-inline-start: auto; opacity: 1; }
+.process-group > summary > span { min-width: 0; overflow-wrap: anywhere; }
+.process-group-body { margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--border); }
+.turn-process .process-group-body > .chat-entry, .process-group-body .chat-detail { margin-block: 2px; }
+.tool-detail > summary { width: 100%; }
+.tool-detail > summary > svg, .tool-summary-status { flex: none; }
+.tool-summary-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.tool-summary-status { margin-inline-start: auto; }
+.tool-detail > summary:has(.tool-summary-status)::after { margin-inline-start: 4px; }
+.shell-detail { --shell-command-text: #98411f; }
+:root[data-theme="dark"] .shell-detail { --shell-command-text: #e2a68b; }
+.shell-detail > :is(.shell-command, .shell-output, .shell-output-toggle, .tool-approval, .chat-error) { margin-inline-start: 26px; }
+.shell-detail > :is(.shell-command, .shell-output) { border: 1px solid var(--border); border-radius: var(--radius-control); margin-block: 4px 6px; }
+.shell-command { color: var(--shell-command-text); }
+.shell-output { max-height: 320px; }
+.shell-output-toggle { border: 0; background: transparent; color: var(--text); padding: 4px 8px; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.shell-output-toggle:focus-visible, .shell-output:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .chat-error { margin: 8px 0 12px; padding: 0; border: 0; color: var(--error); background: transparent; font-size: var(--font-size-note); line-height: var(--line-height-note); overflow-wrap: anywhere; }
 .composer-anchor { position: relative; min-width: 0; }
 .ask-user-card {
