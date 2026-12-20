@@ -241,6 +241,8 @@ interface BrowserWorkspaceProps {
   theme: "light" | "dark"
   /** 会话页头，与浏览器标签栏共用分栏宽度。 */
   header: ReactNode
+  /** 浏览器展开时位于标签栏末尾的收起控件。 */
+  collapseControl: ReactNode
   children: ReactNode
 }
 
@@ -248,7 +250,7 @@ interface BrowserWorkspaceProps {
  * @param props 对话、标签状态和聊天节点
  * @returns 聊天与内置浏览器工作区。
  */
-export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, projects, obscured, theme, header, children }: BrowserWorkspaceProps) {
+export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, projects, obscured, theme, header, collapseControl, children }: BrowserWorkspaceProps) {
   const browser = manager.get(sessionId)
   const workspace = useRef<HTMLDivElement>(null)
   const split = useRef<HTMLDivElement>(null)
@@ -311,10 +313,9 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
     }
     if (dragging && !sessionChanged) return
 
-    let initial = motion.current
-    let start = performance.now()
+    const initial = motion.current
+    const start = performance.now()
     let frame = 0
-    let rebounded = false
 
     if (sessionChanged || reducedMotion.matches ||
       (initial.position === targetPercent && initial.velocity === 0)) {
@@ -323,39 +324,26 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
       return
     }
 
+    const displacement = initial.position - targetPercent
+    const slope = initial.velocity + splitFrequency * displacement
     setSettling(true)
-    /** 每帧求解阻尼比为 1 的弹簧，到达外沿时反向释放一小部分速度。
+    /** 使用与导航栏一致的临界阻尼曲线，在目标外沿停止。
      * @param now 当前帧时间，单位为毫秒。
      */
     function animate(now: number): void {
       const time = Math.max(0, now - start) / 1000
-      const displacement = initial.position - targetPercent
-      const slope = initial.velocity + splitFrequency * displacement
       const decay = Math.exp(-splitFrequency * time)
       const offset = (displacement + slope * time) * decay
       const velocity = (initial.velocity - splitFrequency * slope * time) * decay
       const position = targetPercent + offset
-      if (reducedMotion.matches) {
+      const reachedEdge = (targetPercent === 0 && position <= 0) || (targetPercent === 100 && position >= 100)
+      if (reachedEdge || (Math.abs(offset) < 0.12 && Math.abs(velocity) < 2) || reducedMotion.matches) {
         writeSplit(targetPercent, 0)
         setSettling(false)
         return
       }
 
-      const left = velocity < 0 && (position <= 0 || (targetPercent === 0 && position < 0.6))
-      const right = velocity > 0 && (position >= 100 || (targetPercent === 100 && position > 99.4))
-      if (!rebounded && (left || right)) {
-        const reboundSpeed = Math.max(60, Math.min(100, Math.abs(velocity) * 0.25))
-        writeSplit(left ? 0 : 100, left ? reboundSpeed : -reboundSpeed)
-        initial = motion.current
-        start = now
-        rebounded = true
-      } else if (Math.abs(offset) < 0.12 && Math.abs(velocity) < 2) {
-        writeSplit(targetPercent, 0)
-        setSettling(false)
-        return
-      } else {
-        writeSplit(Math.max(0, Math.min(100, position)), velocity)
-      }
+      writeSplit(Math.max(0, Math.min(100, position)), velocity)
       frame = requestAnimationFrame(animate)
     }
     animate(start)
@@ -576,6 +564,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
             onClick={() => setBrowserMaximized(!browserMaximized)}>
             {browserMaximized ? <IconMinimize size={16} aria-hidden="true" /> : <IconMaximize size={16} aria-hidden="true" />}
           </button>}
+          {collapseControl}
         </div>
         {(!active || active.kind === "blank" || active.kind === "web") && <form className="chat-browser-toolbar" onSubmit={(event) => { event.preventDefault(); openAddress() }}>
           {ref && <div className="chat-browser-navigation" role="group" aria-label="网页导航">

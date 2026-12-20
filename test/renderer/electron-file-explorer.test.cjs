@@ -249,6 +249,9 @@ async function main() {
       features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
     })
     await until("浏览器分栏已稳定", () => evaluate(`${split}.dataset.moving === 'false'`))
+    assert.equal(await evaluate("document.querySelector('.chat-browser-tabs').lastElementChild.matches('.browser-toggle[aria-expanded=true]')"), true)
+    assert.equal(await evaluate("Boolean(document.querySelector('.panel-header .browser-toggle, .panel-header [aria-label=\"在当前空间新建聊天\"]'))"), false)
+    assert.equal(await evaluate("Boolean(document.querySelector('.chat-browser-tabs [aria-label=\"新建网页\"]'))"), true)
     const alignedHeader = `(() => {
       const header = document.querySelector('.panel-header').getBoundingClientRect()
       const tabs = document.querySelector('.chat-browser-tabs').getBoundingClientRect()
@@ -260,11 +263,12 @@ async function main() {
     assert.equal(await evaluate(alignedHeader), true, "会话页头与浏览器标签栏共用分栏顶边")
     await evaluate("document.querySelector('.chat-browser-divider').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))")
     await until("调整分栏后页头仍然对齐", () => evaluate(`${split}.dataset.moving === 'false' && ${alignedHeader}`))
-    const closing = await evaluate(`new Promise(resolve => {
+    /** @param opening 要采样的是展开还是收起。 @returns 按帧采样的分栏宽度及最终可见状态。 */
+    const sampleBrowserToggle = (opening) => evaluate(`new Promise(resolve => {
       const pane = document.querySelector('#chat-browser-pane')
       const split = ${split}
-      const positions = []
       const start = Number(split.style.getPropertyValue('--chat-split-percent'))
+      const positions = [start]
       // 隐藏窗口的原生帧可能每秒只触发一次。用固定的帧步长采样真实组件。
       const requestFrame = window.requestAnimationFrame
       const cancelFrame = window.cancelAnimationFrame
@@ -276,36 +280,48 @@ async function main() {
         return id
       }
       window.cancelAnimationFrame = id => pending.delete(id)
-      ${button("收起内置浏览器")}.click()
+      ${button(opening ? "展开内置浏览器" : "收起内置浏览器")}.click()
       const timer = setInterval(() => {
         now += 1000 / 60
         for (const [id, callback] of [...pending]) {
           if (pending.delete(id)) callback(now)
         }
         positions.push(Number(split.style.getPropertyValue('--chat-split-percent')))
-        if (!pane.hidden && positions.length < 120) return
+        if ((pane.hidden === ${opening} || split.dataset.moving !== 'false') && positions.length < 120) return
         clearInterval(timer)
         window.requestAnimationFrame = requestFrame
         window.cancelAnimationFrame = cancelFrame
         resolve({ start, positions, hidden: pane.hidden })
       }, 8)
     })`)
+    const closing = await sampleBrowserToggle(false)
     assert.equal(closing.hidden, true)
     assert.ok(closing.positions.some(value => value > closing.start + 5 && value < 95),
       `收起应经过中间宽度，实际采样 ${JSON.stringify(closing)}`)
-    const edge = closing.positions.indexOf(100)
-    assert.ok(edge >= 0 && closing.positions.slice(edge + 1).some(value => value < 99.5), "到达边界后应向内回弹")
-    assert.ok(closing.positions.every(value => value >= 0 && value <= 100), "分栏不得超出工作区")
-    await click(button("展开内置浏览器"))
-    await until("展开动画结束", () => evaluate(`${split}.dataset.moving === 'false' && !document.querySelector('#chat-browser-pane').hidden`))
+    assert.equal(closing.positions.at(-1), 100)
+    assert.ok(closing.positions.every((value, idx, positions) => value <= 100 && (idx === 0 || value >= positions[idx - 1])),
+      "收起宽度单向到达边界，无回弹")
+    const opening = await sampleBrowserToggle(true)
+    assert.equal(opening.hidden, false)
+    assert.equal(opening.positions.at(-1), closing.start)
+    assert.ok(opening.positions.some(value => value < 95 && value > closing.start + 5), "展开应经过中间宽度")
+    assert.ok(opening.positions.every((value, idx, positions) => value >= closing.start && (idx === 0 || value <= positions[idx - 1])),
+      "展开宽度单向到达保存的分栏位置")
     await until("展开浏览器保留 PDF", () => evaluate(pixel(1)))
     await wc.debugger.sendCommand("Emulation.setEmulatedMedia", {
       features: [{ name: "prefers-reduced-motion", value: "reduce" }],
     })
-    await click(button("收起内置浏览器"))
+    await click(button("铺满工作区"))
+    await until("铺满工作区时仍能从标签栏收起", () => evaluate("Boolean(document.querySelector('.chat-browser-tabs [aria-label=\"恢复分栏\"]') && document.querySelector('.chat-browser-tabs > .browser-toggle'))"))
+    await click(button("恢复分栏"))
+    await until("恢复分栏", () => evaluate("Boolean(document.querySelector('.chat-browser-divider'))"))
+    await evaluate(`${button("收起内置浏览器")}.focus(); ${button("收起内置浏览器")}.click()`)
     assert.equal(await evaluate("document.querySelector('#chat-browser-pane').hidden"), true, "减少动效时立即收起")
-    await click(button("展开内置浏览器"))
+    assert.equal(await evaluate("document.activeElement.matches('.panel-header .browser-toggle[aria-expanded=false]')"), true, "收起后焦点回到页头开关")
+    assert.equal(await evaluate("Boolean(document.querySelector('.panel-header [aria-label=\"在当前空间新建聊天\"]'))"), true)
+    await evaluate(`${button("展开内置浏览器")}.click()`)
     await until("减少动效时展开保留 PDF", () => evaluate(pixel(1)))
+    assert.equal(await evaluate("document.activeElement.matches('.chat-browser-tabs .browser-toggle[aria-expanded=true]')"), true, "展开后焦点跟随开关进入标签栏")
     wc.debugger.detach()
     await capture("file-explorer-light.png")
 
@@ -314,6 +330,7 @@ async function main() {
     await until("窄窗深色布局", () => evaluate(`innerWidth === 800 && document.documentElement.dataset.theme === 'dark'
       && ${preview}.clientWidth > document.querySelector('.file-explorer-sidebar').clientWidth
       && document.querySelector('.file-explorer-sidebar').clientWidth > 100`))
+    assert.equal(await evaluate("Boolean(document.querySelector('.chat-browser-tabs > .browser-toggle[aria-expanded=true]'))"), true, "窄窗同样从标签栏收起浏览器")
     await click(row("说明.md"))
     await until("窄窗 Markdown 预览", () => evaluate(`${preview}.querySelector('h1')?.textContent === '本地 Markdown'`))
     await capture("file-explorer-dark.png")

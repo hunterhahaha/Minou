@@ -995,6 +995,28 @@ function Workspace() {
   const teamMembersOpen = currentKind === "router" && teamMembersRouter === browserOwner
   const browserState = browserTags.get(browserOwner)
   const browserExpanded = browserState.narrowPanel === "browser"
+  const browserToggleFocusTarget = useRef<boolean | null>(null)
+  const browserToggleLabel = browserExpanded ? "收起内置浏览器" : "展开内置浏览器"
+  const browserToggle = <button className="settings-icon-button browser-toggle" type="button"
+    aria-expanded={browserExpanded} aria-controls="chat-browser-pane" aria-label={browserToggleLabel} title={browserToggleLabel}
+    ref={(button) => {
+      if (button && browserToggleFocusTarget.current === browserExpanded) {
+        browserToggleFocusTarget.current = null
+        button.focus({ preventScroll: true })
+      }
+    }}
+    onClick={(event) => {
+      if (workspaceRoute.page === "session" && document.activeElement === event.currentTarget) {
+        browserToggleFocusTarget.current = !browserExpanded
+      }
+      if (!browserExpanded && browserState.activeTagId === null) {
+        browserTags.open(browserOwner, { kind: "blank", id: crypto.randomUUID() })
+        return
+      }
+      browserTags.set(browserOwner, { ...browserState, narrowPanel: browserExpanded ? "chat" : "browser" })
+    }}>
+    <IconLayoutSidebarRight size={17} stroke={1.6} aria-hidden="true" />
+  </button>
   const currentRouteSessionId = workspaceRoute.page === "session" ? workspaceRoute.sessionId : undefined
   const activeSessionKey = currentRouteSessionId ? sessionKey(groupId, currentRouteSessionId) : undefined
   const currentSession = workspaceRoute.page === "session"
@@ -1326,6 +1348,7 @@ function Workspace() {
           <BrowserWorkspace manager={browserTags} teamSessions={teamSessions} sessionId={browserOwner} projectId={groupId}
             projects={projects.status === "ready" ? projects.value : []} theme={theme}
             obscured={teamMembersOpen || settingsDialogOpen || projectDialogOpen || searchOpen || openMenu !== null || sidebarMenu !== null || sidebarDialog !== null}
+            collapseControl={browserExpanded && browserToggle}
             header={workspaceRoute.page === "session" && <header className="panel-header">
           <div className="panel-header-row">
             <div className="panel-header-context">
@@ -1364,18 +1387,11 @@ function Workspace() {
               {!sidebarOpen && <>
                 <button className="settings-icon-button" type="button" aria-label="设置" title="设置 · Ctrl ," onClick={() => openSettingsDialog()}><IconAdjustmentsHorizontal size={17} stroke={1.6} aria-hidden="true" /></button>
                 <button className="settings-icon-button" type="button" aria-label={theme === "light" ? "切换深色外观" : "切换浅色外观"} title={theme === "light" ? "深色外观" : "浅色外观"} onClick={() => setAppearance((current) => ({ ...current, themeMode: theme === "light" ? "dark" : "light" }))}>{theme === "light" ? <IconMoon size={17} stroke={1.6} aria-hidden="true" /> : <IconSun size={17} stroke={1.6} aria-hidden="true" />}</button>
-              </>}<button className="settings-icon-button" type="button" aria-label="在当前空间新建聊天" title="在当前空间新建聊天" onClick={() => focusNewChatComposer(groupId === "default" ? undefined : groupId, "chat")}><IconPlus size={17} stroke={1.6} aria-hidden="true" /></button>
-              <button className="settings-icon-button browser-toggle" type="button" aria-expanded={browserExpanded} aria-controls="chat-browser-pane"
-                aria-label={browserExpanded ? "收起内置浏览器" : "展开内置浏览器"} title={browserExpanded ? "收起内置浏览器" : "展开内置浏览器"}
-                onClick={() => {
-                  if (!browserExpanded && browserState.activeTagId === null) {
-                    browserTags.open(browserOwner, { kind: "blank", id: crypto.randomUUID() })
-                    return
-                  }
-                  browserTags.set(browserOwner, { ...browserState, narrowPanel: browserExpanded ? "chat" : "browser" })
-                }}>
-                <IconLayoutSidebarRight size={17} stroke={1.6} aria-hidden="true" />
-              </button>
+              </>}
+              {!browserExpanded && <>
+                <button className="settings-icon-button" type="button" aria-label="在当前空间新建聊天" title="在当前空间新建聊天" onClick={() => focusNewChatComposer(groupId === "default" ? undefined : groupId, "chat")}><IconPlus size={17} stroke={1.6} aria-hidden="true" /></button>
+                {browserToggle}
+              </>}
             </div>
           </div>
         </header>}>
