@@ -213,6 +213,15 @@
 .tool-summary-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .tool-summary-status { margin-inline-start: auto; }
 .tool-detail > summary:has(.tool-summary-status)::after { margin-inline-start: 4px; }
+.tool-detail > summary > span:first-of-type:not(.tool-summary-target) { flex: none; }
+.tool-result-list { margin: 6px 0 12px; padding: 8px 12px 8px 30px; max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
+.tool-result-list > li { padding-block: 4px; white-space: pre-wrap; }
+.tool-result-list small { display: block; color: var(--secondary); }
+.tool-result-list code { white-space: pre-wrap; }
+.tool-result-list .process-content { margin-block: 4px; }
+.tool-result-note { margin-block: 6px 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tool-result-link { padding: 3px 0; border: 0; background: transparent; color: var(--text-strong); font: inherit; text-align: start; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: pointer; }
+.tool-result-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .shell-detail { --shell-command-text: #98411f; }
 :root[data-theme="dark"] .shell-detail { --shell-command-text: #e2a68b; }
 .shell-detail > :is(.shell-command, .shell-output, .shell-output-toggle, .tool-approval, .chat-error) { margin-inline-start: 26px; }

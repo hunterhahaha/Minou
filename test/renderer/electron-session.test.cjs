@@ -525,10 +525,18 @@ async function main() {
         block: { type: "tool_call", toolCallId: "read1", name: "read", arguments: { path: "README.md" } } },
       { type: "assistant/block_end", turn: 1, step: 2, blockId: "shell-output", index: 2,
         block: { type: "tool_call", toolCallId: "shell-output", name: "shell", arguments: { command: "Get-ChildItem" } } },
+      { type: "assistant/block_end", turn: 1, step: 2, blockId: "terminal-send", index: 3,
+        block: { type: "tool_call", toolCallId: "terminal-send", name: "shell_input", arguments: { sessionId: 1234, chars: "dir\r" } } },
+      { type: "assistant/block_end", turn: 1, step: 2, blockId: "terminal-read", index: 4,
+        block: { type: "tool_call", toolCallId: "terminal-read", name: "shell_input", arguments: { sessionId: 1234, chars: "" } } },
       ...assistantReply(1, 2, "a2", []),
       { type: "tool/result", turn: 1, step: 2, toolCallEventId: "call2", toolCallId: "read1", blockId: "b3", result: { status: "success", content: [{ type: "text", text: "文件检查完成" }] } },
       { type: "tool/result", turn: 1, step: 2, toolCallEventId: "shell-output", toolCallId: "shell-output", blockId: "shell-output",
         result: { status: "success", content: [{ type: "text", text: "命令输出\n".repeat(60) + "exit 3" }] } },
+      { type: "tool/result", turn: 1, step: 2, toolCallEventId: "terminal-send", toolCallId: "terminal-send", blockId: "terminal-send",
+        result: { status: "success", content: [{ type: "text", text: "终端已接收输入" }] } },
+      { type: "tool/result", turn: 1, step: 2, toolCallEventId: "terminal-read", toolCallId: "terminal-read", blockId: "terminal-read",
+        result: { status: "success", content: [{ type: "text", text: "终端输出\n".repeat(60) + "exit 0" }] } },
       ...assistantReply(1, 3, "a3", [
         { type: "text", text: "**检查完成**，这是最终结果。" }, { type: "text", text: "仅复制这两段最终正文。" },
       ]),
@@ -630,6 +638,22 @@ async function main() {
       assert.equal(await evaluate(`(() => { const output = ${shellOutput}; return getComputedStyle(output).maxHeight === '320px' && output.scrollHeight > output.clientHeight })()`), true, "完整输出仍受限高并在框内滚动")
       await evaluate(`${shellCard}.querySelector('.shell-output-toggle').click()`)
       assert.equal(await evaluate(`${shellOutput}.textContent.includes('exit 3')`), false, "收起后恢复部分文本")
+      const terminalCards = "[...document.querySelectorAll('.process-group .shell-detail')].slice(1)"
+      assert.deepEqual(await evaluate(`${terminalCards}.map(card => ({
+        summary: card.querySelector('summary').textContent,
+        input: card.querySelector('.shell-command')?.textContent ?? null,
+        output: card.querySelector('.shell-output')?.textContent.split('\\n')[0]
+      }))`), [
+        { summary: "向终端 #1234 发送dir完成", input: "dir\r", output: "终端已接收输入" },
+        { summary: "读取终端输出#1234退出码 0", input: null, output: "终端输出" },
+      ], "终端交互复用 Shell 布局，发送保留原始字符，空输入只展示输出")
+      const terminalRead = `${terminalCards}.at(-1)`
+      await evaluate(`${terminalRead}.open = true; ${terminalRead}.querySelector('.shell-output-toggle').click()`)
+      assert.equal(await evaluate(`(() => {
+        const output = ${terminalRead}.querySelector('.shell-output')
+        return output.textContent.endsWith('exit 0') && getComputedStyle(output).maxHeight === '320px'
+          && output.scrollHeight > output.clientHeight
+      })()`), true, "续读终端的完整结果也在限高框内滚动")
       await evaluate("document.querySelector('.process-group').open = false")
       await copyScreenshot("electron-turn-final")
       await evaluate("document.querySelector('[aria-label=\"切换深色外观\"]').click()")
@@ -841,6 +865,62 @@ async function main() {
   await until(async () => await planCount() === "1/1")
   await pushToolEvents([await pushPlanCall(5, 2, [])])
   await until(async () => await planCount() === null)
+  const mappedCalls = [
+    ["read", { path: "/project/main.ts", offset: 3, limit: 2 }, "/project/main.ts\n\n3 | first\n4 | second", "读取了main.ts · 第 3–4 行"],
+    ["glob", { path: "/project", pattern: "*.ts" }, "/project/main.ts\n/project/other.ts", "查找了*.ts"],
+    ["grep", { path: "/project", pattern: "TODO" }, "/project/main.ts\n> 3 | TODO one\n\n/project/main.ts\n> 5 | TODO two", "搜索了TODO"],
+    ["write", { path: "/project/main.ts" }, "/project/main.ts\n\nOverwritten successfully.\nBytes written: 8", "写入了main.ts完成"],
+    ["edit", { path: "/project/main.ts" }, "/project/main.ts\n\nEdited successfully.\nReplacements: 1", "编辑了main.ts完成"],
+    ["web_search", { query: "Electron" }, "1. Electron 文档\nhttps://www.electronjs.org/\n示例摘要", "搜索网页Electron完成"],
+    ["web_fetch", { url: "https://www.electronjs.org/" }, "网页正文", "读取网页https://www.electronjs.org/完成"],
+    ["skill_load", { name: "pdf" }, "Skill: pdf\nScope: project\n\n正文", "加载了技能pdf完成"],
+    ["request_permissions", { path: { write: ["/project/main.ts"] }, network: true }, '{"approved":1,"rejected":1}', "申请权限文件写入、网络访问完成"],
+    ["ask_user", { question: "选哪个？" }, '{"status":"answered","selected":["继续"],"customInput":""}', "向你提问选哪个？完成"],
+    ["mcp_list_tools", {}, "mcp_fixture_lookup\nServer ID: fixture", "查看 MCP 工具完成"],
+    ["mcp_load_tools", { names: ["mcp_fixture_lookup"] }, "Loaded 1 MCP tools.", "加载 MCP 工具mcp_fixture_lookup完成"],
+    ["tool_search", { query: "lookup" }, "Loaded 0 tools.", "查找 MCP 工具lookup完成"],
+    ["mcp_fixture_lookup", {}, "<b>原样显示</b>", "调用 MCP 工具fixture · lookup完成"],
+    ["issue_list", { type: "task", status: "todo" }, '{"issues":[{"id":12,"title":"验证任务","status":"todo"}]}', "查看任务 · todo完成"],
+    ["issue_read", { ids: [12] }, '{"details":[{"id":12,"issue":{"id":12,"title":"验证任务","content":"任务正文"}}]}', "读取任务或通知#12完成"],
+    ["issue_create", { type: "notification", title: "更新通知" }, '{"id":13}', "发布通知更新通知完成"],
+    ["issue_update_task", { taskId: 12, status: "in_progress" }, '{"id":12,"status":"in_progress"}', "更新任务状态#12 · 进行中完成"],
+    ["issue_manage_task", { taskId: 12, action: "reassign", assignee: "Reviewer" }, '{"id":12}', "调整任务指派#12 → Reviewer完成"],
+    ["team_member_list", {}, '{"members":[{"name":"Reviewer","description":"复核","status":"idle"}]}', "查看团队成员完成"],
+    ["team_member_manage", { action: "close", name: "Reviewer" }, '{"name":"Reviewer","status":"closed"}', "关闭成员Reviewer完成"],
+  ]
+  for (const [[name, args, output], index] of mappedCalls.map((call, index) => [call, index])) {
+    const step = index + 3
+    const id = "mapped-" + step
+    const eventIndex = mergedToolHistory.length
+    await pushToolEvents(assistantReply(5, step, id, [{ type: "tool_call", toolCallId: id, name, arguments: args }]))
+    const call = mergedToolHistory[eventIndex]
+    const result = { ...toolResult(5, step, id, output), toolCallEventId: call.eventId }
+    const added = name === "mcp_load_tools" ? [{
+      type: "mcp/tools_added", turn: 5, step, toolCallEventId: call.eventId,
+      tools: [{ entry: { name: "mcp_fixture_lookup", serverId: "fixture", originalToolName: "lookup" },
+        definition: { name: "mcp_fixture_lookup", inputSchema: { type: "object" } } }],
+    }] : []
+    await pushToolEvents([...added, result])
+  }
+  await pushToolEvents([{ type: "turn/file_changes", turn: 5, files: [{
+    path: "/project/main.ts", changeType: "modified", stats: { additions: 1, deletions: 0 }, hunks: [],
+  }] }, { type: "turn/end", turn: 5, reason: "stopped" }])
+  const mappedCards = "[...document.querySelectorAll('[data-turn=\"5\"] .tool-detail')].slice(-" + mappedCalls.length + ")"
+  await until(() => evaluate(`${mappedCards}.length === ${mappedCalls.length}`))
+  assert.deepEqual(await evaluate(`${mappedCards}.map(card => card.querySelector('summary').textContent)`), mappedCalls.map((call) => call[3]))
+  const mappedResult = (index, css) => evaluate(`${mappedCards}[${index}].querySelector(${JSON.stringify(css)})?.textContent ?? null`)
+  assert.equal(await mappedResult(1, ".tool-result-list > li + li"), "/project/other.ts")
+  assert.equal(await mappedResult(2, ".tool-result-list pre"), "> 3 | TODO one\n> 5 | TODO two")
+  assert.equal(await mappedResult(3, "button"), "查看本轮文件变更")
+  assert.equal(await mappedResult(4, "button"), "查看本轮文件变更")
+  assert.equal(await mappedResult(5, ".tool-result-link"), "Electron 文档")
+  assert.equal(await mappedResult(6, ".tool-result-link"), "打开来源网页")
+  assert.equal(await mappedResult(8, ".tool-result-note"), "已批准 1 项 · 未批准 1 项")
+  assert.equal((await mappedResult(9, ".tool-result-note"))?.trim(), "继续")
+  assert.equal(await mappedResult(11, ".tool-result-list > li"), "fixture · lookup")
+  assert.equal(await mappedResult(13, ".tool-result-content"), "<b>原样显示</b>")
+  assert.equal(await mappedResult(15, ".tool-result-list li > div"), "任务正文")
+  assert.equal(await mappedResult(20, ".tool-result-note"), "Reviewer · closed")
   const finalOnlySession = "final-only-display"
   const finalOnlyEvents = [
     { type: "turn/start", turn: 1, model },
