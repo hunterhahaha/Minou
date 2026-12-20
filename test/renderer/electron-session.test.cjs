@@ -1065,6 +1065,11 @@ async function main() {
       })
     }
     window.webContents.setZoomFactor(1)
+    await evaluate("document.querySelector('.chat-browser-tabs .browser-toggle').click()")
+    await until(async () => !first.getVisible() && await evaluate("!document.querySelector('#chat-browser-pane').hidden"))
+    await until(() => evaluate("document.querySelector('#chat-browser-pane').hidden"))
+    await evaluate("document.querySelector('.panel-header .browser-toggle').click()")
+    await until(() => first.getVisible())
     const secondSession = "browser-second-session"
     const historyFixture = historyFixtures.get(historySession)
     historyFixtures.set(secondSession, { ...historyFixture, sessionId: secondSession,

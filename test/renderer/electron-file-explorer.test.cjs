@@ -269,6 +269,8 @@ async function main() {
       const split = ${split}
       const start = Number(split.style.getPropertyValue('--chat-split-percent'))
       const positions = [start]
+      const paintedFrames = []
+      const content = pane.querySelector('.chat-browser-tabs')
       // 隐藏窗口的原生帧可能每秒只触发一次。用固定的帧步长采样真实组件。
       const requestFrame = window.requestAnimationFrame
       const cancelFrame = window.cancelAnimationFrame
@@ -287,11 +289,12 @@ async function main() {
           if (pending.delete(id)) callback(now)
         }
         positions.push(Number(split.style.getPropertyValue('--chat-split-percent')))
+        if (!pane.hidden) paintedFrames.push(content.checkVisibility())
         if ((pane.hidden === ${opening} || split.dataset.moving !== 'false') && positions.length < 120) return
         clearInterval(timer)
         window.requestAnimationFrame = requestFrame
         window.cancelAnimationFrame = cancelFrame
-        resolve({ start, positions, hidden: pane.hidden })
+        resolve({ start, positions, hidden: pane.hidden, paintedFrames })
       }, 8)
     })`)
     const closing = await sampleBrowserToggle(false)
@@ -301,9 +304,12 @@ async function main() {
     assert.equal(closing.positions.at(-1), 100)
     assert.ok(closing.positions.every((value, idx, positions) => value <= 100 && (idx === 0 || value >= positions[idx - 1])),
       "收起宽度单向到达边界，无回弹")
+    assert.ok(closing.paintedFrames.length > 0 && closing.paintedFrames.every((visible) => !visible),
+      "收起过程中保留分栏宽度动画，标签栏内容全程不可见")
     const opening = await sampleBrowserToggle(true)
     assert.equal(opening.hidden, false)
     assert.equal(opening.positions.at(-1), closing.start)
+    assert.equal(opening.paintedFrames.at(-1), true, "重新展开后标签栏内容可见")
     assert.ok(opening.positions.some(value => value < 95 && value > closing.start + 5), "展开应经过中间宽度")
     assert.ok(opening.positions.every((value, idx, positions) => value >= closing.start && (idx === 0 || value <= positions[idx - 1])),
       "展开宽度单向到达保存的分栏位置")

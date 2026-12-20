@@ -380,7 +380,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
 
   useLayoutEffect(() => {
     const element = slot.current
-    if (!webId || !browserVisible || showChatTabContent || obscured || !element || web?.status === "error") {
+    if (!webId || !showBrowser || showChatTabContent || obscured || !element || web?.status === "error") {
       manager.present(null)
       return
     }
@@ -398,7 +398,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
       window.removeEventListener("resize", measure)
       manager.present(null)
     }
-  }, [manager, sessionId, webId, web?.status, browserVisible, showChatTabContent, obscured])
+  }, [manager, sessionId, webId, web?.status, showBrowser, showChatTabContent, obscured])
 
   /** 提交网页操作并展示命令失败。 @param task 已发出的 IPC 请求。 */
   function run(task: Promise<void>): void {

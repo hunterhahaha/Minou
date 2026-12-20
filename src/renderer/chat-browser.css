@@ -51,6 +51,9 @@
 .chat-browser-split[data-moving="true"] > :is(.chat-browser-chat, .chat-browser-pane) {
   overflow: clip;
 }
+.chat-browser-workspace[data-expanded="false"] .chat-browser-pane {
+  content-visibility: hidden;
+}
 .chat-browser-split > [hidden] { display: none; }
 .chat-browser-divider {
   --divider-line: var(--border);
