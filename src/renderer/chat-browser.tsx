@@ -14,7 +14,7 @@ const ReferencedFilePreview = lazy(async () => ({ default: (await import("./file
 const minimumSplitPercent = 25
 const maximumSplitPercent = 100 - minimumSplitPercent
 const splitFrequency = 18
-const splitDividerWidth = 8
+const splitDividerWidth = 1
 
 /** 分栏拖动的起点和最近一次有效速度采样，位置以百分比表示。 */
 interface SplitDrag {

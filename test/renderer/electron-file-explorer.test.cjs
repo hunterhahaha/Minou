@@ -261,8 +261,36 @@ async function main() {
         && Math.abs(tabs.left - divider.right) < 1
     })()`
     assert.equal(await evaluate(alignedHeader), true, "会话页头与浏览器标签栏共用分栏顶边")
-    await evaluate("document.querySelector('.chat-browser-divider').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))")
+    const thinDivider = `(() => {
+      const header = document.querySelector('.panel-header')
+      const tabs = document.querySelector('.chat-browser-tabs')
+      const line = document.querySelector('.chat-browser-divider')
+      return getComputedStyle(header).backgroundColor === getComputedStyle(tabs).backgroundColor &&
+        line.getBoundingClientRect().width === 1 &&
+        getComputedStyle(line, '::before').width === '8px' && getComputedStyle(line).cursor === 'col-resize'
+    })()`
+    assert.equal(await evaluate(thinDivider), true, "浅色标题栏之间只留一条 1px 的分隔线")
+    const chatDivider = "document.querySelector('.chat-browser-divider')"
+    const splitPercent = () => evaluate(`Number(${chatDivider}.getAttribute('aria-valuenow'))`)
+    const startPercent = await splitPercent()
+    await evaluate(`${chatDivider}.focus()`)
+    for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode: "Left" })
+    await until("方向键调整分栏", async () => await splitPercent() === startPercent - 5)
     await until("调整分栏后页头仍然对齐", () => evaluate(`${split}.dataset.moving === 'false' && ${alignedHeader}`))
+    const dragPoint = await evaluate(`(() => {
+      const line = ${chatDivider}
+      const bounds = line.getBoundingClientRect()
+      const x = Math.floor(bounds.left) - 4
+      const y = Math.round(bounds.top + 18)
+      return { x, y, hitsDivider: document.elementFromPoint(x, y) === line }
+    })()`)
+    assert.equal(dragPoint.hitsDivider, true, "鼠标可以命中 1px 分隔线左侧的透明拖拽区")
+    wc.sendInputEvent({ type: "mouseMove", x: dragPoint.x, y: dragPoint.y })
+    wc.sendInputEvent({ type: "mouseDown", x: dragPoint.x, y: dragPoint.y, button: "left", clickCount: 1 })
+    wc.sendInputEvent({ type: "mouseMove", x: dragPoint.x + 36, y: dragPoint.y, button: "left" })
+    wc.sendInputEvent({ type: "mouseUp", x: dragPoint.x + 36, y: dragPoint.y, button: "left", clickCount: 1 })
+    await until("从透明区拖动后分栏变化并保持对齐", async () => await splitPercent() > startPercent - 5 &&
+      await evaluate(`${split}.dataset.moving === 'false' && ${alignedHeader}`))
     /** @param opening 要采样的是展开还是收起。 @returns 按帧采样的分栏宽度及最终可见状态。 */
     const sampleBrowserToggle = (opening) => evaluate(`new Promise(resolve => {
       const pane = document.querySelector('#chat-browser-pane')
@@ -332,6 +360,7 @@ async function main() {
     await capture("file-explorer-light.png")
 
     await click(button("切换深色外观"))
+    await until("深色标题栏之间同样只留 1px 分隔线", () => evaluate("document.documentElement.dataset.theme === 'dark' && " + thinDivider))
     window.setContentSize(800, 680)
     await until("窄窗深色布局", () => evaluate(`innerWidth === 800 && document.documentElement.dataset.theme === 'dark'
       && ${preview}.clientWidth > document.querySelector('.file-explorer-sidebar').clientWidth

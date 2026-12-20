@@ -26,7 +26,7 @@
 }
 .chat-browser-workspace[data-session-header="true"][data-narrow="false"] .chat-browser-split[data-sized="true"] > .panel-header {
   right: auto;
-  width: calc((100% - var(--chat-divider-width, 8px)) * var(--chat-split-percent, 50) / 100);
+  width: calc((100% - var(--chat-divider-width, 1px)) * var(--chat-split-percent, 50) / 100);
 }
 .chat-browser-workspace[data-session-header="true"][data-narrow="false"] .chat-browser-split[data-sized="true"] > .chat-browser-chat {
   padding-top: var(--session-header-height);
@@ -57,11 +57,22 @@
 .chat-browser-split > [hidden] { display: none; }
 .chat-browser-divider {
   --divider-line: var(--border);
-  flex: 0 0 var(--chat-divider-width, 8px);
+  flex: 0 0 var(--chat-divider-width, 1px);
+  position: relative;
+  z-index: 1;
   cursor: col-resize;
   touch-action: none;
   user-select: none;
-  background: linear-gradient(var(--divider-line), var(--divider-line)) center / 1px 100% no-repeat;
+  background: var(--divider-line);
+}
+/* 只在顶部扩大命中区，避免与聊天正文的滚动条重叠。 */
+.chat-browser-divider:not([inert])::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 8px;
+  height: var(--session-header-height);
 }
 .chat-browser-divider:is(:hover, :active) {
   --divider-line: var(--border-strong);
