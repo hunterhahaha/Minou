@@ -1,12 +1,13 @@
 /** 从工作区事件字典派生聊天页面；输入操作仅走 preload 的固定 Session API。 */
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
 import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, FileChange, FileReference, McpToolApprovalPayload, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { stepKey } from "../../runtime/session/src/events.ts"
 import type { ProviderSummary, SandboxMode, SessionSettingsPatch } from "../preload/session-api.ts"
-import { errorMessage, formatTurnDuration, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
+import { buildMessageJumpItems, errorMessage, formatTurnDuration, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
+import { MessageJumpRail } from "./message-jump-rail.tsx"
 import { MarkdownContent } from "./markdown-content.tsx"
 import { ComposerInput } from "./composer-input.tsx"
 import { serializeComposerMessage } from "./composer-message.ts"
@@ -259,7 +260,9 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
   const scrollingRef = useRef<HTMLDivElement>(null)
   const followsRef = useRef(true)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+  const [activeJumpEventId, setActiveJumpEventId] = useState<string | null>(null)
   const blocks = useMemo(() => projectSessionEvents(history ?? []), [history])
+  const jumpItems = useMemo(() => buildMessageJumpItems(blocks, projectId), [blocks, projectId])
   /** 每次从当前投影计数，避免流式块和权威消息被当作两次调用。 */
   const toolCallCounts = new Map<string, number>()
   for (const display of blocks) {
@@ -287,8 +290,67 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     if (block.kind === "assistant" && !firstAssistantByTurn.has(block.turn)) firstAssistantByTurn.set(block.turn, block.id)
   }
   const approvalRequests = new Map(events.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
+  /**
+   * 依据 `.chat-scroll` 当前滚动位置确定视口正在阅读的用户消息 ID。
+   */
+  const syncActiveJumpItem = useCallback(() => {
+    const container = scrollingRef.current
+    if (!container || jumpItems.length < 2) {
+      setActiveJumpEventId(null)
+      return
+    }
+    const nodes = [...container.querySelectorAll<HTMLElement>("[data-user-message-id]")]
+    if (nodes.length === 0) {
+      setActiveJumpEventId(null)
+      return
+    }
+    const containerRect = container.getBoundingClientRect()
+    const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 40
+    if (nearBottom && container.scrollTop > 8) {
+      const last = nodes.at(-1)
+      if (last && last.getBoundingClientRect().top < containerRect.bottom) {
+        const lastId = last.dataset.userMessageId ?? null
+        setActiveJumpEventId((current) => (current === lastId ? current : lastId))
+        return
+      }
+    }
+    const anchorY = containerRect.top + Math.max(80, containerRect.height * 0.3)
+    let matched = nodes[0].dataset.userMessageId ?? null
+    for (const node of nodes) {
+      if (node.getBoundingClientRect().top <= anchorY) matched = node.dataset.userMessageId ?? matched
+      else break
+    }
+    setActiveJumpEventId((current) => (current === matched ? current : matched))
+  }, [jumpItems.length])
+  /**
+   * 跳转滚动至指定 `user/message` 节点，并在向上离开底部时暂停底部自动跟随。
+   * @param eventId 目标 `user/message` 的事件 ID。
+   */
+  const jumpToMessage = useCallback((eventId: string) => {
+    const container = scrollingRef.current
+    if (!container) return
+    const target = [...container.querySelectorAll<HTMLElement>("[data-user-message-id]")]
+      .find((node) => node.dataset.userMessageId === eventId)
+    if (!target) return
+    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight)
+    const desiredTop = container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - 16
+    const targetTop = Math.max(0, Math.min(desiredTop, maxScrollTop))
+    followsRef.current = container.scrollHeight - targetTop - container.clientHeight < 100
+    setShowScrollToBottom(!followsRef.current)
+    setActiveJumpEventId(eventId)
+    const reducedMotion = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    container.scrollTo({ top: targetTop, behavior: reducedMotion ? "auto" : "smooth" })
+  }, [])
   useEffect(() => { followsRef.current = true; setShowScrollToBottom(false); endRef.current?.scrollIntoView() }, [key])
   useEffect(() => { if (followsRef.current) endRef.current?.scrollIntoView({ block: "end" }) }, [events.length, key])
+  useEffect(() => {
+    syncActiveJumpItem()
+    const container = scrollingRef.current
+    const observer = container && typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => syncActiveJumpItem()) : null
+    if (container && observer) observer.observe(container)
+    return () => { observer?.disconnect() }
+  }, [events.length, key, syncActiveJumpItem])
   /**
    * @param event 展示所需的持久化事件。
    * @returns 对应消息、审批结果或可展开的纯文本事件详情；请求由输入区浮窗处理。
@@ -341,7 +403,9 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
   function itemView(item: ChatItem, showAssistantLabel = false) {
     if (item.kind === "event" && item.event.type === "approval/request") return null
     if (item.kind === "event" && pairedResultIds.has(item.id)) return null
-    return <div className={"chat-entry " + (item.kind === "assistant" ? "assistant-entry" : "")} key={JSON.stringify([key, item.id])}>
+    return <div className={"chat-entry " + (item.kind === "assistant" ? "assistant-entry" : "")}
+      data-user-message-id={item.kind === "event" && item.event.type === "user/message" ? item.event.eventId : undefined}
+      key={JSON.stringify([key, item.id])}>
       {item.kind === "assistant" && showAssistantLabel && <div className="message-label"><span className="assistant-avatar"><IconSparkles size={13} /></span><strong>Minou</strong><span>协作伙伴</span></div>}
       {item.kind === "assistant" ? item.blocks.map((content, index) => <AssistantBlock block={content} key={item.blockPositions[index]} onOpenWeb={onOpenWeb}
         toolResult={content.type === "tool_call" ? toolResults.get(toolDisplayKey(item.turn, item.step, content.toolCallId)) ?? undefined : undefined} />) : eventView(item.event)}
@@ -349,32 +413,36 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
   }
   return <section className="chat-page" ref={pageRef} data-project-id={projectId} data-session-id={sessionId}>
     <div className="session-topline"><span>对话记录 <small>{events.filter((event) => event.type === "user/message").length} 条消息</small></span><span className={`session-phase phase-${control?.phase ?? "loading"}`} role="status"><i className="status-dot" />{!control ? "正在同步" : control.phase === "running" ? "正在运行" : control.phase === "stopping" ? "正在停止" : "准备就绪"}</span></div>
-    <div className="chat-scroll" ref={scrollingRef} onScroll={() => {
-      const node = scrollingRef.current
-      if (node) { followsRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 100; setShowScrollToBottom(!followsRef.current) }
-    }}>
-      <div className="chat-messages">
-        {!hasHistory && <p role="status">{view.loading ? "正在加载对话…" : "等待加载对话"}</p>}
-        {!footer && hasHistory && events.length === 0 && <p role="status">暂无对话记录。</p>}
-        {view.loadError && <p className="chat-error" role="alert">{view.loadError} <button onClick={onRetry}>重试</button></p>}
-        {blocks.map((block) => {
-          if (block.kind !== "completed-turn") return itemView(block, block.kind === "assistant" && firstAssistantByTurn.get(block.turn) === block.id)
-          const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes")
-          const process = block.process.filter((item) => item.kind !== "event" || (item.event.type !== "turn/end" && item.event.type !== "turn/file_changes" && item.event.type !== "approval/request" && !pairedResultIds.has(item.id)))
-          return <div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
-            <div className="message-label"><span className="assistant-avatar"><IconSparkles size={13} /></span><strong>Minou</strong><span>协作伙伴</span>{block.durationMs !== undefined && <span className="turn-duration" data-turn-duration="completed" title={`用时 ${formatTurnDuration(block.durationMs)}`}>{formatTurnDuration(block.durationMs)}</span>}</div>
-            {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{process.map((item) => itemView(item))}</details>}
-            {block.finalAnswer.length > 0 && <div className="final-answer">
-              {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} />)}
-            </div>}
-            {fileChanges.map((item) => itemView(item))}
-            {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
-          </div>
-        })}
-        {control?.phase === "running" && <div className="agent-working" role="status">{control.pendingAskUser
-          ? "等待你的回答" : <><span className="working-dots"><i /><i /><i /></span>Minou 正在处理任务</>}{view.activeTurnElapsedMs !== undefined && <span className="turn-duration turn-duration-live" data-turn-duration="live">{formatTurnDuration(view.activeTurnElapsedMs, true)}</span>}</div>}
-        <div ref={endRef} />
+    <div className="chat-viewport">
+      <div className="chat-scroll" ref={scrollingRef} onScroll={() => {
+        const node = scrollingRef.current
+        if (node) { followsRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 100; setShowScrollToBottom(!followsRef.current) }
+        syncActiveJumpItem()
+      }}>
+        <div className="chat-messages">
+          {!hasHistory && <p role="status">{view.loading ? "正在加载对话…" : "等待加载对话"}</p>}
+          {!footer && hasHistory && events.length === 0 && <p role="status">暂无对话记录。</p>}
+          {view.loadError && <p className="chat-error" role="alert">{view.loadError} <button onClick={onRetry}>重试</button></p>}
+          {blocks.map((block) => {
+            if (block.kind !== "completed-turn") return itemView(block, block.kind === "assistant" && firstAssistantByTurn.get(block.turn) === block.id)
+            const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes")
+            const process = block.process.filter((item) => item.kind !== "event" || (item.event.type !== "turn/end" && item.event.type !== "turn/file_changes" && item.event.type !== "approval/request" && !pairedResultIds.has(item.id)))
+            return <div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
+              <div className="message-label"><span className="assistant-avatar"><IconSparkles size={13} /></span><strong>Minou</strong><span>协作伙伴</span>{block.durationMs !== undefined && <span className="turn-duration" data-turn-duration="completed" title={`用时 ${formatTurnDuration(block.durationMs)}`}>{formatTurnDuration(block.durationMs)}</span>}</div>
+              {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{process.map((item) => itemView(item))}</details>}
+              {block.finalAnswer.length > 0 && <div className="final-answer">
+                {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} />)}
+              </div>}
+              {fileChanges.map((item) => itemView(item))}
+              {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
+            </div>
+          })}
+          {control?.phase === "running" && <div className="agent-working" role="status">{control.pendingAskUser
+            ? "等待你的回答" : <><span className="working-dots"><i /><i /><i /></span>Minou 正在处理任务</>}{view.activeTurnElapsedMs !== undefined && <span className="turn-duration turn-duration-live" data-turn-duration="live">{formatTurnDuration(view.activeTurnElapsedMs, true)}</span>}</div>}
+          <div ref={endRef} />
+        </div>
       </div>
+      {jumpItems.length >= 2 && <MessageJumpRail key={key} items={jumpItems} activeEventId={activeJumpEventId} onJump={jumpToMessage} />}
     </div>
     <div className={footer ? "chat-footer" : "chat-footer transcript-footer"}>
       {showScrollToBottom && <button type="button" className="scroll-to-bottom" aria-label="回到最新消息" title="回到最新消息" onClick={() => { followsRef.current = true; setShowScrollToBottom(false); endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }) }}><IconArrowDown size={16} stroke={1.6} aria-hidden="true" /></button>}

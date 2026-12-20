@@ -1058,6 +1058,7 @@ async function main() {
   await until(() => evaluate("window.copiedMessages.at(-1) === 'Markdown 渲染验证\\n保留第二段与换行'"))
   await evaluate(`document.querySelector('.turn-process > summary').click(); document.querySelector('.turn-process details > summary').click()`)
   await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
+  assert.equal(await evaluate("document.querySelector('.message-jump-rail')"), null, "仅 1 条用户消息时不显示右侧快速跳转条")
   assert.deepEqual(await evaluate(`({
     codeWhitespace: getComputedStyle(document.querySelector('.final-answer pre')).whiteSpace,
     codeScrolls: document.querySelector('.final-answer pre').scrollWidth > document.querySelector('.final-answer pre').clientWidth,
@@ -1065,6 +1066,105 @@ async function main() {
     thinking: document.querySelector('.turn-process .process-content code')?.textContent })`),
     { codeWhitespace: "pre", codeScrolls: true, pageFits: true, thinking: thinkingMarkdown })
   await writeFile(join(process.cwd(), "dist/electron-markdown-preview.png"), (await window.webContents.capturePage()).toPNG())
+
+  const jumpSession = "message-jump-rail-session"
+  const longParagraph = (label) => Array.from({ length: 14 }, (_, i) => `${label} 第 ${i + 1} 段正文内容，用于拉开滚动容器高度以便验证快速跳转。`).join("\n\n")
+  const jumpEvents = [
+    { type: "turn/start", turn: 1, model },
+    { type: "user/message", turn: 1, message: { id: "jump-u1", role: "user", content: [{ type: "text", text: "第一条用户消息：了解项目结构" }] } },
+    { type: "assistant/block_end", turn: 1, step: 1, blockId: "j1", index: 0, block: { type: "text", text: "**Minou** 是一个本地运行的 Coding Agent 应用。\n\n" + longParagraph("首轮回答") } },
+    { type: "assistant/message", turn: 1, step: 1, model, message: { id: "jump-a1", role: "assistant" } },
+    { type: "turn/end", turn: 1, reason: "completed" },
+    { type: "turn/start", turn: 2, model },
+    { type: "user/message", turn: 2, message: { id: "jump-u2", role: "user", content: [{ type: "text", text: "第二条用户消息：中途停止" }] } },
+    { type: "assistant/block_end", turn: 2, step: 1, blockId: "j2", index: 0, block: { type: "text", text: "中断前的半截输出" } },
+    { type: "assistant/message", turn: 2, step: 1, model, message: { id: "jump-a2", role: "assistant" } },
+    { type: "turn/end", turn: 2, reason: "stopped" },
+    { type: "turn/start", turn: 3, model },
+    { type: "user/message", turn: 3, origin: "team_issue", message: { id: "jump-u3", role: "user", content: [{ type: "text", text: "第三条消息：团队协作通知" }] } },
+    { type: "assistant/block_end", turn: 3, step: 1, blockId: "j3", index: 0, block: { type: "text", text: "协作任务已处理完成。\n\n" + longParagraph("第三轮回答") } },
+    { type: "assistant/message", turn: 3, step: 1, model, message: { id: "jump-a3", role: "assistant" } },
+    { type: "turn/end", turn: 3, reason: "completed" },
+    { type: "turn/start", turn: 4, model },
+    { type: "user/message", turn: 4, message: { id: "jump-u4", role: "user", content: [{ type: "text", text: "第四条用户消息：尚在运行中" }] } },
+    { type: "assistant/block_end", turn: 4, step: 1, blockId: "j4", index: 0, block: { type: "text", text: "运行中的临时正文" } },
+  ].map((item, index) => ({ ...item, eventId: `${jumpSession}-${index + 1}`, sessionId: jumpSession, seq: index + 1, createdAt: "2026-10-08T00:00:00.000Z" }))
+  historyFixtures.set(jumpSession, {
+    projectId: "default", sessionId: jumpSession, kind: "ordinary", events: jumpEvents, streamEvents: [], latestSeq: jumpEvents.length,
+    summary: { sessionId: jumpSession, name: "快速跳转验证", updatedAt: "2026-10-08T00:00:00.000Z" },
+    control: { revision: 1, throughSeq: jumpEvents.length, currentModel: model, sandboxMode: "sandbox-full-access", phase: "running", currentTurn: 4, pendingMessages: [], discardedMessages: [] },
+  })
+  window.setContentSize(1200, 800)
+  await until(() => evaluate("innerWidth === 1200"))
+  await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, jumpSession)))
+  await until(() => evaluate("document.querySelectorAll('.message-jump-tick').length === 4"))
+  await until(() => evaluate("document.querySelector('.chat-scroll').scrollHeight > document.querySelector('.chat-scroll').clientHeight + 200"))
+  assert.equal(await evaluate("document.querySelector('.chat-scroll').scrollWidth <= document.querySelector('.chat-scroll').clientWidth"), true, "快速跳转条不导致滚动区横向溢出")
+  /** 滚到底部验证最后一条消息高亮，再通过点击首条刻度验证跳回顶部。 */
+  await evaluate("const s = document.querySelector('.chat-scroll'); s.scrollTop = s.scrollHeight")
+  await until(() => evaluate("document.querySelector('.message-jump-tick[data-active=\"true\"]')?.dataset.jumpEventId === 'message-jump-rail-session-17'"))
+
+  /** 悬浮首条刻度：通过真实鼠标移动验证波浪渐进宽度与预览卡片内容（含 Markdown 去标记后的 finalAnswer）。 */
+  const moveToTick = async (index) => {
+    const point = await evaluate(`(() => { const rect = document.querySelectorAll('.message-jump-tick')[${index}].getBoundingClientRect(); return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) } })()`)
+    window.webContents.sendInputEvent({ type: "mouseMove", ...point })
+  }
+  await moveToTick(0)
+  await until(() => evaluate("document.querySelector('.message-jump-preview')?.dataset.previewEventId === 'message-jump-rail-session-2'"))
+  const firstHover = await evaluate(`(() => {
+    const widths = [...document.querySelectorAll('.message-jump-bar')].map(node => parseFloat(node.style.getPropertyValue('--tick-width')))
+    return {
+      widths,
+      user: document.querySelector('.message-jump-preview-user')?.textContent,
+      answer: document.querySelector('.message-jump-preview-answer')?.textContent,
+    }
+  })()`)
+  assert.equal(firstHover.user, "第一条用户消息：了解项目结构")
+  assert.match(firstHover.answer, /^Minou 是一个本地运行的 Coding Agent 应用。/)
+  assert.ok(firstHover.widths[0] > firstHover.widths[1] && firstHover.widths[1] > firstHover.widths[2] && firstHover.widths[2] > firstHover.widths[3], "悬浮时波浪刻度按距离递减: " + JSON.stringify(firstHover.widths))
+  await copyScreenshot("message-jump-rail-light")
+
+  /** 悬浮中断轮次和运行中轮次：仅显示用户消息，不显示 finalAnswer。 */
+  await moveToTick(1)
+  await until(() => evaluate("document.querySelector('.message-jump-preview')?.dataset.previewEventId === 'message-jump-rail-session-7'"))
+  assert.equal(await evaluate("document.querySelector('.message-jump-preview-user')?.textContent"), "第二条用户消息：中途停止")
+  assert.equal(await evaluate("document.querySelector('.message-jump-preview-answer')"), null, "stopped 轮次不显示回答预览")
+
+  await moveToTick(3)
+  await until(() => evaluate("document.querySelector('.message-jump-preview')?.dataset.previewEventId === 'message-jump-rail-session-17'"))
+  assert.equal(await evaluate("document.querySelector('.message-jump-preview-answer')"), null, "未完成轮次不显示回答预览")
+
+  /** 点击首条刻度：跳转到第一条用户消息并更新高亮与回到底部入口。 */
+  await evaluate("document.querySelectorAll('.message-jump-tick')[0].click()")
+  await until(() => evaluate("document.querySelector('.chat-scroll').scrollTop < 60 && document.querySelector('.message-jump-tick[data-active=\"true\"]')?.dataset.jumpEventId === 'message-jump-rail-session-2'"))
+  assert.equal(await evaluate("Boolean(document.querySelector('.scroll-to-bottom'))"), true, "向上跳转后暂停底部跟随并显示回到底部按钮")
+
+  /** 移出索引条关闭预览，键盘方向键与 Escape 可用。 */
+  window.webContents.sendInputEvent({ type: "mouseMove", x: 100, y: 100 })
+  await until(() => evaluate("document.querySelector('.message-jump-preview') === null"))
+  window.webContents.focus()
+  await evaluate("document.querySelectorAll('.message-jump-tick')[0].focus()")
+  await until(() => evaluate("document.querySelector('.message-jump-preview')?.dataset.previewEventId === 'message-jump-rail-session-2'"))
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))")
+  await until(() => evaluate("document.querySelector('.message-jump-preview')?.dataset.previewEventId === 'message-jump-rail-session-7'"))
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+  await until(() => evaluate("document.querySelector('.message-jump-preview') === null"))
+
+  /** 深色主题截图与窄窗自动隐藏验证。 */
+  await evaluate("document.querySelector('[aria-label=\"切换深色外观\"]')?.click()")
+  await until(() => evaluate("document.documentElement.dataset.theme === 'dark'"))
+  await moveToTick(2)
+  await until(() => evaluate("document.querySelector('.message-jump-preview')?.dataset.previewEventId === 'message-jump-rail-session-12'"))
+  await copyScreenshot("message-jump-rail-dark")
+  window.webContents.sendInputEvent({ type: "mouseMove", x: 100, y: 100 })
+  await until(() => evaluate("document.querySelector('.message-jump-preview') === null"))
+  window.setContentSize(640, 760)
+  await until(() => evaluate("innerWidth === 640 && getComputedStyle(document.querySelector('.message-jump-rail')).display === 'none'"))
+  window.setContentSize(1200, 800)
+  await until(() => evaluate("innerWidth === 1200 && getComputedStyle(document.querySelector('.message-jump-rail')).display !== 'none'"))
+  await evaluate("document.querySelector('[aria-label=\"切换浅色外观\"]')?.click()")
+  await until(() => evaluate("document.documentElement.dataset.theme === 'light'"))
+  console.log("快速跳转索引条：显示阈值、波浪悬浮、预览内容、点击跳转、键盘导航与窄窗隐藏通过")
   await evaluate("location.hash = " + JSON.stringify(route))
   await until(() => evaluate(`document.querySelectorAll('.turn-process').length === 3`))
   assert.equal(historyQueries, beforeReturn, "终态展示夹具与返回已有对话均应命中缓存")

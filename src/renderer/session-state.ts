@@ -1,7 +1,7 @@
 /** 工作区生命周期内的原始事件缓存与纯展示投影，不保存凭据或模型 Adapter。 */
 import type { JSONContent } from "@tiptap/core"
 import type { AssistantContentBlock, ModelTextBlock } from "../../runtime/model/src/types.ts"
-import type { SessionEvent, SessionLiveEvent } from "../../runtime/session/src/events.ts"
+import type { SessionEvent, SessionLiveEvent, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { isUpdatePlanParams, type PlanStep } from "../../runtime/tools/src/plan/types.ts"
 import type { MinouPreloadApi, SessionControl, SessionData, SessionKind, SessionSummary, SessionUpdate } from "../preload/session-api.ts"
 
@@ -575,4 +575,108 @@ export function projectSessionEvents(events: readonly SessionLiveEvent[]): ChatD
     }
   }
   return display
+}
+
+/** 对话侧边快速跳转索引条中的单条用户消息条目。 */
+export interface MessageJumpItem {
+  /** 对应 `user/message` 事件的唯一身份，用于稳定 key 与 DOM 定位。 */
+  eventId: string
+  /** 该用户消息所属的 Turn 编号。 */
+  turn: number
+  /** 用于悬浮预览展示的用户消息纯文本摘要；有效文件引用替换为文件名。 */
+  userText: string
+  /** 所属 Turn 正常完成时的最终回答纯文本摘要；未完成、中断、出错或无正文时省略。 */
+  finalAnswerText?: string
+}
+
+/**
+ * 在不拆分 Unicode 代理对的前提下截断文本并追加省略号。
+ * @param text 已规整空白的输入文本。
+ * @param maxLength 允许保留的最大 UTF-16 单元数（不含省略号）。
+ * @returns 不超过限制长度的文本。
+ */
+function truncatePreviewText(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text
+  let end = maxLength
+  const code = text.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end--
+  return text.slice(0, end).trimEnd() + "…"
+}
+
+/**
+ * 将用户消息正文及其结构化文件引用整理为紧凑的预览纯文本。
+ * @param message `user/message` 事件中的用户消息内容。
+ * @param projectId 当前对话所属项目 ID，用于校验文件引用归属。
+ * @param maxLength 摘要最大字符数，默认 240。
+ * @returns 单段紧凑文本；消息仅含空白时返回空字符串。
+ */
+export function formatUserMessagePreview(message: UserMessageContent, projectId: string, maxLength = 240): string {
+  const raw = message.content.map((block) => block.text).join("\n")
+  let end = 0
+  let resolved = ""
+  for (const file of message.fileReferences ?? []) {
+    if (file.projectId !== projectId || file.offset < end || !raw.startsWith(file.absolutePath, file.offset)) continue
+    resolved += raw.slice(end, file.offset) + file.name
+    end = file.offset + file.absolutePath.length
+  }
+  resolved += raw.slice(end)
+  const normalized = resolved.replace(/\s+/g, " ").trim()
+  return truncatePreviewText(normalized, maxLength)
+}
+
+/**
+ * 将最终回答的 Markdown 文本转为适合悬浮卡片阅读的紧凑纯文本摘要。
+ * @param markdown 权威最终回答的原始 Markdown 文本。
+ * @param maxLength 摘要最大字符数，默认 280。
+ * @returns 去除常见 Markdown 标记后的紧凑纯文本；无可读内容时返回空字符串。
+ */
+export function plainMarkdownPreview(markdown: string, maxLength = 280): string {
+  const stripped = markdown
+    .replace(/^```[^\n]*\n?/gm, "")
+    .replace(/^~~~[^\n]*\n?/gm, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/gm, "")
+    .replace(/^\s*(?:[-*_]\s*){3,}$/gm, "")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "$1")
+    .replace(/\|/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  return truncatePreviewText(stripped, maxLength)
+}
+
+/**
+ * 从会话展示投影派生侧边快速跳转目录。
+ * 每条 `user/message`（包含协作通知）对应一条索引；仅所属 Turn 已正常完成（`completed`）
+ * 且包含非空 `finalAnswer` 时才附带回答预览。不修改输入投影数组。
+ * @param blocks `projectSessionEvents()` 生成的当前对话展示投影。
+ * @param projectId 当前对话所属项目 ID，用于将文件引用替换为短文件名。
+ * @returns 按展示顺序排列的快速跳转条目列表。
+ */
+export function buildMessageJumpItems(blocks: readonly ChatDisplay[], projectId: string): MessageJumpItem[] {
+  const finalAnswerByTurn = new Map<number, string>()
+  for (const block of blocks) {
+    if (block.kind !== "completed-turn" || block.reason !== "completed" || block.finalAnswer.length === 0) continue
+    const summary = plainMarkdownPreview(block.finalAnswer.map((content) => content.text).join("\n\n"))
+    if (summary) finalAnswerByTurn.set(block.turn, summary)
+  }
+  const items: MessageJumpItem[] = []
+  for (const block of blocks) {
+    if (block.kind !== "event" || block.event.type !== "user/message") continue
+    const finalAnswerText = finalAnswerByTurn.get(block.event.turn)
+    items.push({
+      eventId: block.event.eventId,
+      turn: block.event.turn,
+      userText: formatUserMessagePreview(block.event.message, projectId),
+      ...(finalAnswerText ? { finalAnswerText } : {}),
+    })
+  }
+  return items
 }

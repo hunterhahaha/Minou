@@ -4,8 +4,11 @@ import { serializeComposerMessage } from "../../src/renderer/composer-message.ts
 import {
   WorkspaceSessionState,
   activeTurnStartedAt,
+  buildMessageJumpItems,
   formatTurnDuration,
+  formatUserMessagePreview,
   mergeSessionEvents,
+  plainMarkdownPreview,
   projectSessionEvents,
   sessionKey,
   throughSeq,
@@ -453,6 +456,54 @@ async function testTurnDurationsAndTimers(): Promise<void> {
   state.dispose()
 }
 
+/** 验证侧边快速跳转索引派生、Markdown 摘要清洗与文件引用短名替换。 */
+function testMessageJumpItems(): void {
+  const filePath = "G:\\repo\\src\\main.ts"
+  const rawEvents: SessionEvent[] = [
+    event(1, { type: "turn/start", turn: 1, model }),
+    event(2, {
+      type: "user/message",
+      turn: 1,
+      message: {
+        id: "u1",
+        role: "user",
+        content: [{ type: "text", text: `检查 ${filePath}\n\n并给出总结` }],
+        fileReferences: [{ projectId: "default", directoryPath: "G:\\repo", relativePath: "src/main.ts", absolutePath: filePath, name: "main.ts", offset: 3 }],
+      },
+    }),
+    event(3, { type: "assistant/block_end", turn: 1, step: 1, blockId: "t1", index: 0, block: { type: "text", text: "## 结论\n\n**Minou** 支持 [文档](https://example.com) 与 `foo_bar`。" } }),
+    event(4, { type: "assistant/message", turn: 1, step: 1, model, message: { id: "a1", role: "assistant" } }),
+    event(5, { type: "turn/end", turn: 1, reason: "completed" }),
+    event(6, { type: "turn/start", turn: 2, model }),
+    event(7, { type: "user/message", turn: 2, message: { id: "u2", role: "user", content: [{ type: "text", text: "中断的提问" }] } }),
+    event(8, { type: "assistant/block_end", turn: 2, step: 1, blockId: "t2", index: 0, block: { type: "text", text: "未完成的中间输出" } }),
+    event(9, { type: "assistant/message", turn: 2, step: 1, model, message: { id: "a2", role: "assistant" } }),
+    event(10, { type: "turn/end", turn: 2, reason: "stopped" }),
+    event(11, { type: "turn/start", turn: 3, model }),
+    event(12, { type: "user/message", turn: 3, origin: "team_issue", message: { id: "u3", role: "user", content: [{ type: "text", text: "协作任务通知" }] } }),
+    event(13, { type: "assistant/block_end", turn: 3, step: 1, blockId: "t3", index: 0, block: { type: "text", text: "收到，已完成处理。" } }),
+    event(14, { type: "assistant/message", turn: 3, step: 1, model, message: { id: "a3", role: "assistant" } }),
+    event(15, { type: "turn/end", turn: 3, reason: "completed" }),
+    event(16, { type: "turn/start", turn: 4, model }),
+    event(17, { type: "user/message", turn: 4, message: { id: "u4", role: "user", content: [{ type: "text", text: "正在运行的问题" }] } }),
+    event(18, { type: "assistant/block_end", turn: 4, step: 1, blockId: "t4", index: 0, block: { type: "text", text: "仍在生成中" } }),
+  ]
+  const items = buildMessageJumpItems(projectSessionEvents(rawEvents), "default")
+  assert.deepEqual(items, [
+    { eventId: "s2", turn: 1, userText: "检查 main.ts 并给出总结", finalAnswerText: "结论 Minou 支持 文档 与 foo_bar。" },
+    { eventId: "s7", turn: 2, userText: "中断的提问" },
+    { eventId: "s12", turn: 3, userText: "协作任务通知", finalAnswerText: "收到，已完成处理。" },
+    { eventId: "s17", turn: 4, userText: "正在运行的问题" },
+  ])
+  assert.equal(formatUserMessagePreview({
+    content: [{ type: "text", text: `查看 ${filePath}` }],
+    fileReferences: [{ projectId: "other-project", directoryPath: "G:\\repo", relativePath: "src/main.ts", absolutePath: filePath, name: "main.ts", offset: 3 }],
+  }, "default"), `查看 ${filePath}`, "跨项目文件引用不会被错误替换")
+  assert.equal(plainMarkdownPreview("~~~ts\nconst a = 1\n~~~\n\n> 引用 **强调** ![图](https://a/b.png)\n- [x] 列表项"), "const a = 1 引用 强调 图 列表项")
+  const emoji = "😀".repeat(6)
+  assert.equal(plainMarkdownPreview(emoji, 5), "😀😀…", "截断不得拆分 Unicode 代理对")
+}
+
 /**
  * @returns 当前缓存模块验证结束。
  */
@@ -464,6 +515,7 @@ async function main(): Promise<void> {
   testProjection()
   testEmptyThinking()
   testCompletedTurns()
+  testMessageJumpItems()
   const summary = event(4, { type: "summary/end", summaryId: "summary-1", turn: 1, fromEventSeq: 2, throughEventSeq: 2, summary: "compressed",
     baseline: { mcp: [], agentsmd: { path: "G:/AGENTS.md", hash: "h", content: "rules" }, memorymd: { path: "G:/MEMORY.md", hash: "m", content: "" }, skills: { content: "", entries: [], descriptions: {} } } })
   const started = event(3, { type: "summary/start", summaryId: "summary-1", turn: 1, fromEventSeq: 2, throughEventSeq: 2 })
