@@ -164,25 +164,15 @@ type ToolResultEvent = Extract<SessionEvent, { type: "tool/result" }>
  * @returns 仅供本次页面渲染使用的关联键。
  */
 function toolDisplayKey(turn: number, step: number, toolCallId: string): string { return JSON.stringify([turn, step, toolCallId]) }
-/** 单项已完成审批在所属工具详情中显示的决定和原因。 */
-type ToolApproval = {
-  /** 对应审批 ID，用于保持同一工具下各项审批的顺序和身份。 */
-  id: string
-  /** 审批事件记录的实际决定。 */
-  decision: ApprovalDecision
-  /** 审批请求提供的原因。 */
-  reason?: string
-  /** 权限工具逐项申请的访问范围。 */
-  target?: string
-}
-
-/** 审批决定在工具详情中的展示文字。 */
-const toolApprovalLabels: Record<ApprovalDecision, string> = {
-  approved: "审批已批准",
-  approved_and_persist: "审批已批准并选择保存规则",
-  approved_and_persist_server: "审批已批准并选择保存规则",
-  denied: "审批已拒绝",
-  cancelled: "审批已取消",
+/**
+ * 合并工具输出和未包含在输出中的错误信息，统一显示在结果框中。
+ * @param result 已保存的工具结果。
+ * @returns 原始输出，必要时附上错误信息。
+ */
+function toolResultText(result: ToolResultEvent["result"]): string {
+  const text = result.content.filter((content) => content.type === "text").map((content) => content.text).join("\n\n")
+  if (result.status !== "error" || text.includes(result.error.message)) return text
+  return text ? text + "\n\n" + result.error.message : result.error.message
 }
 
 /**
@@ -254,8 +244,8 @@ function ShellOutput({ text }: { text: string }) {
 interface ToolDisplayContext {
   /** 唯一配对的工具结果。 */
   toolResult?: ToolResultEvent
-  /** 已完成审批。 */
-  approvals?: ToolApproval[]
+  /** 用于工具摘要的最后一项审批决定。 */
+  approval?: ApprovalDecision
   /** 调用当时已知的 MCP 身份。 */
   remote?: string
   /** 本次发现调用实际加载的工具。 */
@@ -265,17 +255,17 @@ interface ToolDisplayContext {
 }
 /**
  * 渲染正文、思考和工具详情。Shell 与终端交互共用输入原文及输出预览。
- * @param props Assistant 内容块、对应工具结果和审批记录，以及网页打开回调。
+ * @param props Assistant 内容块、对应工具结果和审批决定，以及网页打开回调。
  * @returns Markdown 正文或思考/工具展开区域；结果不创建独立展开入口。
  */
-function AssistantBlock({ block, toolResult, approvals, remote, loadedTools, openTurnDiff, onOpenWeb }: ToolDisplayContext & { block: AssistantContentBlock; onOpenWeb: SessionPageProps["onOpenWeb"] }) {
+function AssistantBlock({ block, toolResult, approval, remote, loadedTools, openTurnDiff, onOpenWeb }: ToolDisplayContext & { block: AssistantContentBlock; onOpenWeb: SessionPageProps["onOpenWeb"] }) {
   if (block.type === "text") return <div className="assistant-text"><TranscriptMarkdown text={block.text} onOpenWeb={onOpenWeb} /></div>
   if (block.type === "thinking") return <details className="chat-detail thinking-detail"><summary><IconBrain size={15} />思考过程</summary><pre className="process-content"><code className="language-text">{block.text}</code></pre></details>
-  const { action, target, title, status, Icon, terminalInput } = describeTool(block, toolResult, approvals?.at(-1)?.decision, remote)
+  const { action, target, title, status, Icon, terminalInput } = describeTool(block, toolResult, approval, remote)
   const shell = terminalInput !== undefined
   const fields = toolRecord(block.arguments)
   const compact = block.name === "ask_user" || block.name === "update_plan"
-  const output = toolResult?.result.content.filter((content) => content.type === "text").map((content) => content.text).join("\n\n") ?? ""
+  const output = toolResult ? toolResultText(toolResult.result) : ""
   // Shell 在已结束的输出末尾附加 exit 行，溢出时再附加文件路径和续读提示。
   const exitCode = shell && toolResult?.result.status === "success"
     ? /\nexit (-?\d+)(?:\n完整输出：[^\r\n]+\n请使用 shell 从字节偏移 \d+ 继续读取。)?\s*$/.exec(output)?.[1]
@@ -292,10 +282,6 @@ function AssistantBlock({ block, toolResult, approvals, remote, loadedTools, ope
       <div className="tool-section-label">调用参数</div>
       <pre className="process-content"><code className="language-text">{printable(block.arguments)}</code></pre>
     </>}
-    {approvals?.map(({ id, decision, reason, target }) => <div key={id} className="tool-approval" data-approval-id={id}>
-      <div className="tool-section-label">{toolApprovalLabels[decision]}{target && " · " + target}</div>
-      {reason && <p>{reason}</p>}
-    </div>)}
     {openTurnDiff && <button type="button" className="tool-result-link" onClick={openTurnDiff}>查看本轮文件变更</button>}
     {toolResult && <>
       {shell ? output && <ShellOutput text={output} /> : <>
@@ -304,7 +290,6 @@ function AssistantBlock({ block, toolResult, approvals, remote, loadedTools, ope
           <StructuredToolResult name={block.name} fields={fields} text={output} loadedTools={loadedTools} onOpenWeb={onOpenWeb} /> :
           <pre className="process-content tool-result-content"><code className="language-text">{output}</code></pre>}
       </>}
-      {toolResult.result.status === "error" && <p className="chat-error">{toolResult.result.error.message}</p>}
     </>}
   </details>
 }
@@ -413,19 +398,14 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     else toolResults.set(identity, null)
   }
   const approvalRequests = new Map(events.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
-  const toolApprovals = new Map<string, ToolApproval[]>()
+  const toolApprovals = new Map<string, ApprovalDecision>()
   for (const event of events) {
     if (event.type !== "approval/result") continue
     const request = approvalRequests.get(event.approvalId)
     if (!request) continue
     const identity = toolDisplayKey(request.turn, request.step, request.toolCallId)
     if (toolCallCounts.get(identity) !== 1) continue
-    const approvals = toolApprovals.get(identity) ?? []
-    const fields = request.toolName === "request_permissions" ? toolRecord(request.arguments) : {}
-    const target = fields.type === "network" ? "网络访问" : typeof fields.path === "string"
-      ? (fields.type === "write" ? "写入 " : "读取 ") + fields.path : undefined
-    approvals.push({ id: event.approvalId, decision: event.decision, reason: request.reason, target })
-    toolApprovals.set(identity, approvals)
+    toolApprovals.set(identity, event.decision)
   }
   const activeMcpTools = new Map<string, string>()
   const mcpCalls = new Map<string, string>()
@@ -467,7 +447,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     const path = output?.split("\n", 1)[0]
     const file = (block.name === "write" || block.name === "edit") && toolResult?.result.status === "success"
       ? changes?.files.find((change) => change.path === path) : undefined
-    return { toolResult, approvals: toolApprovals.get(identity), remote: mcpCalls.get(identity),
+    return { toolResult, approval: toolApprovals.get(identity), remote: mcpCalls.get(identity),
       loadedTools: toolResult ? loadedToolsByCall.get(toolResult.toolCallEventId) : undefined,
       openTurnDiff: changes && file ? () => onOpenDiff(changes.eventId, file) : undefined }
   }
@@ -560,8 +540,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     }
     if (event.type === "app/error") return <p className="chat-error" role="alert">{event.error.message}</p>
     if (event.type === "tool/result") return <details className="chat-detail"><summary>工具结果 · {event.result.status === "success" ? "完成" : "失败"}</summary>
-      <pre className="process-content"><code className="language-text">{event.result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n\n")}</code></pre>
-      {event.result.status === "error" && <p className="chat-error">{event.result.error.message}</p>}
+      <pre className="process-content"><code className="language-text">{toolResultText(event.result)}</code></pre>
     </details>
     if (event.type === "turn/file_changes" && event.files.length > 0) return <div className="turn-file-changes" aria-label="本轮变更文件">
       <div className="turn-file-changes-heading">
@@ -640,7 +619,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
           flushRun()
           rows.push(node)
         } else {
-          run.push({ id, label: block.type === "thinking" ? "思考" : describeTool(block, context.toolResult, context.approvals?.at(-1)?.decision, context.remote).count, node })
+          run.push({ id, label: block.type === "thinking" ? "思考" : describeTool(block, context.toolResult, context.approval, context.remote).count, node })
         }
       })
     }

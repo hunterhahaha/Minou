@@ -224,7 +224,7 @@
 .tool-result-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .shell-detail { --shell-command-text: #98411f; }
 :root[data-theme="dark"] .shell-detail { --shell-command-text: #e2a68b; }
-.shell-detail > :is(.shell-command, .shell-output, .shell-output-toggle, .tool-approval, .chat-error) { margin-inline-start: 26px; }
+.shell-detail > :is(.shell-command, .shell-output, .shell-output-toggle) { margin-inline-start: 26px; }
 .shell-detail > :is(.shell-command, .shell-output) { border: 1px solid var(--border); border-radius: var(--radius-control); margin-block: 4px 6px; }
 .shell-command { color: var(--shell-command-text); }
 .shell-output { max-height: 320px; }
