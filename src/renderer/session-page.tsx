@@ -349,8 +349,9 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     followsRef.current = container.scrollHeight - targetTop - container.clientHeight < 100
     setShowScrollToBottom(!followsRef.current)
     setActiveJumpEventId(eventId)
-    const reducedMotion = typeof window !== "undefined" && typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    const reducedMotion = (typeof document !== "undefined" && document.documentElement.dataset.reducedMotion === "reduce")
+      || (typeof window !== "undefined" && typeof window.matchMedia === "function"
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
     container.scrollTo({ top: targetTop, behavior: reducedMotion ? "auto" : "smooth" })
   }, [])
   useEffect(() => { followsRef.current = true; setShowScrollToBottom(false); endRef.current?.scrollIntoView() }, [key])

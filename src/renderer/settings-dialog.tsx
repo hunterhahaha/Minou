@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { IconAlertCircle, IconArrowLeft, IconCheck, IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPlugConnected, IconPlus, IconSearch, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
+import { IconAlertCircle, IconArrowLeft, IconCheck, IconChevronRight, IconCpu, IconDeviceDesktop, IconHelpCircle, IconMenu2, IconPalette, IconPlugConnected, IconPlus, IconSearch, IconShield, IconTerminal2, IconSparkles, IconUsers, IconX } from "@tabler/icons-react"
 import { useDialogFocus } from "./dialog-focus.tsx"
 
 import type {
@@ -21,6 +21,8 @@ import { WebSearchSettings } from "./web-search-settings.tsx"
 import { SkillSettings } from "./skill-settings.tsx"
 import type { SkillSettingsProps } from "./skill-settings.tsx"
 import { DesktopSettings } from "./desktop-settings.tsx"
+import { AppearanceSettings } from "./appearance-settings.tsx"
+import type { AppearanceConfig } from "./appearance.ts"
 import { TeamSettings } from "./team-settings.tsx"
 import { ShellSettings } from "./shell-settings.tsx"
 import { MxcSettings } from "./mxc-settings.tsx"
@@ -31,6 +33,7 @@ const settingsNavGroups = [
     label: "应用",
     items: [
       { id: "general", label: "通用", Icon: IconDeviceDesktop },
+      { id: "appearance", label: "外观", Icon: IconPalette },
       { id: "team", label: "团队协作", Icon: IconUsers },
     ],
   },
@@ -65,6 +68,12 @@ interface SettingsDialogProps extends Omit<SkillSettingsProps, "onBusyChange"> {
   onClose: () => void
   /** 将完整 Provider 列表同步到工作区模型选择器。 */
   onProvidersChange: (providers: ProviderSummary[]) => void
+  /** 当前工作区外观配置。 */
+  appearance: AppearanceConfig
+  /** 当前实际生效的明暗主题。 */
+  effectiveTheme: "light" | "dark"
+  /** 更新工作区外观配置。 */
+  onAppearanceChange: (next: AppearanceConfig) => void
 }
 
 /** 新建表单中尚未持久化的模型行。 */
@@ -303,7 +312,7 @@ function isHttpURL(value: string): boolean {
  * @param props 返回对话及同步回调，以及工作区持有的项目摘要和技能缓存。
  * @returns 设置页面。
  */
-export function SettingsDialog({ initialSection = "models", titlebarTarget, onClose, onProvidersChange, projects, onReloadProjects, skillsByScope, onSkillsChange }: SettingsDialogProps) {
+export function SettingsDialog({ initialSection = "models", titlebarTarget, onClose, onProvidersChange, appearance, effectiveTheme, onAppearanceChange, projects, onReloadProjects, skillsByScope, onSkillsChange }: SettingsDialogProps) {
   const [section, setSection] = useState(initialSection)
   const dialogRef = useRef<HTMLElement>(null)
   const [navigationOpen, setNavigationOpen] = useState(false)
@@ -630,6 +639,7 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
           </>}
         </section>}
         {section === "general" && <DesktopSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
+        {section === "appearance" && <AppearanceSettings config={appearance} effectiveTheme={effectiveTheme} onChange={onAppearanceChange} onNotify={notify} />}
         {section === "team" && <TeamSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "shell" && <ShellSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "mxc" && <MxcSettings onBusyChange={handleCreatingChange} onNotify={notify} />}

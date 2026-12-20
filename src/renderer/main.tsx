@@ -2,6 +2,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useSidebarLayout } from "./sidebar-layout.tsx"
 import { BrowserWorkspace, TagManager } from "./chat-browser.tsx"
+import {
+  applyAppearanceToRoot,
+  loadAppearanceConfig,
+  resolveEffectiveTheme,
+  saveAppearanceConfig,
+  type AppearanceConfig,
+} from "./appearance.ts"
 import { createPortal } from "react-dom"
 import { createRoot } from "react-dom/client"
 import { HashRouter, Navigate, Outlet, Route, Routes, useMatch, useNavigate, useParams, useOutletContext, useSearchParams } from "react-router"
@@ -532,10 +539,24 @@ function Workspace() {
     return () => viewport.removeEventListener("change", update)
   }, [])
   const [searchOpen, setSearchOpen] = useState(false)
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    try { return localStorage.getItem("minou.appearance") === "dark" ? "dark" : "light" }
-    catch { return "light" }
+  const [systemDark, setSystemDark] = useState(() => {
+    try { return window.matchMedia("(prefers-color-scheme: dark)").matches }
+    catch { return false }
   })
+  const [appearance, setAppearance] = useState<AppearanceConfig>(() => {
+    try { return loadAppearanceConfig(window.localStorage) }
+    catch { return loadAppearanceConfig(null) }
+  })
+  const theme = resolveEffectiveTheme(appearance.themeMode, systemDark)
+  useEffect(() => {
+    let media: MediaQueryList | null = null
+    try { media = window.matchMedia("(prefers-color-scheme: dark)") }
+    catch { return }
+    const update = () => setSystemDark(media.matches)
+    update()
+    media.addEventListener("change", update)
+    return () => media.removeEventListener("change", update)
+  }, [])
   const projectDialogRef = useRef<HTMLElement>(null)
   useDialogFocus(projectDialogRef, projectDialogOpen)
   /** 技能列表只在查看时读取，弹窗卸载和工作区路由切换均保留字典。 */
@@ -883,10 +904,14 @@ function Workspace() {
     void Promise.allSettled([loadProjects(), loadDefaultSessions(), loadProviders()])
   }, [])
 
+  useLayoutEffect(() => {
+    applyAppearanceToRoot(document.documentElement, appearance, theme)
+  }, [appearance, theme])
+
   useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    try { localStorage.setItem("minou.appearance", theme) } catch { /** 存储不可用时主题仍在本次窗口内生效。 */ }
-  }, [theme])
+    try { saveAppearanceConfig(appearance, theme, window.localStorage) }
+    catch { /** 存储不可用时外观仍在本次窗口内生效。 */ }
+  }, [appearance, theme])
 
   useEffect(() => {
     /**
@@ -1287,7 +1312,7 @@ function Workspace() {
         </nav>
         <div className="sidebar-footer">
           <button className="sidebar-settings" type="button" aria-label="设置" title="设置 · Ctrl ," onClick={() => openSettingsDialog()}><IconAdjustmentsHorizontal size={17} stroke={1.6} aria-hidden="true" /><span>设置</span></button>
-          <button className="sidebar-theme" type="button" aria-label={theme === "light" ? "切换深色外观" : "切换浅色外观"} title={theme === "light" ? "深色外观" : "浅色外观"} onClick={() => setTheme((current) => current === "light" ? "dark" : "light")}>{theme === "light" ? <IconMoon size={17} stroke={1.6} aria-hidden="true" /> : <IconSun size={17} stroke={1.6} aria-hidden="true" />}</button>
+          <button className="sidebar-theme" type="button" aria-label={theme === "light" ? "切换深色外观" : "切换浅色外观"} title={theme === "light" ? "深色外观" : "浅色外观"} onClick={() => setAppearance((current) => ({ ...current, themeMode: theme === "light" ? "dark" : "light" }))}>{theme === "light" ? <IconMoon size={17} stroke={1.6} aria-hidden="true" /> : <IconSun size={17} stroke={1.6} aria-hidden="true" />}</button>
         </div>
       </aside>}
       {sidebarOpen && !sidebar.compact && <div className="workspace-divider" role="separator" tabIndex={0}
@@ -1334,7 +1359,7 @@ function Workspace() {
                 aria-haspopup="dialog" onClick={() => setTeamMembersRouter(browserOwner)}><IconUsers size={17} aria-hidden="true" /></button>}
               {!sidebarOpen && <>
                 <button className="settings-icon-button" type="button" aria-label="设置" title="设置 · Ctrl ," onClick={() => openSettingsDialog()}><IconAdjustmentsHorizontal size={17} stroke={1.6} aria-hidden="true" /></button>
-                <button className="settings-icon-button" type="button" aria-label={theme === "light" ? "切换深色外观" : "切换浅色外观"} title={theme === "light" ? "深色外观" : "浅色外观"} onClick={() => setTheme((current) => current === "light" ? "dark" : "light")}>{theme === "light" ? <IconMoon size={17} stroke={1.6} aria-hidden="true" /> : <IconSun size={17} stroke={1.6} aria-hidden="true" />}</button>
+                <button className="settings-icon-button" type="button" aria-label={theme === "light" ? "切换深色外观" : "切换浅色外观"} title={theme === "light" ? "深色外观" : "浅色外观"} onClick={() => setAppearance((current) => ({ ...current, themeMode: theme === "light" ? "dark" : "light" }))}>{theme === "light" ? <IconMoon size={17} stroke={1.6} aria-hidden="true" /> : <IconSun size={17} stroke={1.6} aria-hidden="true" />}</button>
               </>}<button className="settings-icon-button" type="button" aria-label="在当前空间新建聊天" title="在当前空间新建聊天" onClick={() => focusNewChatComposer(groupId === "default" ? undefined : groupId, "chat")}><IconPlus size={17} stroke={1.6} aria-hidden="true" /></button>
               <button className="settings-icon-button browser-toggle" type="button" aria-expanded={browserExpanded} aria-controls="chat-browser-pane"
                 aria-label={browserExpanded ? "收起内置浏览器" : "展开内置浏览器"} title={browserExpanded ? "收起内置浏览器" : "展开内置浏览器"}
@@ -1632,6 +1657,9 @@ function Workspace() {
       titlebarTarget={settingsCompact ? settingsTitlebar.current : null}
       onClose={closeSettingsDialog}
       onProvidersChange={(value) => setProviders({ status: "ready", value })}
+      appearance={appearance}
+      effectiveTheme={theme}
+      onAppearanceChange={setAppearance}
       projects={projects}
       onReloadProjects={() => { void loadProjects() }}
       skillsByScope={skillsByScope}
