@@ -249,6 +249,17 @@ async function main() {
       features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
     })
     await until("浏览器分栏已稳定", () => evaluate(`${split}.dataset.moving === 'false'`))
+    const alignedHeader = `(() => {
+      const header = document.querySelector('.panel-header').getBoundingClientRect()
+      const tabs = document.querySelector('.chat-browser-tabs').getBoundingClientRect()
+      const divider = document.querySelector('.chat-browser-divider').getBoundingClientRect()
+      return Math.abs(header.top - tabs.top) < 1
+        && Math.abs(header.right - divider.left) < 1
+        && Math.abs(tabs.left - divider.right) < 1
+    })()`
+    assert.equal(await evaluate(alignedHeader), true, "会话页头与浏览器标签栏共用分栏顶边")
+    await evaluate("document.querySelector('.chat-browser-divider').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))")
+    await until("调整分栏后页头仍然对齐", () => evaluate(`${split}.dataset.moving === 'false' && ${alignedHeader}`))
     const closing = await evaluate(`new Promise(resolve => {
       const pane = document.querySelector('#chat-browser-pane')
       const split = ${split}

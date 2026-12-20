@@ -10,7 +10,35 @@
 .chat-browser-workspace, .chat-browser-pane { flex-direction: column; }
 .chat-browser-workspace {
   --workspace-header-height: 44px;
+  --session-header-height: 40px;
   position: relative;
+}
+.chat-browser-workspace[data-session-header="true"] .chat-browser-split {
+  padding-top: var(--session-header-height);
+}
+.chat-browser-split > .panel-header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+}
+.chat-browser-workspace[data-session-header="true"][data-narrow="false"] .chat-browser-split[data-sized="true"] {
+  padding-top: 0;
+}
+.chat-browser-workspace[data-session-header="true"][data-narrow="false"] .chat-browser-split[data-sized="true"] > .panel-header {
+  right: auto;
+  width: calc((100% - var(--chat-divider-width, 8px)) * var(--chat-split-percent, 50) / 100);
+}
+.chat-browser-workspace[data-session-header="true"][data-narrow="false"] .chat-browser-split[data-sized="true"] > .chat-browser-chat {
+  padding-top: var(--session-header-height);
+  background: linear-gradient(var(--sidebar), var(--sidebar)) top / 100% var(--session-header-height) no-repeat;
+}
+.chat-browser-workspace[data-session-header="true"][data-narrow="false"] .chat-browser-split[data-sized="true"] .chat-browser-tabs {
+  --workspace-header-height: var(--session-header-height);
+  background: var(--sidebar);
+}
+.chat-browser-workspace[data-session-header="true"][data-narrow="false"] .chat-browser-split[data-sized="true"] .chat-browser-tab-item[data-active="true"] {
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  border-color: transparent;
 }
 .chat-browser-chat { flex-direction: column; }
 .chat-browser-chat, .chat-browser-pane { flex-basis: 0; }
@@ -73,6 +101,9 @@
   position: absolute;
   inset: var(--workspace-header-height) 0 0;
   background: var(--canvas);
+}
+.chat-browser-workspace[data-session-header="true"][data-chat-tab-selected="true"] .chat-browser-chat {
+  inset-block-start: calc(var(--session-header-height) + var(--workspace-header-height));
 }
 .chat-browser-workspace[data-chat-tab-selected="true"] .chat-browser-pane > :not(.chat-browser-tabs) {
   display: none;

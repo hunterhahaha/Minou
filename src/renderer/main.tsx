@@ -1322,7 +1322,11 @@ function Workspace() {
         onPointerCancel={sidebar.finishDrag} onLostPointerCapture={sidebar.finishDrag} onKeyDown={sidebar.resizeWithKeyboard} />}
       </div>
       <div className="workspace-main">
-        {workspaceRoute.page === "session" && <header className="panel-header">
+        <main className="main-panel">
+          <BrowserWorkspace manager={browserTags} teamSessions={teamSessions} sessionId={browserOwner} projectId={groupId}
+            projects={projects.status === "ready" ? projects.value : []} theme={theme}
+            obscured={teamMembersOpen || settingsDialogOpen || projectDialogOpen || searchOpen || openMenu !== null || sidebarMenu !== null || sidebarDialog !== null}
+            header={workspaceRoute.page === "session" && <header className="panel-header">
           <div className="panel-header-row">
             <div className="panel-header-context">
               <div className="breadcrumb">
@@ -1374,12 +1378,7 @@ function Workspace() {
               </button>
             </div>
           </div>
-        </header>}
-        <main className="main-panel">
-          <BrowserWorkspace manager={browserTags} teamSessions={teamSessions} sessionId={browserOwner} projectId={groupId}
-            projects={projects.status === "ready" ? projects.value : []} theme={theme}
-            obscured={teamMembersOpen || settingsDialogOpen || projectDialogOpen || searchOpen || openMenu !== null || sidebarMenu !== null || sidebarDialog !== null}
-            toggle={null}>
+        </header>}>
         {workspaceRoute.page === "session" ? <Outlet context={{ state: sessionsState, browserTags, providers: providers.status === "ready" ? providers.value : [] }} /> : <div className="welcome-scroll"><div className="welcome">
           <div className="welcome-hero">
             <img className="welcome-mark" src={productLogo} alt="" />

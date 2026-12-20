@@ -239,8 +239,8 @@ interface BrowserWorkspaceProps {
   projects: readonly ProjectSummary[]
   obscured: boolean
   theme: "light" | "dark"
-  /** 工作台提供的浏览器开关，展开和收起时共用同一按钮。 */
-  toggle: ReactNode
+  /** 会话页头，与浏览器标签栏共用分栏宽度。 */
+  header: ReactNode
   children: ReactNode
 }
 
@@ -248,7 +248,7 @@ interface BrowserWorkspaceProps {
  * @param props 对话、标签状态和聊天节点
  * @returns 聊天与内置浏览器工作区。
  */
-export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, projects, obscured, theme, toggle, children }: BrowserWorkspaceProps) {
+export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, projects, obscured, theme, header, children }: BrowserWorkspaceProps) {
   const browser = manager.get(sessionId)
   const workspace = useRef<HTMLDivElement>(null)
   const split = useRef<HTMLDivElement>(null)
@@ -511,8 +511,9 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
 
   const ref: WebTagRef | undefined = web && { sessionId, tagId: web.id }
   return <div className="chat-browser-workspace" ref={workspace} data-narrow={narrow} data-expanded={showBrowser}
-    data-chat-tab-selected={showChatTabContent}>
+    data-chat-tab-selected={showChatTabContent} data-session-header={Boolean(header)}>
     <div className="chat-browser-split" ref={split} data-sized={moving || showDivider} data-moving={moving}>
+      {header}
       <div id="chat-browser-chat" className="chat-browser-chat" hidden={chatHidden && !showChatTabContent && !settling}
         inert={chatHidden && !showChatTabContent}>{children}</div>
       {(showDivider || moving) && <div className="chat-browser-divider" role="separator" tabIndex={showDivider ? 0 : -1}
@@ -625,6 +626,5 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
         </div>)}
       </section>
     </div>
-    {toggle}
   </div>
 }
