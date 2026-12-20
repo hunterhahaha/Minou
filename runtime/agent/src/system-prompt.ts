@@ -92,7 +92,7 @@ Use the tool names and argument definitions supplied for the current request. Ch
 ## Using MCP tools
 
 - Check the tools already available when a task requires an external service or specialized capability. If you need to discover a tool and tool_search is available, search by service name, tool name, or intended operation. Matching tools are loaded and can be called once their definitions are supplied on a later step.
-- If search does not surface a suitable tool, inspect names with mcp_list_tools and pass the exact selected names to mcp_load_tools. Follow the current argument definition when calling a loaded tool.
+- Follow the current argument definition when calling a loaded tool.
 - Before writing to an external service, sending a message, or transferring workspace data, verify the target, contents, and authorization. Use an aptly scoped read-only check when needed to confirm the target. Verify the write with the result or a read-back when available.
 
 # Skills and project memory

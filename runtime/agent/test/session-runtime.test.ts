@@ -583,7 +583,7 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
     ["call-cancelled", "edit"],
     ["call-without-approval", "grep"],
     ["call-atomic", "issue_create"],
-    ["call-dynamic", "mcp_offline_remote"],
+    ["call-dynamic", "mcp__offline__remote"],
     ["call-permissions", "request_permissions"],
     ["call-with-existing-result", "read"],
   ].map(([toolCallId, name], index) => {

@@ -22,7 +22,7 @@ import { COMPACT_PROMPT } from "../../context/src/compact-prompt.ts"
 const MODEL: ModelRef = { providerId: "offline", modelId: "offline", name: "Offline", protocol: "responses", reasoningLevel: "medium" }
 const MESSAGE = [{ type: "text" as const, text: "initial user" }]
 const HIGH = 102400
-const MCP: UnifiedToolDefinition = { name: "mcp_remote_read", description: "remote", inputSchema: { type: "object" } }
+const MCP: UnifiedToolDefinition = { name: "mcp__remote__read", description: "remote", inputSchema: { type: "object" } }
 const LOADED = [{ name: MCP.name, serverId: "remote", originalToolName: "read", definitionHash: "a".repeat(64), estimatedTokens: 37, lastCalledAt: 123 }]
 
 /**
@@ -89,7 +89,7 @@ function harness(root: string, name: string, respond: (request: UnifiedModelRequ
     listToolDefinitions: (mcp: UnifiedToolDefinition[] = []) => [{ name: "read", inputSchema: { type: "object" } }, ...mcp],
     executeTool: async (name: string, _args: unknown, context: ToolExecutionContext) => {
       executions++
-      if (name === "mcp_load_tools") {
+      if (name === "tool_search") {
         try {
           await context.mcpRuntime!.writeLoadedTools(LOADED, {
             change: { loaded: LOADED, loadedCount: 1, added: [{ entry: LOADED[0], definition: MCP }], removed: [] },
@@ -194,7 +194,7 @@ async function testRepeatedCompression(root: string): Promise<void> {
       yield* response(`summary-${summaries}`, 999999)
     } else {
       normals++
-      if (normals < 3) { h.setBaseline(`v${normals + 1}`); yield* response(`call-${normals}`, HIGH, true, normals === 1 ? "mcp_load_tools" : "read") }
+      if (normals < 3) { h.setBaseline(`v${normals + 1}`); yield* response(`call-${normals}`, HIGH, true, normals === 1 ? "tool_search" : "read") }
       else yield* response("final")
     }
   })
@@ -526,7 +526,7 @@ async function testUsageAtOtherStepOutcomes(root: string): Promise<void> {
 async function testMcpMetaFailure(root: string): Promise<void> {
   let requests = 0
   const h = harness(root, "mcp-meta-failure", async function* (request) {
-    if (++requests === 1) yield* response("load", 10, true, "mcp_load_tools")
+    if (++requests === 1) yield* response("load", 10, true, "tool_search")
     else {
       assert.deepEqual(splitSystemMessage(request).tools.map((tool) => tool.name), ["read", MCP.name])
       yield* response("resumed")

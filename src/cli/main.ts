@@ -125,7 +125,7 @@ export function toolGroup(name: string, registry: ToolRegistry, tty = false): To
   if (tool.kind === "mcp") return "mcp"
   if (["glob", "grep", "read", "write", "edit"].includes(name)) return "file"
   if (name === "shell") return tty ? "terminal" : "shell"
-  if (["mcp_list_tools", "mcp_load_tools", "tool_search"].includes(name)) return "mcp"
+  if (name === "tool_search") return "mcp"
   if (name === "skill_load") return "skill"
   return undefined
 }

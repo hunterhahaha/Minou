@@ -55,7 +55,7 @@ export class MCPManager {
   private fullCatalog = new Map<string, MCPCatalogTool>()
   private catalog = new Map<string, MCPCatalogTool>()
   private allowedCatalog: ReadonlyMap<string, Pick<MCPCatalogTool, "serverId" | "originalToolName">> | undefined
-  private searchIndex = new MCPToolSearch()
+  private searchIndex: MCPToolSearch | undefined
   private readonly listeners = new Set<() => void>()
   private readonly refreshes = new Map<MCPConnection, Promise<void>>()
   private readonly pollTimers = new Map<MCPConnection, ReturnType<typeof setTimeout>>()
@@ -120,7 +120,7 @@ export class MCPManager {
         connection.status = "disconnected"
         this.clearPoll(connection)
       }
-      if (removed.size) this.publish(new Map([...this.fullCatalog].filter(([, tool]) => !removed.has(tool.serverId))))
+      if (removed.size) this.publish(this.nameCatalog([...this.fullCatalog.values()].filter((tool) => !removed.has(tool.serverId))))
       const results = await Promise.allSettled(retiring.map(async ([name, connection]) => {
         try {
           await this.closeConnection(connection)
@@ -175,7 +175,14 @@ export class MCPManager {
   }
 
   /** @param query 查询文本。 @returns 至多八个实际匹配工具的稳定名称。 */
-  searchTools(query: string): string[] { return this.searchIndex.search(query) }
+  searchTools(query: string): string[] {
+    if (!this.searchIndex) {
+      const search = new MCPToolSearch()
+      search.rebuild([...this.catalog.values()])
+      this.searchIndex = search
+    }
+    return this.searchIndex.search(query)
+  }
 
   /**
    * 根据当前 Catalog 过滤 Session 工具，绝不使用持久化的旧 Schema 发起请求。
@@ -573,38 +580,81 @@ export class MCPManager {
       if (cursor !== undefined) cursors.add(cursor)
     } while (cursor !== undefined)
     return tools.map((tool) => {
-      const identity = JSON.stringify([connection.config.name, tool.name])
-      const prefix = `${connection.config.name}_${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 38)
-      const name = `mcp_${prefix}_${createHash("sha256").update(identity).digest("hex").slice(0, 20)}` as const
+      const name = `mcp__${connection.config.name}__${tool.name}` as const
+      const title = tool.title ?? tool.annotations?.title
       const schema = structuredClone(tool.inputSchema)
       // 每份 Schema 独立编译，避免不同 Server 重用 $id 时共享错误的校验器。
       const validate = new AjvJsonSchemaValidator().getValidator<Record<string, unknown>>(schema)
-      return { name, serverId: connection.config.name, originalToolName: tool.name,
+      return { name, serverId: connection.config.name, originalToolName: tool.name, ...(title === undefined ? {} : { title }),
         definitionHash: computeMCPToolDefinitionHash(tool.description, schema),
         definition: { name, ...(tool.description === undefined ? {} : { description: tool.description }), inputSchema: schema }, validate }
     })
   }
 
-  /** @param serverId 待替换 Server。 @param tools 此 Server 完整新目录。 @throws Error 目录标识冲突或索引构建失败。 */
+  /** @param serverId 待替换 Server。 @param tools 此 Server 完整新目录。 @throws Error 目录标识冲突。 */
   private replaceServer(serverId: string, tools: readonly MCPCatalogTool[]): void {
-    const next = new Map([...this.fullCatalog].filter(([, tool]) => tool.serverId !== serverId))
-    const equivalent = this.fullCatalog.size - next.size === tools.length && tools.every((tool) => {
-      const previous = this.fullCatalog.get(tool.name)
-      return previous?.definitionHash === tool.definitionHash && previous.originalToolName === tool.originalToolName &&
-        previous.serverId === serverId && isDeepStrictEqual(previous.definition, tool.definition)
-    })
-    for (const tool of tools) {
-      if (next.has(tool.name)) throw new Error("MCP 工具标识冲突")
-      next.set(tool.name, tool)
-    }
-    if (!equivalent) this.publish(next)
+    const unchangedServers = [...this.fullCatalog.values()].filter((tool) => tool.serverId !== serverId)
+    this.publish(this.nameCatalog([...unchangedServers, ...tools]), true)
   }
 
   /** @param serverId 已断开的 Server 身份，从有效目录与索引同时移除。 */
-  private removeServer(serverId: string): void { this.publish(new Map([...this.fullCatalog].filter(([, tool]) => tool.serverId !== serverId))) }
+  private removeServer(serverId: string): void {
+    this.publish(this.nameCatalog([...this.fullCatalog.values()].filter((tool) => tool.serverId !== serverId)))
+  }
 
-  /** @param next 已完整验证的新目录；先完成索引再同步发布目录和通知。 @throws Error 索引构建或同步注册失败。 */
-  private publish(next: Map<string, MCPCatalogTool>): void {
+  /**
+   * 为全局目录分配模型名称，并以最终名称建立远端工具映射。
+   * @param tools 所有 Server 当前工具。
+   * @returns 以最终可调用名称为键的目录。
+   * @throws Error 未截断的名称发生冲突。
+   */
+  private nameCatalog(tools: readonly MCPCatalogTool[]): Map<string, MCPCatalogTool> {
+    const groups = new Map<string, number>()
+    const fullNames = new Set<string>()
+    const entries = tools.map((tool) => {
+      const fullName = `mcp__${tool.serverId}__${tool.originalToolName}`.replace(/[^a-zA-Z0-9_-]/g, "_")
+      if (fullNames.has(fullName)) throw new Error("MCP 工具标识冲突")
+      fullNames.add(fullName)
+      const name = fullName.slice(0, 64)
+      groups.set(name, (groups.get(name) ?? 0) + 1)
+      return { tool, fullName, name, identity: JSON.stringify([tool.serverId, tool.originalToolName]) }
+    })
+    const occupied = new Set<string>()
+    const conflicts = entries.filter((entry) => {
+      if (entry.fullName.length > 64 && groups.get(entry.name)! > 1) return true
+      occupied.add(entry.name)
+      return false
+    })
+    conflicts.sort((left, right) => left.identity < right.identity ? -1 : left.identity > right.identity ? 1 : 0)
+    for (const entry of conflicts) {
+      let attempt = 0
+      do {
+        const input = attempt === 0 ? entry.identity : JSON.stringify([entry.identity, attempt])
+        const suffix = createHash("sha256").update(input).digest("hex").slice(0, 16)
+        entry.name = `${entry.fullName.slice(0, 46)}__${suffix}`
+        attempt++
+      } while (occupied.has(entry.name))
+      occupied.add(entry.name)
+    }
+    return new Map(entries.map(({ name, tool }) => {
+      const callableName = name as MCPCatalogTool["name"]
+      return [name, { ...tool, name: callableName, definition: { ...tool.definition, name } }]
+    }))
+  }
+
+  /**
+   * 发布有效目录并使搜索索引失效。
+   * @param next 已完整验证的新目录。
+   * @param skipEquivalent 工具定义相同时省略发布通知。
+   * @throws Error Catalog 监听器同步注册失败。
+   */
+  private publish(next: Map<string, MCPCatalogTool>, skipEquivalent = false): void {
+    if (skipEquivalent && next.size === this.fullCatalog.size && [...next].every(([name, tool]) => {
+      const previous = this.fullCatalog.get(name)
+      return previous?.serverId === tool.serverId && previous.originalToolName === tool.originalToolName &&
+        previous.title === tool.title && previous.definitionHash === tool.definitionHash &&
+        isDeepStrictEqual(previous.definition, tool.definition)
+    })) return
     const catalog = new Map(next)
     if (this.allowedCatalog) {
       for (const [name, tool] of catalog) {
@@ -612,11 +662,9 @@ export class MCPManager {
         if (allowed?.serverId !== tool.serverId || allowed.originalToolName !== tool.originalToolName) catalog.delete(name)
       }
     }
-    const search = new MCPToolSearch()
-    search.rebuild([...catalog.values()])
     this.fullCatalog = next
     this.catalog = catalog
-    this.searchIndex = search
+    this.searchIndex = undefined
     for (const listener of this.listeners) listener()
   }
 }

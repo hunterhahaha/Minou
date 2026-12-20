@@ -128,7 +128,7 @@ AgentLoop 在带用量的 `assistant/message` 中携带该请求 Adapter 的 `co
 
 [tool-registry.ts](../runtime/tools/src/tool-registry.ts) 登记定义与业务执行函数，RenderRegistry 登记结果整理器。[tool-executor.ts](../runtime/tools/src/tool-executor.ts) 统一查表、检查业务参数、执行并整理 ToolResult；普通工具错误以结果返回模型，结果整理器失败时使用公共错误回退。
 
-[tool-scheduler.ts](../runtime/tools/src/tool-scheduler.ts) 按模型调用顺序切轮。连续共享只读调用同轮并发，独占调用各自成轮；上一轮结束后才启动下一轮，同轮谁先完成谁先交出结果。共享名单为 `glob`、`grep`、`read`、`skill_load`、`mcp_list_tools`、`web_search`、`web_fetch`；未在名单中的工具，包括动态 MCP 工具，默认独占。
+[tool-scheduler.ts](../runtime/tools/src/tool-scheduler.ts) 按模型调用顺序切轮。连续共享只读调用同轮并发，独占调用各自成轮；上一轮结束后才启动下一轮，同轮谁先完成谁先交出结果。共享名单为 `glob`、`grep`、`read`、`skill_load`、`web_search`、`web_fetch`；未在名单中的工具，包括动态 MCP 工具，默认独占。
 
 `web_search` 在桌面与 CLI 入口成对登记工具和后端 render，不修改 SessionRuntimeGlobal。启动流程初始化用户 `.minou/web-search.sqlite`；执行时从中读取当前唯一启用项，对保存的完整请求字符串替换 `${query}`，再解析 JSON、分离 `url` 并向 fetch 透传其余配置。请求与响应读取共用取消信号和 30 秒超时，不自动重试；停止后返回 `CANCELLED`，超时返回独立搜索错误。此流程不调用模型网络重试器。JMESPath 负责输出 `WebSearchItem[]`，工具保留现有数组检查，并使用宿主注入的 `estimateLocalTokens` 将每条字符串 `snippet` 限制为至多 800 token（含末尾省略号），不拆开代理对、不保存完整摘要，其它字段保持原值，再包装成 `WebSearchResult`；专属 render 输出编号、标题、URL、摘要与可选发布时间，再由现有 Loop 写入事件和回填上下文。未配置、请求与解析错误以普通工具错误返回，不携带请求凭据或原始响应。实现见 [web-search](../runtime/tools/src/web-search/index.ts) 与 [render](../runtime/tools/src/render/web-search.ts)。
 
@@ -168,7 +168,7 @@ Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 nod
 
 - [project-context.ts](../src/main/project-context.ts) 从数据库读取 Project，选择首个关联目录作为 cwd；没有关联目录时使用内置 workspace。当前 cwd 下的 AGENTS.md、项目 `sessions/<group>/memory/MEMORY.md` 和启用 Skill 组成基线，`<workspace_info>` 附带 `memoryDirectory`；允许根包括内置 workspace 与关联目录（记忆目录单独由 `FileToolRuntimeContext.memory` 授权，不并入 Shell 允许根）。
 - Skill 启用项按名称合并，Project 同名来源覆盖 Global，禁用的 Project 项也可屏蔽 Global；描述进入上下文，正文通过 `skill_load` 按需读取。来源历史按 scope + path 区分，已有来源的状态变化静默同步。
-- MCPManager 共享连接和完整 Catalog，各 Session 单独记录载入身份。`tool_search` 搜索并载入，或经 `mcp_list_tools` / `mcp_load_tools` 载入。预算为模型窗口的 5%，按最近调用记录淘汰；单批自身超预算时仍整批载入。实际载入和淘汰产生有序增量。同一次载入先提交移除、再提交带定义快照的新增，事件提交后同步 Session Meta。显式重新载入同名工具也提交当前定义快照，覆盖后续请求中的旧定义；新载入计数不包含刷新项。模型请求使用历史定义，真正执行仍由当前 Catalog 校验工具和参数。
+- MCPManager 共享连接和完整 Catalog，各 Session 单独记录载入身份。`tool_search` 搜索并载入。首次搜索按当前 Catalog 建立索引，目录变化后的下一次搜索重建。预算为模型窗口的 5%，按最近调用记录淘汰；单批自身超预算时仍整批载入。实际载入和淘汰产生有序增量。同一次载入先提交移除、再提交带定义快照的新增，事件提交后同步 Session Meta。再次搜索命中已载入工具时也提交当前定义快照，覆盖后续请求中的旧定义；新载入计数不包含刷新项。模型请求使用历史定义，真正执行仍由当前 Catalog 校验工具和参数。
 - 已连接 Server 每 60 秒轮询完整工具目录，也响应目录变更通知，两条入口共用串行刷新和超时控制。等价目录跳过发布，刷新失败保留上次目录，断开或退出时清理定时器。定义标识由描述和递归按对象键排序的 Schema 计算 SHA-256。
 - 执行动态工具时先核对 Session 载入状态。工具下线时提交移除与错误结果，定义变化时在同一事件事务提交移除、最新定义与错误结果，再同步 Session Meta。重载保留调用时间，更新工具自身的 Token 估算，模型在下一步使用新定义。该分支不执行预算淘汰，项目权限按独立文件管理。
 - 定义一致且参数有效时，项目拒绝规则优先于任何 Session 权限模式；完全访问直接放行其余调用。其他模式再检查项目的手写放行与已批准定义哈希，需要时走现有审批。桌面人工审批可单次批准、持久化当前定义、持久化审批时冻结的 Server 工具清单或拒绝。发送前复核连接实例、当前定义和参数。

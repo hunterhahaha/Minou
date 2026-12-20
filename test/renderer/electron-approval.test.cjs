@@ -136,7 +136,7 @@ async function main() {
         if (options?.timeoutMs !== undefined) return
         if (count === 4 && ++requests <= 2) {
           const call = requests === 1
-            ? { name: "mcp_load_tools", arguments: { names: mcpNames } }
+            ? { name: "tool_search", arguments: { query: "local-ui" } }
             : { name: mcpNames[0], arguments: { value: "MCP 参数\n".repeat(28) } }
           yield { type: "block_start", index: 0, blockType: "tool_call" }
           yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: "mcp-" + requests, ...call } }
@@ -157,7 +157,7 @@ async function main() {
       } }
     },
     executeTool: async (name, args, context) => {
-      if (name.startsWith("mcp_")) return processTools.executeTool(name, args, context)
+      if (name === "tool_search" || name.startsWith("mcp__")) return processTools.executeTool(name, args, context)
       const execution = { ...context, validatedArguments: args }
       if (name === "request_permissions") {
         await context.toolPermissions.approve(name, "persistent", { type: "read", path: args.path.read[0] }, execution)

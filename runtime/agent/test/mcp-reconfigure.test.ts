@@ -55,7 +55,7 @@ async function main(): Promise<void> {
         assert.equal(definitions.some((tool) => tool.name === name), current !== 1)
         if (current === 3) assert.equal((definitions.find((tool) => tool.name === name)!.inputSchema.properties as Record<string, { type: string }>).value.type, "string")
         yield { type: "block_start", index: 0, blockType: "tool_call" }
-        yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: `load-${current}`, name: "mcp_load_tools", arguments: { names: [current === 4 ? renamed : name] } } }
+        yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: `load-${current}`, name: "tool_search", arguments: { query: "sample" } } }
         yield { type: "stream_end", completion: "tool_calls" }
       } else if (current === 3 && step === 2) {
         const schema = definitions.find((tool) => tool.name === name)!.inputSchema
@@ -134,7 +134,7 @@ async function main(): Promise<void> {
       const turn = events.filter(event => event.type === "turn/start").at(-1)!.turn
       return events.filter(event => "turn" in event && event.turn === turn)
     }
-    await invoke("mcp_load_tools", { names: [sample, keep, remove] })
+    await invoke("tool_search", { query: "automatic" })
     const success = (await invoke(sample, { value: "good" })).find(event => event.type === "tool/result")
     assert.equal(success?.result.status, "success")
     const calls = fixture.state.calls
@@ -179,7 +179,7 @@ async function main(): Promise<void> {
     assert.equal(untracked[0].result.error.code, "TOOL_NOT_FOUND")
     await global.mcpManager.applyConfigurations([])
     assertChange(await invoke(keep, {}), ["mcp/tools_removed", "tool/result"], keep, "MCP_TOOL_UNAVAILABLE")
-    await invoke("mcp_list_tools", {})
+    await invoke("tool_search", { query: "automatic" })
     console.log("mcp-reconfigure.test.ts: 显式刷新、动态卸载与重载、预算隔离、事务关联和会话恢复通过")
   } finally {
     runtime.close(); await global.disposeProcessTools(); await fixture.close()

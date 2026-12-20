@@ -1,6 +1,6 @@
 /** MCP 发现工具和真正远端工具的成对注册；全局连接状态由 runtime/mcp 管理。 */
 import { MCPManager, mcpError } from "../../../mcp/src/index.ts"
-import type { MCPToolCallResult, MCPToolNameInfo } from "../../../mcp/src/types.ts"
+import type { MCPToolCallResult } from "../../../mcp/src/types.ts"
 import type { AppError } from "../../../error/src/types.ts"
 import { isPlainRecord, registerTool } from "../tool-registry.ts"
 import type { RenderRegistry, ToolRegistry, ToolArgumentValidation } from "../tool-registry.ts"
@@ -8,25 +8,15 @@ import { renderCommonError } from "../tool-executor.ts"
 import type { ToolExecutionContext, ToolResult } from "../types.ts"
 import { renderMCPResult } from "../render/mcp.ts"
 
-/** 名称查看没有业务字段。 */
-export type MCPListToolsInput = Record<string, never>
-/** 指定载入时传递发现工具返回的稳定名称。 */
-export interface MCPLoadToolsInput {
-  /** 未知名称被跳过，空列表载入 0 个。 */ names: string[]
-}
 /** BM25 搜索输入。 */
 export interface ToolSearchInput {
   /** 非空白查询。 */ query: string
 }
-/** 名称查看的轻量结果。 */
-export interface MCPListToolsResult { /** 当前可用工具。 */ tools: MCPToolNameInfo[] }
-/** 按名称载入的结果。 */
-export interface MCPLoadToolsResult { /** 新载入工具数量。 */ loadedCount: number }
 /** 搜索并载入的结果。 */
 export interface ToolSearchResult { /** 新载入工具数量。 */ loadedCount: number }
 
-/** 搜索优先说明，同样用于 list 和 load 的模型提示词。 */
-export const MCP_DISCOVERY_GUIDANCE = "Prefer tool_search to find and automatically load the MCP tools you need. If tool_search cannot find suitable tools, use mcp_list_tools to inspect available names, then mcp_load_tools to load the selected tools. Newly loaded tools become available in the next model iteration."
+/** 工具搜索的模型提示词。 */
+export const MCP_DISCOVERY_GUIDANCE = "Prefer tool_search to find and automatically load the MCP tools you need. Newly loaded tools become available in the next model iteration."
 
 /**
  * 登记 MCP 发现工具，并同步 Catalog 的真正工具和共用 renderer。
@@ -37,22 +27,10 @@ export const MCP_DISCOVERY_GUIDANCE = "Prefer tool_search to find and automatica
  * @throws Error 注册名称冲突或定义无效，启动装配负责报告。
  */
 export function registerMCPTools(tools: ToolRegistry, renders: RenderRegistry, manager: MCPManager): () => void {
-  registerTool<MCPListToolsInput, MCPListToolsResult>(tools, renders, {
-    kind: "builtin", definition: { name: "mcp_list_tools", description: `List available MCP tool names and Server IDs without loading their schemas. ${MCP_DISCOVERY_GUIDANCE}`, inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-    validateArguments: (input) => isPlainRecord(input) && Object.keys(input).length === 0 ? { success: true, data: {} } : invalid("mcp_list_tools 不接受业务参数。"),
-    execute: async () => ({ tools: manager.listTools() }),
-    render: (result) => isError(result) ? renderCommonError(result) : success(result.tools.length ? result.tools.map((tool) => `${tool.name}\nServer ID: ${tool.serverId}`).join("\n\n") : "No MCP tools found."),
-  })
-  registerTool<MCPLoadToolsInput, MCPLoadToolsResult>(tools, renders, {
-    kind: "builtin", definition: { name: "mcp_load_tools", description: `Load or refresh selected MCP tools by the exact names returned by mcp_list_tools. Already-loaded tools receive current schemas; the returned count includes only newly loaded tools. ${MCP_DISCOVERY_GUIDANCE}`, inputSchema: { type: "object", properties: { names: { type: "array", items: { type: "string" } } }, required: ["names"], additionalProperties: false } },
-    validateArguments: (input) => isPlainRecord(input) && Object.keys(input).every((key) => key === "names") && Array.isArray(input.names) && input.names.every((name) => typeof name === "string") ? { success: true, data: { names: input.names as string[] } } : invalid("names 必须是字符串数组。"),
-    execute: (input, context) => load(manager, input.names, context, renderLoadedTools),
-    render: renderLoadedTools,
-  })
   registerTool<ToolSearchInput, ToolSearchResult>(tools, renders, {
-    kind: "builtin", definition: { name: "tool_search", description: `Search MCP tools by Server name, tool name and description using BM25, and automatically load up to eight matches. ${MCP_DISCOVERY_GUIDANCE}`, inputSchema: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"], additionalProperties: false } },
+    kind: "builtin", definition: { name: "tool_search", description: `Search MCP tools by Server name, tool name, title, description and top-level parameter names using BM25, and automatically load up to eight matches. ${MCP_DISCOVERY_GUIDANCE}`, inputSchema: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"], additionalProperties: false } },
     validateArguments: (input) => isPlainRecord(input) && Object.keys(input).every((key) => key === "query") && typeof input.query === "string" && input.query.trim().length > 0 ? { success: true, data: { query: input.query } } : invalid("query 必须是非空白字符串。"),
-    execute: (input, context) => load(manager, manager.searchTools(input.query), context, renderSearchResults),
+    execute: (input, context) => searchAndLoad(manager, input.query, context),
     render: renderSearchResults,
   })
   const registered = new Set<string>()
@@ -75,30 +53,24 @@ export function registerMCPTools(tools: ToolRegistry, renders: RenderRegistry, m
 }
 
 /**
- * 按当前 Session 的模型窗口计算 MCP 载入状态，并提交载入记录及有效定义。
+ * 搜索当前目录并按 Session 模型窗口提交 MCP 载入记录及有效定义。
  * @param manager 全局目录和预算计算器。
- * @param names 本批候选。
+ * @param query 非空白搜索文本。
  * @param context Session 边界。
- * @param render 与该工具注册时相同的结果整理器，用于构造事务内的结果。
  * @returns 持久化后的新载入数量或错误。
  */
-async function load(manager: MCPManager, names: string[], context: ToolExecutionContext<object>,
-  render: (result: MCPLoadToolsResult) => ToolResult): Promise<MCPLoadToolsResult | AppError> {
+async function searchAndLoad(manager: MCPManager, query: string, context: ToolExecutionContext<object>): Promise<ToolSearchResult | AppError> {
   if (!context.mcpRuntime) return mcpError("MCP_RUNTIME_MISSING", "当前 Session 缺少 MCP 上下文。")
   if (!context.mcpRuntime.contextWindow) return mcpError("MCP_CONTEXT_WINDOW_MISSING", "当前模型缺少 MCP 预算上下文窗口。")
   try {
     const previous = await context.mcpRuntime.readLoadedTools()
     if (context.signal.aborted) return mcpError("CANCELLED", "MCP 工具载入已取消。")
+    const names = manager.searchTools(query)
     const result = manager.loadTools(names, previous, context.mcpRuntime.contextWindow)
     const output = { loadedCount: result.loadedCount }
-    await context.mcpRuntime.writeLoadedTools(result.loaded, { change: result, result: render(output) })
+    await context.mcpRuntime.writeLoadedTools(result.loaded, { change: result, result: renderSearchResults(output) })
     return output
-  } catch { return mcpError("MCP_LOAD_FAILED", "MCP 工具状态读取或保存失败。") }
-}
-
-/** @param result Explicit load output or error. @returns The model-visible result. */
-function renderLoadedTools(result: MCPLoadToolsResult | AppError): ToolResult {
-  return isError(result) ? renderCommonError(result) : success(`Loaded ${result.loadedCount} MCP tools.`)
+  } catch { return mcpError("MCP_LOAD_FAILED", "MCP 工具搜索或载入状态读写失败。") }
 }
 
 /** @param result Search and load output or error. @returns The model-visible result. */

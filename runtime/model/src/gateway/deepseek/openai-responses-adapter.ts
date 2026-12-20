@@ -167,8 +167,6 @@ function buildDeferredInput(history: ModelHistory, allowedTools: UnifiedToolDefi
     if (atEvent) input.push(...atEvent)
   }
 
-  topLevel.delete("mcp_list_tools")
-  topLevel.delete("mcp_load_tools")
   return { input, tools: [...topLevel.values()].map((tool) => tool.name === "tool_search" ? TOOL_SEARCH : functionTool(tool)) }
 }
 

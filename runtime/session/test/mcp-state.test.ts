@@ -34,7 +34,7 @@ async function main(): Promise<void> {
     assert.equal(readSessionMeta(paths.metaDatabasePath, "default", "mcp-state"), undefined)
     await state.initializeSession()
     assert.deepEqual(await state.readLoadedMCPTools(), [])
-    const entry: SessionLoadedMCPTool = { name: "mcp_s_t", serverId: "s", originalToolName: "t", definitionHash: "a".repeat(64), estimatedTokens: 10, lastCalledAt: 0 }
+    const entry: SessionLoadedMCPTool = { name: "mcp__s__t", serverId: "s", originalToolName: "t", definitionHash: "a".repeat(64), estimatedTokens: 10, lastCalledAt: 0 }
     for (const definitionHash of [undefined, 0, "", "a".repeat(63), "A".repeat(64), "z".repeat(64)]) {
       await assert.rejects(state.writeLoadedMCPTools([{ ...entry, definitionHash } as SessionLoadedMCPTool]), /MCP 更新无效/)
     }
@@ -52,8 +52,8 @@ async function main(): Promise<void> {
     const context = JSON.parse(await readFile(contextPath, "utf8")) as SessionContextState
     assert.deepEqual(context.mcp, [])
     await state.writeLoadedMCPTools([{ ...entry, lastCalledAt: 123 }])
-    const next = { ...entry, name: "mcp_s_other", originalToolName: "other" }
-    const evicted = { ...entry, name: "mcp_s_evicted", originalToolName: "evicted" }
+    const next = { ...entry, name: "mcp__s__other", originalToolName: "other" }
+    const evicted = { ...entry, name: "mcp__s__evicted", originalToolName: "evicted" }
     const [loadedEvicted] = await log.appendMcpToolChanges([{ type: "mcp/tools_added", turn: 1, step: 1,
       toolCallEventId: "preload", tools: [{ entry: evicted, definition: { ...definitions[0], name: evicted.name } }] }])
     await state.writeLoadedMCPTools([{ ...entry, lastCalledAt: 123 }, evicted], loadedEvicted.seq)

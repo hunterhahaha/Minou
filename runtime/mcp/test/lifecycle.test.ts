@@ -78,7 +78,7 @@ async function main(): Promise<void> {
     await manager.applyConfigurations([])
     assert.deepEqual(manager.getConnectionStates(), [])
     assert.deepEqual(manager.listTools(), [])
-    assert.equal(tools.listDefinitions().some((tool) => tool.name.startsWith("mcp_") && tool.name !== "mcp_list_tools" && tool.name !== "mcp_load_tools"), false)
+    assert.equal(tools.listDefinitions().some((tool) => tool.name.startsWith("mcp_")), false)
     await eventually(() => first.state.closedStreams > 0 && other.state.closedStreams > 0)
     const initializing = manager.applyConfigurations([a])
     const disposal = manager.dispose()

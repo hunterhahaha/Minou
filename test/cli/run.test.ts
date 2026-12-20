@@ -261,7 +261,7 @@ async function main(): Promise<void> {
     assert.equal(inactiveAllowlist.code, 0, inactiveAllowlist.stderr)
     assert.ok(inactiveAllowlist.requests[0].tools.some((tool) => tool.function.name === "write"))
     assert.ok(inactiveAllowlist.requests[0].tools.every((tool) => tool.function.name !== "ask_user"))
-    for (const unavailable of ["missing_tool", "skill_load", "mcp_list_tools", "ask_user"]) {
+    for (const unavailable of ["missing_tool", "skill_load", "tool_search", "ask_user"]) {
       const invalid = await run(["--restrict-system-tools", "true", "--system-tools", unavailable])
       assert.equal(invalid.code, 2)
       assert.ok(invalid.result.error?.message.includes(unavailable))
@@ -422,7 +422,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     assert.equal(enabled.code, 0, enabled.stderr)
     assert.match(enabled.requests[0].messages[0].content, /global fixture skill description/)
     assert.doesNotMatch(enabled.requests[0].messages[0].content, /private skill body/)
-    for (const name of ["skill_load", "mcp_list_tools"]) assert.ok(enabled.requests[0].tools.some((tool) => tool.function.name === name))
+    for (const name of ["skill_load", "tool_search"]) assert.ok(enabled.requests[0].tools.some((tool) => tool.function.name === name))
     for (const removed of ["memory_list", "memory_read", "memory_write"]) assert.equal(enabled.requests[0].tools.some((tool) => tool.function.name === removed), false)
     const initialRules = await readFile(join(workspace, "AGENTS.md"), "utf8")
     const contextPath = join(enabled.result.record_directory!, "contextstate.json")
@@ -538,7 +538,7 @@ router.MODEL_ADAPTER_REGISTRY = {
       await writeMcpServers(paths.configPath, configuredServers)
       const skipped = await run(["--isolate", "skill,memory", "--use-configured-mcp", "false"])
       assert.equal(skipped.code, 0, skipped.stderr)
-      assert.ok(skipped.requests[0].tools.some((tool) => tool.function.name === "mcp_list_tools"))
+      assert.ok(skipped.requests[0].tools.some((tool) => tool.function.name === "tool_search"))
       assert.equal(configuredMcp.state.headers.length, 0)
       const emptyConfig = join(root, "empty-mcp.json")
       await writeFile(emptyConfig, JSON.stringify({ mcpServers: [] }))
@@ -562,21 +562,19 @@ router.MODEL_ADAPTER_REGISTRY = {
       await writeFile(mcpFile, JSON.stringify({ mcpServers: [{ name: "fixture", enabled: true, transport: "streamable-http", url: fixture.url }] }))
       /** @param body 当前模型输入。 @param attempt 模型轮次。 @param response 响应。 */
       const mcpScript: Respond = (body, attempt, response) => {
-        assert.equal(body.tools.some((tool) => tool.function.name === "read" || tool.function.name === "tool_search"), false)
-        if (attempt === 1) reply(response, [{ name: "mcp_list_tools", args: {} }], "")
-        else if (attempt === 2) {
-          const name = body.messages.at(-1)!.content.split("\n")[0]
-          assert.ok(name.startsWith("mcp_"))
-          assert.equal(body.tools.some((tool) => tool.function.name === name), false)
-          reply(response, [{ name: "mcp_load_tools", args: { names: [name] } }], "")
-        } else if (attempt === 3) {
-          const remote = body.tools.find((tool) => tool.function.name.startsWith("mcp_") && !["mcp_list_tools", "mcp_load_tools"].includes(tool.function.name))
+        assert.equal(body.tools.some((tool) => ["read", "mcp_list_tools", "mcp_load_tools"].includes(tool.function.name)), false)
+        if (attempt === 1) {
+          assert.ok(body.tools.some((tool) => tool.function.name === "tool_search"))
+          assert.equal(body.tools.some((tool) => tool.function.name === "mcp__fixture__remote"), false)
+          reply(response, [{ name: "tool_search", args: { query: "remote" } }], "")
+        } else if (attempt === 2) {
+          const remote = body.tools.find((tool) => tool.function.name === "mcp__fixture__remote")
           assert.ok(remote, "下一 Step 必须暴露已载入的 MCP 工具")
           reply(response, [{ name: remote.function.name, args: { value: "remote-private-value" } }], "")
         } else reply(response)
       }
       const mcpAllowed = await run(["--isolate", "skill,memory", "--mcp-config", mcpFile, "--use-configured-mcp", "false",
-        "--restrict-system-tools", "true", "--system-tools", "mcp_list_tools,mcp_load_tools", ...(allow ? ["--auto-approve-groups", "mcp"] : [])], mcpScript)
+        "--restrict-system-tools", "true", "--system-tools", "tool_search", ...(allow ? ["--auto-approve-groups", "mcp"] : [])], mcpScript)
       assert.equal(mcpAllowed.code, 0, mcpAllowed.stderr)
       const added = mcpAllowed.events.find((event) => event.type === "mcp/tools_added")
       assert.ok(added)
@@ -598,9 +596,9 @@ router.MODEL_ADAPTER_REGISTRY = {
         await writeFile(mcpFile, JSON.stringify({ mcpServers: [] }))
         const continued = await resume(mcpAllowed.result.session_id, "Reuse the remote tool.", (body, attempt, response) => {
           assert.ok(body.tools.some((tool) => tool.function.name === toolName))
-          if (attempt === 1) reply(response, [{ name: "mcp_list_tools", args: {} }], "")
+          if (attempt === 1) reply(response, [{ name: "tool_search", args: { query: "new" } }], "")
           else if (attempt === 2) {
-            assert.match(body.messages.at(-1)!.content, new RegExp(toolName))
+            assert.match(body.messages.at(-1)!.content, /Loaded 0 tools/)
             assert.doesNotMatch(body.messages.at(-1)!.content, /new_remote/)
             reply(response, [{ name: toolName, args: { value: "second-turn" } }], "")
           } else reply(response)

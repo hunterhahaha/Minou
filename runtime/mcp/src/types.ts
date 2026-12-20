@@ -50,6 +50,7 @@ export interface MCPCatalogTool {
   /** 稳定且可直接作为模型名称使用的 mcp_ 标识。 */ name: `mcp_${string}`
   /** 所属配置 name。 */ serverId: string
   /** SDK tools/call 所需原始名称。 */ originalToolName: string
+  /** 供 BM25 检索的远端标题。 */ title?: string
   /** 当前远端工具的模型定义。 */ definition: UnifiedToolDefinition
   /** 描述与参数 Schema 的规范化 SHA-256。 */ definitionHash: string
   /** 从远端 Schema 编译的业务参数检查器。 */ validate: JsonSchemaValidator<Record<string, unknown>>
@@ -65,9 +66,9 @@ export interface SessionLoadedMCPTool {
   /** 最近真正发起调用的时间戳；从未调用为 0。 */ lastCalledAt: number
 }
 
-/** 工具发现只返回可用于指定载入的名称和 Server 身份。 */
+/** Catalog 中可调用的名称和所属 Server 身份。 */
 export interface MCPToolNameInfo {
-  /** 可传给 mcp_load_tools 的名称。 */ name: string
+  /** 暴露给模型的工具名称。 */ name: string
   /** 所属配置 name。 */ serverId: string
 }
 

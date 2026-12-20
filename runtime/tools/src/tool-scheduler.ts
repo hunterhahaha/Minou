@@ -19,7 +19,6 @@ export const SHARED_READ_ONLY_TOOLS = [
   "grep",
   "read",
   "skill_load",
-  "mcp_list_tools",
   "web_search",
   "web_fetch",
 ] as const

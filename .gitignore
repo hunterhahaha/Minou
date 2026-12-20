@@ -33,6 +33,7 @@ Thumbs.db
 !/docs/shell-execution-design.md
 !/docs/shell-execution-acceptance.md
 !/docs/memory.md
+!/docs/mcp-tool-search-change.md
 
 # Keep the bundled PowerShell files local; track only the setup guide.
 /resources/powershell/*

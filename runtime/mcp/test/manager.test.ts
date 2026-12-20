@@ -12,6 +12,7 @@ import type { ToolCallContext, MCPToolRuntimeContext } from "../../tools/src/typ
 import type { SandboxMode } from "../../session/src/session-state.ts"
 import { renderMCPResult, MCP_NON_TEXT_FALLBACK } from "../../tools/src/render/mcp.ts"
 import { createMCPTestServer, testTool, eventually } from "./helpers.ts"
+import { MCPToolSearch } from "../src/search.ts"
 
 /** @param server MCP 配置项。 @returns 测试用完整 V2 配置。 */
 function config(server: Record<string, unknown>) { return { version: 2, mcpServers: [server], runtime: { userMessageMode: "queue" } } }
@@ -55,18 +56,18 @@ async function testHTTP(): Promise<void> {
     assert.equal(manager.listTools().length, 12)
     assert.ok(fixture.state.headers.some((headers) => headers.authorization === "Bearer fixture-private-value" && headers["x-custom-header"] === "fixture"))
     const names = manager.listTools().map((tool) => tool.name)
+    assert.equal(names[0], "mcp__calendar__event_0")
     assert.ok(names.every((name) => /^mcp_[a-zA-Z0-9_-]+$/.test(name) && name.length <= 64))
     assert.equal(manager.searchTools("calendar").length, 8)
     assert.equal(manager.searchTools("event_11")[0], names[11])
     assert.deepEqual(manager.searchTools("schemaOnlySecretWord"), [])
     assert.deepEqual(manager.searchTools("unmatchedxyz"), [])
     assert.match(tools.get("tool_search")!.definition.description!, /Prefer tool_search/)
-    assert.match(tools.get("mcp_list_tools")!.definition.description!, /mcp_load_tools/)
-    assert.match(JSON.stringify(await execute("mcp_list_tools", {}, context)), /Server ID: calendar/)
+    assert.equal(tools.has("mcp_list_tools"), false)
+    assert.equal(tools.has("mcp_load_tools"), false)
     assert.equal((await execute("tool_search", { query: " " }, context)).status, "error")
-    assert.match(JSON.stringify(await execute("mcp_load_tools", { names: [] }, context)), /Loaded 0 MCP tools/)
-    assert.match(JSON.stringify(await execute("mcp_load_tools", { names: [names[0], names[0], "missing"] }, context)), /Loaded 1 MCP tools/)
-    assert.match(JSON.stringify(await execute("mcp_load_tools", { names: [names[0]] }, context)), /Loaded 0 MCP tools/)
+    assert.match(JSON.stringify(await execute("tool_search", { query: "0" }, context)), /Loaded 1 tools/)
+    assert.match(JSON.stringify(await execute("tool_search", { query: "0" }, context)), /Loaded 0 tools/)
     assert.equal(loaded[0].lastCalledAt, 0)
     const remoteDefinition = manager.getTool(names[0])!.definition
     assert.deepEqual(manager.exposeDefinition(remoteDefinition), remoteDefinition)
@@ -149,6 +150,75 @@ async function testHTTP(): Promise<void> {
     assert.match(JSON.stringify(search), /Loaded 1 tools/)
     assert.equal(JSON.stringify(manager.getConnectionStates()).includes("fixture-private-value"), false)
   } finally { delete process.env.MCP_TEST_TOKEN; await manager.dispose(); await manager.dispose(); await fixture.close() }
+}
+
+/** 验证索引生命周期、索引字段和截断消歧后的真实远端调用。 */
+async function testSearchCatalog(): Promise<void> {
+  const shortName = "a".repeat(51)
+  const firstName = `${shortName}.longAlpha`
+  const secondName = `${shortName}.longBeta`
+  const fixture = await createMCPTestServer([
+    testTool(shortName, ""),
+    { ...testTool(firstName, "descriptionSignal"), title: "preferredTitle", annotations: { title: "fallbackIgnored" },
+      inputSchema: { type: "object", properties: { topParameter: { type: "object", properties: { nestedSecret: {} } } } } },
+    { ...testTool(secondName, ""), annotations: { title: "fallbackTitle" } },
+    testTool("raw.with-dot", ""),
+    testTool("b".repeat(70), ""),
+  ])
+  const manager = new MCPManager(() => 1)
+  const config = { name: "github", enabled: true, transport: "streamable-http" as const, url: fixture.url }
+  const rebuild = MCPToolSearch.prototype.rebuild
+  let builds = 0
+  MCPToolSearch.prototype.rebuild = function (tools) { builds++; rebuild.call(this, tools) }
+  try {
+    await manager.initialize([config])
+    assert.equal(builds, 0)
+    const names = new Map(manager.listTools().map(({ name }) => [manager.getTool(name)!.originalToolName, name]))
+    const base = `mcp__github__${shortName}`
+    assert.equal(base.length, 64)
+    assert.equal(names.get(shortName), base)
+    assert.equal(names.get("raw.with-dot"), "mcp__github__raw_with-dot")
+    assert.equal(names.get("b".repeat(70)), `mcp__github__${"b".repeat(51)}`)
+    for (const originalName of [firstName, secondName]) {
+      const name = names.get(originalName)!
+      assert.equal(name.length, 64)
+      assert.match(name, /__[a-f0-9]{16}$/)
+      const loaded = manager.loadTools([name], [], 1000).loaded
+      const args = originalName === firstName ? {} : { value: "ok" }
+      const result = await manager.executeMCPTool(name, args, {
+        turn: 1, step: 1, blockId: "b", toolCallId: "c", validatedArguments: args, signal: new AbortController().signal,
+        mcpRuntime: { projectId: "default", sessionId: "search", contextWindow: 1000, readLoadedTools: async () => loaded,
+          writeLoadedTools: async () => {}, readSandboxMode: async () => "full-access",
+          requestApproval: async () => { throw new Error("不应审批") } },
+      })
+      assert.ok("result" in result, JSON.stringify(result))
+      assert.equal(fixture.state.calls.at(-1)?.name, originalName)
+    }
+    assert.equal(builds, 0)
+    for (const query of ["preferred", "topParameter", "descriptionSignal", "alpha"]) {
+      assert.deepEqual(manager.searchTools(query), [names.get(firstName)])
+    }
+    assert.deepEqual(manager.searchTools("fallback"), [names.get(secondName)])
+    assert.deepEqual(manager.searchTools("ignored nestedSecret"), [])
+    assert.equal(builds, 1)
+    fixture.state.tools[1] = { ...fixture.state.tools[1], title: "changedHeading" }
+    await fixture.notify()
+    await eventually(() => manager.getTool(names.get(firstName)!)?.title === "changedHeading")
+    assert.equal(builds, 1)
+    assert.deepEqual(manager.searchTools("changedHeading"), [names.get(firstName)])
+    assert.deepEqual(manager.searchTools("preferred"), [])
+    assert.equal(builds, 2)
+    fixture.state.tools.reverse()
+    fixture.state.tools[3] = { ...fixture.state.tools[3], title: "reorderedHeading" }
+    await fixture.notify()
+    await eventually(() => manager.getTool(names.get(firstName)!)?.title === "reorderedHeading")
+    assert.equal(builds, 2)
+    assert.deepEqual(new Map(manager.listTools().map(({ name }) => [manager.getTool(name)!.originalToolName, name])), names)
+  } finally {
+    MCPToolSearch.prototype.rebuild = rebuild
+    await manager.dispose()
+    await fixture.close()
+  }
 }
 
 /** STDIO 的真实子进程、环境边界和退出资源清理。 */
@@ -260,5 +330,5 @@ async function testPolling(): Promise<void> {
 }
 
 /** @returns 本地 MCP 管理、调用与配置断言完成。 @throws AssertionError 行为偏离契约。 */
-async function main(): Promise<void> { testConfig(); testRender(); await testHTTP(); await testStdio(); await testFailures(); await testPolling(); console.log("manager.test.ts: MCP 配置、SDK 传输、搜索、预算、审批、轮询、哈希和取消通过") }
+async function main(): Promise<void> { testConfig(); testRender(); await testHTTP(); await testSearchCatalog(); await testStdio(); await testFailures(); await testPolling(); console.log("manager.test.ts: MCP 配置、SDK 传输、搜索、预算、审批、轮询、哈希和取消通过") }
 void main().catch((error: unknown) => { console.error(error); process.exitCode = 1 })

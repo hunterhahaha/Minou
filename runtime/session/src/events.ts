@@ -251,7 +251,7 @@ export interface McpToolApprovalPayload {
 
 /** @param name 模型工具名。 @returns 是否属于动态 MCP 工具的命名空间。 */
 export function isDynamicMcpToolName(name: unknown): name is string {
-  return typeof name === "string" && name.length > 4 && name.startsWith("mcp_") && name !== "mcp_list_tools" && name !== "mcp_load_tools"
+  return typeof name === "string" && name.length > 5 && name.startsWith("mcp__")
 }
 
 /**

@@ -2567,7 +2567,7 @@ function validateMcpChanges(sessionId: string, events: SessionEvent[]): void {
       const call = calls.get(event.toolCallEventId)
       const key = event.toolCallEventId + "/" + event.type
       if (call?.block.type !== "tool_call" || call.turn !== event.turn || call.step !== event.step ||
-        (call.block.name !== "tool_search" && call.block.name !== "mcp_load_tools" && !isDynamicMcpToolName(call.block.name)) || seen.has(key) ||
+        (call.block.name !== "tool_search" && !isDynamicMcpToolName(call.block.name)) || seen.has(key) ||
         (event.type === "mcp/tools_removed" && seen.has(event.toolCallEventId + "/mcp/tools_added")) ||
         (event.type === "mcp/tools_added" && seen.has(event.toolCallEventId + "/mcp/tools_removed") &&
           (previous?.type !== "mcp/tools_removed" || previous.toolCallEventId !== event.toolCallEventId))) {

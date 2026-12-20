@@ -261,7 +261,7 @@ async function verifyDeferredTools(model: ModelConfig): Promise<void> {
       ? { ...event.item, arguments: { query: " " } } : undefined
     return sseEvent(event.type, { ...event, ...(item ? { item } : {}), sequence_number })
   }) }))
-  const discovery = ["tool_search", "mcp_list_tools", "mcp_load_tools"].map((name) => ({
+  const discovery = ["tool_search"].map((name) => ({
     name, description: "Local declaration", inputSchema: { type: "object" },
   }))
   const expectedSearch = {
@@ -269,8 +269,8 @@ async function verifyDeferredTools(model: ModelConfig): Promise<void> {
     parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
   }
   const old = { name: "from_summary", inputSchema: { type: "object" } }
-  const first = { name: "mcp_first", inputSchema: { properties: { first: { type: "number" } } } }
-  const second = { name: "mcp_second", inputSchema: { properties: { second: { type: "boolean" } } } }
+  const first = { name: "mcp__fixture__first", inputSchema: { properties: { first: { type: "number" } } } }
+  const second = { name: "mcp__fixture__second", inputSchema: { properties: { second: { type: "boolean" } } } }
   const fallback = { name: "fallback_tool", inputSchema: { properties: { current: { type: "string" } } } }
   const request: UnifiedModelRequest = {
     model: { providerId: model.providerId, modelId: model.modelId, name: model.name, protocol: model.protocol, reasoningLevel: "high" },
@@ -366,14 +366,14 @@ async function verifyDeferredTools(model: ModelConfig): Promise<void> {
     const pro = { ...model, name: "deepseek-v4-pro" }
     const normal = vendor.buildRequest({ ...request, model: { ...request.model, name: pro.name }, context: { history } }, { modelConfig: pro })
     assert.equal(normal.protocol, "responses")
-    assert.ok(normal.params.tools?.some((tool) => tool.type === "function" && tool.name === "mcp_load_tools"))
+    assert.ok(normal.params.tools?.some((tool) => tool.type === "function" && tool.name === "tool_search"))
     assert.ok(normal.params.tools?.some((tool) => tool.type === "function" && tool.name === first.name))
     assert.ok(!normal.params.tools?.some((tool) => tool.type === "function" && tool.name === old.name))
     assert.ok(!JSON.stringify(normal.params.input).includes("tool_search_output"))
     for (const purpose of [undefined, "summary"] as const) {
       const explicit = vendor.buildRequest({ ...request, context: { purpose, messages: [{ role: "system", content: "explicit" }] } }, { modelConfig: model })
       assert.equal(explicit.protocol, "responses")
-      assert.deepEqual(explicit.params.tools?.map((tool) => tool.type), ["function", "function", "function"])
+      assert.deepEqual(explicit.params.tools?.map((tool) => tool.type), ["function"])
     }
 
     append({ type: "summary/end", turn: 3, summaryId: "summary_1", fromEventSeq: 1, throughEventSeq: log.length,

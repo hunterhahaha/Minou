@@ -52,11 +52,6 @@ export function describeStructuredTool(name: string, fields: Record<string, unkn
       return { action: "读取网页", target: url, title: url, count: "读取网页", Icon: IconGlobe }
     }
     case "skill_load": return { action: completed ? "加载了技能" : "加载技能", target: label, title: label, count: "加载技能", Icon: IconCode }
-    case "mcp_list_tools": return { action: "查看 MCP 工具", target: "", count: "查看 MCP 工具", Icon: IconPlug }
-    case "mcp_load_tools": {
-      const names = Array.isArray(fields.names) ? fields.names.filter((value) => typeof value === "string").join("、") : ""
-      return { action: "加载 MCP 工具", target: names, title: names, count: "加载 MCP 工具", Icon: IconPlug }
-    }
     case "tool_search": return { action: "查找 MCP 工具", target: query, title: query, count: "查找 MCP 工具", Icon: IconSearch }
     case "request_permissions": {
       const paths = toolRecord(fields.path)
@@ -161,11 +156,7 @@ export function StructuredToolResult({ name, fields, text, loadedTools, onOpenWe
         {truncated && <li>结果已截断，请缩小搜索范围。</li>}</ul>
     }
   }
-  if (name === "mcp_list_tools" && text !== "No MCP tools found.") {
-    const entries = text.split("\n\n").map((entry) => /^([^\r\n]+)\r?\nServer ID: ([^\r\n]+)$/.exec(entry))
-    if (entries.every((entry) => entry !== null)) return <ul className="tool-result-list">{entries.map((entry, index) => <li key={index}>{entry[2]} · {entry[1]}</li>)}</ul>
-  }
-  if (name === "mcp_load_tools" || name === "tool_search") return <>
+  if (name === "tool_search") return <>
     {loadedTools?.length ? <ul className="tool-result-list">{loadedTools.map((entry, index) => <li key={index}>{entry}</li>)}</ul> : null}{raw}
   </>
   if (name === "update_plan") return <p className="tool-result-note">{Array.isArray(fields.plan) && fields.plan.length === 0 ? "已清空计划" : "已更新任务计划"}</p>

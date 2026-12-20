@@ -63,7 +63,7 @@ async function main(): Promise<void> {
           await options.gate
           yield { type: "block_start", index: 0, blockType: "tool_call" }
           yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: "policy",
-            name: tool ?? "mcp_load_tools", arguments: tool ? { value: "arguments" } : { names: Object.values(names) } } }
+            name: tool ?? "tool_search", arguments: tool ? { value: "arguments" } : { query: "remote" } } }
           yield { type: "stream_end", completion: "tool_calls" }
         } }
       }

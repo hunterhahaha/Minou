@@ -11,14 +11,14 @@ export function tokenizeMCPText(text: string): string[] {
   return text.replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
 }
 
-/** 每次 Catalog 完整更新后替换的内存 BM25 索引。 */
+/** 按需从当前 Catalog 建立的内存 BM25 索引。 */
 export class MCPToolSearch {
   private engine: ReturnType<typeof createBM25> | undefined
 
   /**
    * 用完整 Catalog 创建新索引，失败时不替换旧索引。
-   * @param tools 当前可用的具体工具，不读取其 Schema。
-   * @throws Error BM25 建索引失败，调用方不得发布半份目录。
+   * @param tools 当前可用的具体工具，仅读取 Schema 顶层参数名。
+   * @throws Error BM25 建索引失败，索引保持在构建前的状态。
    */
   rebuild(tools: readonly MCPCatalogTool[]): void {
     if (tools.length === 0) { this.engine = undefined; return }
@@ -26,7 +26,12 @@ export class MCPToolSearch {
     engine.defineConfig({ fldWeights: { text: 1 } })
     engine.definePrepTasks([tokenizeMCPText])
     for (const tool of tools) {
-      engine.addDoc({ text: [tool.serverId, tool.originalToolName, tool.definition.description ?? ""].join("\n") }, tool.name)
+      const properties = tool.definition.inputSchema.properties
+      const parameterNames = properties && typeof properties === "object" && !Array.isArray(properties)
+        ? Object.keys(properties).join(" ") : ""
+      const text = [tool.name, tool.serverId, tool.originalToolName, tokenizeMCPText(tool.originalToolName).join(" "),
+        tool.title, tool.definition.description, parameterNames].filter(Boolean).join(" ")
+      engine.addDoc({ text }, tool.name)
     }
     // wink 要求至少三个文档；空占位不含词元，无法成为检索结果。
     for (let index = tools.length; index < 3; index++) engine.addDoc({ text: "" }, `empty_${index}`)

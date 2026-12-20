@@ -151,7 +151,7 @@ Bash 和 PowerShell 的 `shell` 在各模式下都先判断完整命令。只有
 | `file` | `glob`、`grep`、`read`、`write`、`edit` |
 | `shell` | 普通命令，`tty` 缺省或为 `false` |
 | `terminal` | 交互式终端，`tty` 为 `true` |
-| `mcp` | `mcp_list_tools`、`mcp_load_tools`、`tool_search`，以及注册元数据为 `kind=mcp` 的远端工具 |
+| `mcp` | `tool_search`，以及注册元数据为 `kind=mcp` 的远端工具 |
 | `skill` | `skill_load` |
 
 除进程类别外，具体工具名精确匹配注册名，不支持通配符。远端 MCP 工具的分组依据注册元数据，不靠名字前缀识别。

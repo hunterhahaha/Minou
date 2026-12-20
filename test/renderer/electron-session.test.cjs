@@ -876,10 +876,8 @@ async function main() {
     ["skill_load", { name: "pdf" }, "Skill: pdf\nScope: project\n\n正文", "加载了技能pdf完成"],
     ["request_permissions", { path: { write: ["/project/main.ts"] }, network: true }, '{"approved":1,"rejected":1}', "申请权限文件写入、网络访问完成"],
     ["ask_user", { question: "选哪个？" }, '{"status":"answered","selected":["继续"],"customInput":""}', "向你提问选哪个？完成"],
-    ["mcp_list_tools", {}, "mcp_fixture_lookup\nServer ID: fixture", "查看 MCP 工具完成"],
-    ["mcp_load_tools", { names: ["mcp_fixture_lookup"] }, "Loaded 1 MCP tools.", "加载 MCP 工具mcp_fixture_lookup完成"],
-    ["tool_search", { query: "lookup" }, "Loaded 0 tools.", "查找 MCP 工具lookup完成"],
-    ["mcp_fixture_lookup", {}, "<b>原样显示</b>", "调用 MCP 工具fixture · lookup完成"],
+    ["tool_search", { query: "lookup" }, "Loaded 1 tools.", "查找 MCP 工具lookup完成"],
+    ["mcp__fixture__lookup", {}, "<b>原样显示</b>", "调用 MCP 工具fixture · lookup完成"],
     ["issue_list", { type: "task", status: "todo" }, '{"issues":[{"id":12,"title":"验证任务","status":"todo"}]}', "查看任务 · todo完成"],
     ["issue_read", { ids: [12] }, '{"details":[{"id":12,"issue":{"id":12,"title":"验证任务","content":"任务正文"}}]}', "读取任务或通知#12完成"],
     ["issue_create", { type: "notification", title: "更新通知" }, '{"id":13}', "发布通知更新通知完成"],
@@ -895,10 +893,10 @@ async function main() {
     await pushToolEvents(assistantReply(5, step, id, [{ type: "tool_call", toolCallId: id, name, arguments: args }]))
     const call = mergedToolHistory[eventIndex]
     const result = { ...toolResult(5, step, id, output), toolCallEventId: call.eventId }
-    const added = name === "mcp_load_tools" ? [{
+    const added = name === "tool_search" ? [{
       type: "mcp/tools_added", turn: 5, step, toolCallEventId: call.eventId,
-      tools: [{ entry: { name: "mcp_fixture_lookup", serverId: "fixture", originalToolName: "lookup" },
-        definition: { name: "mcp_fixture_lookup", inputSchema: { type: "object" } } }],
+      tools: [{ entry: { name: "mcp__fixture__lookup", serverId: "fixture", originalToolName: "lookup" },
+        definition: { name: "mcp__fixture__lookup", inputSchema: { type: "object" } } }],
     }] : []
     await pushToolEvents([...added, result])
   }
@@ -917,10 +915,10 @@ async function main() {
   assert.equal(await mappedResult(6, ".tool-result-link"), "打开来源网页")
   assert.equal(await mappedResult(8, ".tool-result-note"), "已批准 1 项 · 未批准 1 项")
   assert.equal((await mappedResult(9, ".tool-result-note"))?.trim(), "继续")
-  assert.equal(await mappedResult(11, ".tool-result-list > li"), "fixture · lookup")
-  assert.equal(await mappedResult(13, ".tool-result-content"), "<b>原样显示</b>")
-  assert.equal(await mappedResult(15, ".tool-result-list li > div"), "任务正文")
-  assert.equal(await mappedResult(20, ".tool-result-note"), "Reviewer · closed")
+  assert.equal(await mappedResult(10, ".tool-result-list > li"), "fixture · lookup")
+  assert.equal(await mappedResult(11, ".tool-result-content"), "<b>原样显示</b>")
+  assert.equal(await mappedResult(13, ".tool-result-list li > div"), "任务正文")
+  assert.equal(await mappedResult(18, ".tool-result-note"), "Reviewer · closed")
   const finalOnlySession = "final-only-display"
   const finalOnlyEvents = [
     { type: "turn/start", turn: 1, model },

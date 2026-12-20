@@ -179,8 +179,8 @@ function main(): void {
   testPairedRegistrationAndDefinitions()
   testDuplicatePreflightLeavesBothRegistriesConsistent()
   testNameAndSourceValidation()
-  const atomic = ["mcp_load_tools", "tool_search", "update_plan", "issue_create", "issue_update_task", "issue_manage_task", "team_member_manage"]
-  const readOnly = ["glob", "grep", "read", "skill_load", "mcp_list_tools", "ask_user", "issue_list", "issue_read", "team_member_list"]
+  const atomic = ["tool_search", "update_plan", "issue_create", "issue_update_task", "issue_manage_task", "team_member_manage"]
+  const readOnly = ["glob", "grep", "read", "skill_load", "ask_user", "issue_list", "issue_read", "team_member_list"]
   const unknown = ["write", "edit", "shell", "shell_input", "request_permissions", "web_search", "web_fetch"]
   assert.deepEqual([...atomic, ...readOnly, ...unknown].sort(), [...BUILTIN_TOOL_NAMES].sort())
   for (const name of atomic) assert.equal(toolRecoveryEffect(name), "atomic", name)

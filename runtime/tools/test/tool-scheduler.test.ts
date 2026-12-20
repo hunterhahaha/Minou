@@ -411,7 +411,6 @@ function testScheduleGroups(): void {
     "edit",
     "shell",
     "shell_input",
-    "mcp_load_tools",
     "tool_search",
   ]) {
     assert.equal(toolScheduleGroup(toolName), "exclusive", `${toolName} 应为独占执行`)
