@@ -241,15 +241,18 @@ async function main() {
   } finally { db.close() }
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.thinking-detail code')].map(node => node.textContent)"), ["本机思考过程"], "运行中只显示带文字的思考")
   assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), 0, "运行中的正文不显示 AI 复制入口")
-  assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 1, "运行中的整轮回复只显示一个助手标题")
-  assert.equal(await evaluate("Boolean(document.querySelector('.agent-working [data-turn-duration=\"live\"]')?.textContent?.endsWith('s'))"), true, "运行中通过独立计时器显示实时耗时")
+  assert.equal(await evaluate("document.querySelectorAll('.message-label, .assistant-avatar').length"), 0, "运行中不再渲染 Minou 协作伙伴标题与图标")
+  assert.equal(await evaluate("/^正在工作 .+s$/.test(document.querySelector('.agent-working [data-turn-duration=\"live\"]')?.textContent ?? '')"), true, "运行中通过独立计时器显示“正在工作 <耗时>”")
+  assert.equal(await evaluate("Boolean(document.querySelector('.agent-working').compareDocumentPosition(document.querySelector('.assistant-entry')) & Node.DOCUMENT_POSITION_FOLLOWING)"), true, "运行中的“正在工作”位于本轮助手回复内容的上方")
   assert.equal(await evaluate(`document.querySelectorAll('.turn-process, .final-answer').length`), 0, "没有 turn/end 时保持流式展示")
+  window.setContentSize(1200, 680)
+  await until(() => evaluate("innerHeight === 680"))
   releaseAnswer()
   await until(() => evaluate(`document.querySelectorAll('.user-bubble').length === 2 && document.querySelector('.session-phase')?.textContent === '准备就绪'`))
   assert.deepEqual(await readUsage(), ["上下文 11,015 / 256,000 Token", "缓存命中率 18.2%", "轮数 2", "工具调用 0"], "流式回复提交后显示输入和输出的占用量，排队消息开始后计入轮数")
   await until(() => evaluate(`(() => {
     const scroll = document.querySelector('.chat-scroll')
-    return scroll.scrollHeight > scroll.clientHeight && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 2
+    return scroll.scrollHeight > scroll.clientHeight + 100 && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 24
   })()`))
   assert.equal(await evaluate("Boolean(document.querySelector('.scroll-to-bottom'))"), false, "位于对话底部时隐藏按钮")
   await evaluate("document.querySelector('.chat-scroll').scrollTop = 0")
@@ -271,6 +274,8 @@ async function main() {
     return scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= bottomPadding + 2
       && !document.querySelector('.scroll-to-bottom')
   })()`))
+  window.setContentSize(1200, 800)
+  await until(() => evaluate("innerHeight === 800"))
   assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.assistant-entry[data-turn]')).map(node => ({
     turn: Number(node.dataset.turn), parent: node.tagName,
     process: node.querySelector(':scope > .turn-process')?.tagName,
@@ -289,7 +294,8 @@ async function main() {
   await evaluate(`document.querySelector('.assistant-entry[data-turn="1"] > .message-actions .message-copy-button').click()`)
   await until(() => evaluate("window.copiedMessages.at(-1) === '本机流式正文\\n\\n最终第二段'"))
   assert.equal(await evaluate("document.querySelectorAll('.assistant-entry[data-turn] > .message-actions .message-copy-button').length"), 2, "每条完整回复只提供一个正文复制入口")
-  assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 2, "每轮完成回复只渲染一个助手标题")
+  assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 2, "每轮完成回复只渲染一条耗时标题")
+  assert.equal(await evaluate("document.querySelectorAll('.assistant-avatar').length === 0 && [...document.querySelectorAll('.message-label [data-turn-duration=\"completed\"]')].every(node => /^工作了 .+s$/.test(node.textContent ?? ''))"), true, "完成态只显示“工作了 <耗时>”，不渲染图标或协作伙伴文案")
   assert.equal(await evaluate("document.querySelectorAll('.turn-process .message-label, .turn-process [aria-label=\"复制AI回复\"]').length"), 0, "过程区域不渲染重复标题或中间正文复制入口")
   const sessionSelectorAppearance = `Array.from(document.querySelectorAll('.chat-select-label select')).map(node => {
     const style = getComputedStyle(node)
@@ -477,7 +483,7 @@ async function main() {
     await evaluate(`new Promise(resolve => requestAnimationFrame(resolve))`)
     await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, fixtureSession)))
     await until(() => evaluate(`document.querySelector('.chat-page')?.dataset.sessionId === ${JSON.stringify(fixtureSession)} && document.querySelector('.turn-process') !== null`))
-    assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] .message-label [data-turn-duration=\"completed\"]')?.textContent ?? null"), reason === "error" ? null : "12s", "仅 completed 与 stopped 按 turn/start 与 turn/end 显示耗时，error 不显示")
+    assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] .message-label [data-turn-duration=\"completed\"]')?.textContent ?? null"), reason === "error" ? null : "工作了 12s", "仅 completed 与 stopped 按 turn/start 与 turn/end 显示“工作了 <耗时>”，error 不显示")
     assert.deepEqual(await evaluate(`({
       open: document.querySelector('.turn-process').open,
       finalCount: document.querySelectorAll('.final-answer').length,
@@ -489,7 +495,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] > .message-actions')"), null, "没有最终正文时不显示最终回复复制入口")
     await evaluate("document.querySelector('.turn-process > summary').click()")
     assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), 0, "停止、失败或没有最终正文时，展开过程也不显示 AI 复制入口")
-    assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 1, "终态过程中的助手步骤不重复渲染标题")
+    assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), reason === "error" ? 0 : 1, "终态仅在有耗时时渲染单条耗时行，过程步骤不重复渲染")
   }
   const stepSession = "assistant-step-display"
   const flatProcessSurfaces = `Array.from(document.querySelectorAll('.chat-detail, .chat-detail > summary, .approval-actions button, .composer button')).map(node => {
@@ -498,7 +504,7 @@ async function main() {
       borders: ['Top', 'Right', 'Bottom', 'Left'].map(side => style['border' + side + 'Width']) }
   })`
   const stepStages = [
-    { headers: 1, copies: 0, events: [
+    { headers: 0, copies: 0, events: [
       { type: "turn/start", turn: 1, model },
       { type: "user/message", turn: 1, message: { id: "u1", role: "user", content: [{ type: "text", text: "检查项目并汇总结果" }] } },
       ...assistantReply(1, 1, "a1", [
@@ -507,13 +513,13 @@ async function main() {
       ]),
       { type: "approval/request", turn: 1, step: 1, approvalId: "approval1", toolCallEventId: "call1", toolCallId: "shell1", blockId: "b1", toolName: "shell", arguments: { command: "dir" } },
     ] },
-    { headers: 1, copies: 0, events: [
+    { headers: 0, copies: 0, events: [
       { type: "approval/result", turn: 1, step: 1, approvalId: "approval1", decision: "denied" },
       { type: "tool/result", turn: 1, step: 1, toolCallEventId: "call1", toolCallId: "shell1", blockId: "b1", result: { status: "error", content: [{ type: "text", text: "审批已拒绝" }], error: { source: "tool", code: "APPROVAL_DENIED", message: "审批已拒绝" } } },
       { type: "assistant/block_start", turn: 1, step: 2, blockId: "b2", index: 0, blockType: "text" },
       { type: "assistant/block_delta", turn: 1, step: 2, blockId: "b2", delta: { type: "text", text: "改用文件读取工具继续检查。" } },
     ] },
-    { headers: 1, copies: 0, events: [
+    { headers: 0, copies: 0, events: [
       { type: "assistant/block_end", turn: 1, step: 2, blockId: "b2", index: 0, block: { type: "text", text: "改用文件读取工具继续检查。" } },
       { type: "assistant/block_end", turn: 1, step: 2, blockId: "b3", index: 1,
         block: { type: "tool_call", toolCallId: "read1", name: "read", arguments: { path: "README.md" } } },
@@ -524,7 +530,7 @@ async function main() {
       ]),
     ] },
     { headers: 1, copies: 1, events: [{ type: "turn/end", turn: 1, reason: "completed" }] },
-    { headers: 2, copies: 1, events: [
+    { headers: 1, copies: 1, events: [
       { type: "turn/start", turn: 2, model },
       { type: "user/message", turn: 2, message: { id: "u2", role: "user", content: [{ type: "text", text: "继续检查下一项" }] } },
       ...assistantReply(2, 1, "a4", [{ type: "text", text: "正在检查下一项。" }]),
@@ -557,9 +563,11 @@ async function main() {
     assert.equal(surfaces.filter(surface => !['send-button', 'settings-primary-button', 'settings-secondary-button'].includes(surface.name)).every(surface => surface.background === 'rgba(0, 0, 0, 0)'), true,
       "执行过程、内部展开入口和辅助输入按钮保持透明：" + JSON.stringify(surfaces))
     assert.equal(await evaluate("[...document.querySelectorAll('.process-content')].every(node => node.children.length === 1 && node.firstElementChild.matches('code.language-text') && node.querySelectorAll('pre, button, .markdown-content').length === 0)"), true, "每项详情仅有一层纯文本代码块")
+    if (index === 3) {
+      assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn=\"1\"]').firstElementChild.matches('.message-label')"), true, "完成态耗时位于回复的最上面")
+    }
     if (index === 1) {
       assert.equal(await evaluate("document.querySelector('.approval-result > summary').textContent.includes('审批已拒绝')"), true, "执行过程按结果事件显示已拒绝")
-      assert.equal(await evaluate("document.querySelector('.assistant-entry').firstElementChild.matches('.message-label')"), true, "助手标题位于回复的最上面")
       await evaluate("document.querySelector('.chat-scroll').scrollTop = 0")
       const disclosureAppearance = `(() => {
         const node = document.querySelector('.thinking-detail > summary'), style = getComputedStyle(node), arrow = getComputedStyle(node, '::after')

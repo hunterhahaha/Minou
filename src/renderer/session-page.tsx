@@ -1,6 +1,6 @@
 /** 从工作区事件字典派生聊天页面；输入操作仅走 preload 的固定 Session API。 */
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
-import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconSparkles, IconTool } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconPlayerStop, IconShieldCheck, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, FileChange, FileReference, McpToolApprovalPayload, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
@@ -284,12 +284,23 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     if (result && toolCallCounts.get(identity) === 1) pairedResultIds.add(result.eventId)
     else toolResults.set(identity, null)
   }
-  /** 未结束 Turn 的首个 Assistant Step 承担整轮标题；完成态由 Turn 容器承担。 */
-  const firstAssistantByTurn = new Map<number, string>()
-  for (const block of blocks) {
-    if (block.kind === "assistant" && !firstAssistantByTurn.has(block.turn)) firstAssistantByTurn.set(block.turn, block.id)
-  }
   const approvalRequests = new Map(events.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
+  const activeTurn = control?.phase === "running" ? control.currentTurn : undefined
+  let firstActiveOutputId: string | undefined
+  if (activeTurn !== undefined) {
+    for (const block of blocks) {
+      if (block.kind === "completed-turn") continue
+      if (block.kind === "assistant") {
+        if (block.turn === activeTurn) { firstActiveOutputId = block.id; break }
+      } else if (block.event.turn === activeTurn && block.event.type !== "user/message" && block.event.type !== "approval/request" && !pairedResultIds.has(block.id)) {
+        firstActiveOutputId = block.id
+        break
+      }
+    }
+  }
+  const workingIndicator = control?.phase === "running" ? <div className="agent-working" key={JSON.stringify([key, "agent-working"])} role="status">{control.pendingAskUser
+    ? <>等待你的回答{view.activeTurnElapsedMs !== undefined && <span className="turn-duration turn-duration-live turn-duration-sep" data-turn-duration="live">正在工作 {formatTurnDuration(view.activeTurnElapsedMs, true)}</span>}</>
+    : <><span className="working-dots"><i /><i /><i /></span>{view.activeTurnElapsedMs !== undefined ? <span className="turn-duration turn-duration-live" data-turn-duration="live">正在工作 {formatTurnDuration(view.activeTurnElapsedMs, true)}</span> : "正在工作"}</>}</div> : null
   /**
    * 依据 `.chat-scroll` 当前滚动位置确定视口正在阅读的用户消息 ID。
    */
@@ -395,18 +406,16 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     return null
   }
   /**
-   * 展示过程内容；仅未结束 Turn 的首个 Assistant Step 显示整轮标题，过程项不提供 AI 复制入口。
+   * 展示过程内容或未结束 Turn 的助手步骤；过程项不提供 AI 复制入口。
    * @param item 一个 Assistant Step 或原始事件展示项。
-   * @param showAssistantLabel 是否在该 Step 上显示整轮标题；完成态过程项保持 false。
    * @returns 对应内容的展示容器；组件 key 在当前对话内稳定。
    */
-  function itemView(item: ChatItem, showAssistantLabel = false) {
+  function itemView(item: ChatItem) {
     if (item.kind === "event" && item.event.type === "approval/request") return null
     if (item.kind === "event" && pairedResultIds.has(item.id)) return null
     return <div className={"chat-entry " + (item.kind === "assistant" ? "assistant-entry" : "")}
       data-user-message-id={item.kind === "event" && item.event.type === "user/message" ? item.event.eventId : undefined}
       key={JSON.stringify([key, item.id])}>
-      {item.kind === "assistant" && showAssistantLabel && <div className="message-label"><span className="assistant-avatar"><IconSparkles size={13} /></span><strong>Minou</strong><span>协作伙伴</span></div>}
       {item.kind === "assistant" ? item.blocks.map((content, index) => <AssistantBlock block={content} key={item.blockPositions[index]} onOpenWeb={onOpenWeb}
         toolResult={content.type === "tool_call" ? toolResults.get(toolDisplayKey(item.turn, item.step, content.toolCallId)) ?? undefined : undefined} />) : eventView(item.event)}
     </div>
@@ -423,22 +432,24 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
           {!hasHistory && <p role="status">{view.loading ? "正在加载对话…" : "等待加载对话"}</p>}
           {!footer && hasHistory && events.length === 0 && <p role="status">暂无对话记录。</p>}
           {view.loadError && <p className="chat-error" role="alert">{view.loadError} <button onClick={onRetry}>重试</button></p>}
-          {blocks.map((block) => {
-            if (block.kind !== "completed-turn") return itemView(block, block.kind === "assistant" && firstAssistantByTurn.get(block.turn) === block.id)
+          {blocks.flatMap((block) => {
+            if (block.kind !== "completed-turn") {
+              const rendered = itemView(block)
+              return workingIndicator && block.id === firstActiveOutputId ? [workingIndicator, rendered] : [rendered]
+            }
             const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes")
             const process = block.process.filter((item) => item.kind !== "event" || (item.event.type !== "turn/end" && item.event.type !== "turn/file_changes" && item.event.type !== "approval/request" && !pairedResultIds.has(item.id)))
-            return <div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
-              <div className="message-label"><span className="assistant-avatar"><IconSparkles size={13} /></span><strong>Minou</strong><span>协作伙伴</span>{block.durationMs !== undefined && <span className="turn-duration" data-turn-duration="completed" title={`用时 ${formatTurnDuration(block.durationMs)}`}>{formatTurnDuration(block.durationMs)}</span>}</div>
+            return [<div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
+              {block.durationMs !== undefined && <div className="message-label"><span className="turn-duration" data-turn-duration="completed" title={`工作了 ${formatTurnDuration(block.durationMs)}`}>工作了 {formatTurnDuration(block.durationMs)}</span></div>}
               {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{process.map((item) => itemView(item))}</details>}
               {block.finalAnswer.length > 0 && <div className="final-answer">
                 {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} />)}
               </div>}
               {fileChanges.map((item) => itemView(item))}
               {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
-            </div>
+            </div>]
           })}
-          {control?.phase === "running" && <div className="agent-working" role="status">{control.pendingAskUser
-            ? "等待你的回答" : <><span className="working-dots"><i /><i /><i /></span>Minou 正在处理任务</>}{view.activeTurnElapsedMs !== undefined && <span className="turn-duration turn-duration-live" data-turn-duration="live">{formatTurnDuration(view.activeTurnElapsedMs, true)}</span>}</div>}
+          {workingIndicator && !firstActiveOutputId && workingIndicator}
           <div ref={endRef} />
         </div>
       </div>
