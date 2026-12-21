@@ -445,3 +445,20 @@
   .appearance-segmented > button { min-height: 44px; }
   .appearance-preview-disclosure > summary { min-height: 44px; }
 }
+
+/* 归档页以留白分组，长标题换行时仍为恢复按钮保留空间。 */
+.archive-content { box-sizing: border-box; width: 100%; max-width: 880px; margin-inline: auto; padding: 32px clamp(16px, 5cqi, 48px) 40px; }
+.archive-page-heading { margin-bottom: var(--space-8); }
+.archive-page-heading h2 { margin: 0; color: var(--text-strong); font-size: 17px; line-height: 24px; font-weight: 600; }
+.archive-content .settings-state { margin-inline: 0; }
+.archive-groups { display: grid; gap: var(--space-6); }
+.archive-group-heading, .archive-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.archive-group-heading { padding-bottom: var(--space-3); }
+.archive-group-heading h3 { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; color: var(--text-strong); font-size: var(--font-size-ui); }
+.archive-group-heading h3 svg, .archive-row button { flex: none; }
+.archive-group-heading h3 span, .archive-row-copy { min-width: 0; overflow-wrap: anywhere; }
+.archive-group-heading > span, .archive-meta { color: var(--muted); font-size: var(--font-size-note); line-height: var(--line-height-note); }
+.archive-group-heading > span { flex: none; }
+.archive-list { margin: 0; padding: 0; list-style: none; }
+.archive-row { padding-block: var(--space-3); border-top: 1px solid var(--border-subtle); }
+.archive-row-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); margin-bottom: 3px; color: var(--text-strong); font-weight: 500; }

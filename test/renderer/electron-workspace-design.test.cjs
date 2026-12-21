@@ -449,6 +449,35 @@ async function verifyArchiveFlow() {
   await until(() => evaluate("[...document.querySelectorAll('.settings-nav-option')].some(node => node.textContent === '归档对话')"))
   await evaluate("[...document.querySelectorAll('.settings-nav-option')].find(node => node.textContent === '归档对话').click()")
   await until(() => evaluate("Boolean(document.querySelector('[aria-label=归档对话] .settings-secondary-button'))"))
+  assert.deepEqual(await evaluate(`({
+    project: document.querySelector('.archive-group-heading h3').textContent,
+    count: document.querySelector('.archive-group-heading > span').textContent,
+    timestamp: document.querySelector('.archive-row time').dateTime,
+    team: document.querySelector('.archive-row-title .archive-meta').textContent,
+  })`), { project: projects[0].name, count: "1 个对话", timestamp: updatedAt, team: "团队对话" })
+  const archiveAlignment = `(() => {
+    const bounds = (selector) => document.querySelector(selector).getBoundingClientRect()
+    const canvas = bounds('[aria-label=归档对话]')
+    const title = bounds('.archive-page-heading h2')
+    const group = bounds('.archive-group-heading')
+    const row = bounds('.archive-row')
+    const button = bounds('.archive-row button')
+    return title.left === group.left && group.left === row.left
+      && group.right === row.right && row.right === button.right
+      && row.left - canvas.left >= 16 && canvas.right - row.right >= 16
+  })()`
+  assert.equal(await evaluate(archiveAlignment), true, "宽窗标题与列表对齐，操作远离画布边缘")
+  window.setContentSize(500, 700)
+  await until(() => evaluate("innerWidth === 500 && Boolean(document.querySelector('.settings-titlebar-back'))"))
+  assert.equal(await evaluate(archiveAlignment), true, "窄窗标题与列表仍共用内边距")
+  assert.equal(await evaluate(`(() => {
+    const row = document.querySelector('.archive-row')
+    const button = row.querySelector('button')
+    const bounds = button.getBoundingClientRect()
+    return row.scrollWidth <= row.clientWidth && bounds.width > 0 && bounds.right <= innerWidth
+  })()`), true, "窄窗保留归档条目与恢复按钮")
+  window.setContentSize(1000, 760)
+  await until(() => evaluate("innerWidth === 1000 && Boolean(document.querySelector('.settings-back-button'))"))
   await click("[aria-label=归档对话] .settings-secondary-button")
   await until(() => evaluate("document.querySelector('[aria-label=归档对话]')?.textContent.includes('暂无归档对话') && Boolean(document.querySelector('.project-sessions .session-name'))"))
   await click(".settings-back-button")
@@ -537,7 +566,7 @@ async function main() {
   ipcMain.handle(session.archiveSession, (_event, projectId, sessionId) => {
     assert.equal(projectId, PROJECT)
     assert.equal(sessionId, "project-session")
-    archivedSession = { ...projects[0].sessions.shift(), projectId, kind: "ordinary" }
+    archivedSession = { ...projects[0].sessions.shift(), projectId, kind: "router" }
   })
   ipcMain.handle(session.listArchivedSessions, () => archivedSession ? [archivedSession] : [])
   ipcMain.handle(session.restoreSession, (_event, projectId, sessionId) => {

@@ -649,7 +649,7 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
         {section === "mxc" && <MxcSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "search" && <section className="settings-dialog-content" aria-label="搜索服务设置"><WebSearchSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
         {section === "mcp" && <section className="settings-dialog-content" aria-label="MCP 设置"><McpSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
-        {section === "archives" && <ArchivedSessionsSettings onRestored={onSessionRestored} />}
+        {section === "archives" && <ArchivedSessionsSettings projects={projects.status === "ready" ? projects.value : []} onRestored={onSessionRestored} />}
         {section === "skills" && <section className="settings-dialog-content" aria-label="技能设置"><SkillSettings projects={projects} onReloadProjects={onReloadProjects} skillsByScope={skillsByScope} onSkillsChange={onSkillsChange} onBusyChange={handleCreatingChange} /></section>}
         {toast && <div key={toast.id} className="settings-toast" data-tone={toast.tone} role={toast.tone === "error" ? "alert" : "status"} aria-live={toast.tone === "error" ? "assertive" : "polite"}>
           {toast.tone === "error" ? <IconAlertCircle size={15} stroke={2} aria-hidden="true" /> : <IconCheck size={15} stroke={2} aria-hidden="true" />}
