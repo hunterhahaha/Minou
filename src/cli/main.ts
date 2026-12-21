@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** 独立 Node CLI 装配入口：直接组合现有 Runtime，无 Electron 或 IPC。 */
 import { createHash, randomUUID } from "node:crypto"
-import { mkdir, stat } from "node:fs/promises"
+import { mkdir, open, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import type { Writable } from "node:stream"
@@ -22,7 +22,7 @@ import {
 } from "../../runtime/memory/src/index.ts"
 import type { ModelRef } from "../../runtime/model/src/types.ts"
 import { initNetworkDispatcher } from "../../runtime/network/src/dispatcher.ts"
-import { createFileSessionEventLog, initializeSessionEventDatabase } from "../../runtime/session/src/event-log.ts"
+import { createFileSessionEventLog, SESSION_EVENTS_FILE } from "../../runtime/session/src/event-log.ts"
 import type { FileSessionEventLog } from "../../runtime/session/src/event-log.ts"
 import type { ApprovalDecision, SessionEvent, SessionEventInput } from "../../runtime/session/src/events.ts"
 import { indexAssistantBlocks, stepKey } from "../../runtime/session/src/events.ts"
@@ -308,19 +308,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (!request || prompt === undefined) throw new Error("CLI 请求未初始化。")
     timeout = setTimeout(() => stop("timeout"), request.timeoutSeconds * 1000)
     const { paths, config } = await initializeConfigFilesSnapshot(userProfile, {
-      skipSkills: request.isolated.skill, skipMemory: request.isolated.memory, skipCommandPermissions: true,
+      skipSkills: request.isolated.skill, skipMemory: request.isolated.memory, skipCommandPermissions: true, skipSessionRuntime: true,
     })
     checkStopped()
     recordDirectory = directory
     const outputDirectory = join(directory, "tool_output")
-    const databasePath = join(directory, "events.sqlite")
+    const sessionLogPath = join(directory, SESSION_EVENTS_FILE)
     if (!continuation) {
       await mkdir(outputDirectory, { recursive: true, mode: 0o700 })
-      await initializeSessionEventDatabase(databasePath)
+      await (await open(sessionLogPath, "wx", 0o600)).close()
       checkStopped()
     }
-    eventLogPath = databasePath
-    const log = eventLog = createFileSessionEventLog({ sessionId, projectGroupId: "default", sessionDirectory: directory, databasePath })
+    eventLogPath = sessionLogPath
+    const log = eventLog = createFileSessionEventLog({ sessionId, projectGroupId: "default", sessionDirectory: directory })
     dispatcher = initNetworkDispatcher()
     const selectedModel = model = "model" in request ? request.model : resolveModel(paths.providerDatabasePath, request)
     const adapter = await createTurnModelAdapter(paths, selectedModel, request.supportsReasoning)
@@ -414,7 +414,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       skills?.resolveSkills("default") ?? buildSkillContext([], estimateLocalTokens),
     ]).then(([agentsmd, memorymd, skillBaseline]) => ({ agentsmd, memorymd, skills: skillBaseline, mcp: [] }))
     const sessionState = createFileSessionState({
-      projectId: "default", sessionId, sessionDirectory: directory, databasePath,
+      projectId: "default", sessionId, sessionDirectory: directory,
       metaDatabasePath: paths.metaDatabasePath, initialSettings: { model: selectedModel, sandboxMode: mode },
       readEvents: () => log.readEvents(!continuation), resolveCurrentBaseline,
       estimateSkillTokens: estimateLocalTokens,
@@ -468,7 +468,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const initial = await log.appendTurnStartAndUserMessage([
       { type: "turn/start", turn, model: selectedModel },
       { type: "user/message", turn, message: { id: randomUUID(), role: "user", content: [{ type: "text", text: prompt }] } },
-    ], undefined, checkStopped, updates)
+    ], updates)
     startedTurn = true
     await publishCommittedEvents(initial)
     if (updates.length) await sessionState.repairDerivedState(await log.readEvents() as SessionEvent[])
@@ -539,11 +539,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             writeLoadedTools: async (entries, batch) => {
               const inputs = batch ? mcpToolChanges(batch.change, context.turn, context.step, context.toolCallEventId) : []
               if (finished) throw createAbortError()
-              const committed = batch ? await log.appendToolResult(() => {
-                context.signal.throwIfAborted()
-                if (finished) throw createAbortError()
-                return toolResultEvent(context, batch.result)
-              }, inputs) : []
+              if (batch) context.signal.throwIfAborted()
+              const committed = batch ? await log.appendToolResult(toolResultEvent(context, batch.result), inputs) : []
               if (batch) context.onResultCommitted?.(batch.result)
               try { await sessionState.writeLoadedMCPTools(entries, inputs.length ? committed[inputs.length - 1].seq : undefined) }
               catch (error) {

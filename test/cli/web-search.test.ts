@@ -6,7 +6,6 @@ import type { ServerResponse } from "node:http"
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 import { initializeConfigFilesSnapshot } from "../../src/main/config-files.ts"
 import { saveModel, saveProvider, setProviderApiKey } from "../../src/main/provider-store.ts"
 import { saveWebSearchProvider, setActiveWebSearchProvider, WEB_SEARCH_DATABASE_FILE } from "../../runtime/tools/src/web-search/store.ts"
@@ -98,15 +97,15 @@ async function main(): Promise<void> {
     assert.equal(result.metrics.steps, 2)
     assert.doesNotMatch(stdout + stderr, /search-secret|model-secret/)
     assert.ok(result.record_directory)
-    const db = new DatabaseSync(join(result.record_directory, "events.sqlite"), { readOnly: true })
-    try {
-      const rows = db.prepare("SELECT event_json FROM session_events WHERE type = 'tool/result'").all()
+    {
+      const text = await readFile(join(result.record_directory, "events.jsonl"), "utf8")
+      const rows = text.trimEnd().split("\n").map((line) => JSON.parse(line)).filter((event) => event.type === "tool/result")
       assert.equal(rows.length, 1)
-      const event = JSON.parse(String(rows[0].event_json))
+      const event = rows[0]
       assert.equal(event.result.status, "success")
       assert.equal(event.toolCallId, "search-call")
       assert.match(JSON.stringify(event.result), /CLI Search/)
-    } finally { db.close() }
+    }
     console.log("CLI web-search: 真实子进程注册、HTTP 搜索、结果回填和内部日志通过")
   } finally {
     server.closeAllConnections()

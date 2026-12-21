@@ -5,7 +5,7 @@ import { emptyCommandPermissions } from "../../runtime/tools/src/shell/command-p
 import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
 
-import { initializeSessionEventDatabase } from "../../runtime/session/src/event-log.ts"
+import { initializeSessionRuntimeDatabase, SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
 import { initializeSessionMetaDatabase } from "../../runtime/session/src/meta-store.ts"
 import { DEFAULT_TEAM_WAKEUP_CONFIG, isTeamWakeupConfig, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 import { checkConfig } from "./config-schema.ts"
@@ -70,6 +70,8 @@ export interface InitializedConfigFilesSnapshot {
 export interface ConfigInitializationOptions {
   /** Headless CLI 跳过桌面项目权限表初始化。 */
   skipCommandPermissions?: boolean
+  /** Headless CLI skips the desktop queue and Team database. */
+  skipSessionRuntime?: boolean
   /** 为 true 时不创建、扫描或同步任何 Skill 来源目录与 registry。 */
   skipSkills?: boolean
   /** 为 true 时不创建或初始化项目记忆目录与 MEMORY.md。 */
@@ -344,7 +346,7 @@ export async function initializeConfigFilesSnapshot(
       ...projects.map((project) => initializeMemoryDirectory(join(sessionsDir, project.id))),
     ])
   }
-  await initializeSessionEventDatabase(join(rootDir, "events.sqlite"), true)
+  if (!options.skipSessionRuntime) await initializeSessionRuntimeDatabase(join(rootDir, SESSION_RUNTIME_DATABASE_FILE))
   initializeSessionMetaDatabase(metaDatabasePath)
 
   return {

@@ -107,7 +107,7 @@ async function fixture(profile: string, approval = false) {
   } as unknown as SessionRuntimeGlobal
   registerSessionIpcHandlers(ipc, (projectId, sessionId, onStateChanged) => {
     const runtime = new SessionRuntime({ sessionId, projectGroupId: projectId, sessionDirectory: join(paths.rootDir, "sessions", projectId, sessionId),
-      databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "test", global, onStateChanged })
+      databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "test", global, onStateChanged })
     const repair = runtime.repairSession.bind(runtime)
     runtime.repairSession = async () => { repairs.push(sessionId); return repair() }
     const adapter = runtime.createLoopOptions.bind(runtime)

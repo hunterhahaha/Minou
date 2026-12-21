@@ -62,7 +62,7 @@ async function main(): Promise<void> {
       projectGroupId: "default",
       sessionId,
       sessionDirectory: join(paths.rootDir, "sessions", "default", sessionId),
-      databasePath: join(paths.rootDir, "events.sqlite"),
+      databasePath: join(paths.rootDir, "session-runtime.sqlite"),
       metaDatabasePath: paths.metaDatabasePath,
       systemPrompt: "read-file-state test",
       global,

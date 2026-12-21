@@ -64,6 +64,18 @@ async function main(): Promise<void> {
   ], latestSeq: 4, control: { ...control, throughSeq: 4 } }
   const querySummary = createSessionApi({ invoke: async () => withSummary })
   assert.deepEqual(await querySummary.getSessionData("default", "s"), withSummary)
+  const user = withSummary.events[1]
+  assert.equal(user.type, "user/message")
+  if (user.type !== "user/message") assert.fail()
+  const notify = { ...user, origin: "team_issue", issueIds: [1, 2], deliveryIds: ["first", "second"] } as const
+  const queryDelivery = (event: unknown) => createSessionApi({ invoke: async () => ({
+    ...withSummary, events: [withSummary.events[0], event, ...withSummary.events.slice(2)],
+  }) })
+  assert.deepEqual((await queryDelivery(notify).getSessionData("default", "s")).events[1], notify)
+  for (const corrupt of [{ ...notify, deliveryIds: undefined }, { ...notify, deliveryIds: ["same", "same"] },
+    { ...notify, issueIds: [1] }, { ...notify, origin: undefined }]) {
+    await assert.rejects(queryDelivery(corrupt).getSessionData("default", "s"), /无效/)
+  }
   const firstUpdate: SessionUpdate = { kind: "event", projectId: "default", sessionId: "s", sessionKind: "router", event: withSummary.events[0] }
   for (const handler of handlers) {
     handler({}, firstUpdate)

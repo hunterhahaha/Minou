@@ -189,7 +189,7 @@ async function main() {
   } }
   registerSessionIpcHandlers(port, (projectId, sessionId, onStateChanged) => new SessionRuntime({
     sessionId, projectGroupId: projectId, sessionDirectory: join(paths.rootDir, "sessions", projectId, sessionId),
-    databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, global, systemPrompt: "offline", onStateChanged,
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, global, systemPrompt: "offline", onStateChanged,
   }), error => failures.push(error), { sendSessionUpdateToRenderer: update => {
     if (holdUpdates) { heldUpdates.push(update); return }
     if (window && !window.isDestroyed()) window.webContents.send(channels.update, update)

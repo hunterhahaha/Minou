@@ -9,7 +9,7 @@ import assert from "node:assert/strict"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
+import { initializeSessionRuntimeDatabase } from "../../session/src/event-log.ts"
 import { createAbortError } from "../../error/src/abort.ts"
 
 import type { ModelAdapter, ModelRef, ModelStreamEvent } from "../../model/src/types.ts"
@@ -34,6 +34,7 @@ import { fakeSessionQueue } from "../../../test/fixtures/session-queue.ts"
 const MODEL: ModelRef = { providerId: "provider-1", protocol: "anthropic_messages", modelId: "model-1", name: "claude-test", reasoningLevel: "medium" }
 const OTHER_MODEL: ModelRef = { providerId: "provider-2", protocol: "responses", modelId: "model-2", name: "gpt-test", reasoningLevel: "high" }
 const MESSAGE = [{ type: "text" as const, text: "你好" }]
+let fixtureDatabase: string
 
 /**
  * 创建内存 SessionRuntime 夹具，替换存储和上下文入口以记录调用顺序及模型选择。
@@ -86,7 +87,6 @@ function fixture(
     createSessionDirectory: async () => { calls.push("createDirectory") },
     appendTurnStartAndUserMessage: async (
       inputs: Parameters<SessionRuntime["appendTurnStartAndUserMessage"]>[0],
-      queuedMessageId?: string,
     ) => {
       calls.push("appendBatch")
       batches.push(inputs)
@@ -98,7 +98,6 @@ function fixture(
         throw new Error("unreachable")
       }
       events.push(start, message)
-      messageQueue.consume(queuedMessageId)
       return [start, message]
     },
     prepareExistingTurn: async () => { calls.push("prepare") },
@@ -151,7 +150,7 @@ function fixture(
     sessionId,
     sessionDirectory: join(tmpdir(), sessionId),
     projectGroupId: "default",
-    databasePath: join(tmpdir(), "unused-events.sqlite"),
+    databasePath: fixtureDatabase,
     metaDatabasePath: join(tmpdir(), "unused-meta.sqlite"),
     systemPrompt: "test",
     global,
@@ -582,7 +581,7 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
     ["call-denied", "shell"],
     ["call-cancelled", "edit"],
     ["call-without-approval", "grep"],
-    ["call-atomic", "issue_create"],
+    ["call-team-write", "issue_create"],
     ["call-dynamic", "mcp__offline__remote"],
     ["call-permissions", "request_permissions"],
     ["call-with-existing-result", "read"],
@@ -696,7 +695,7 @@ async function testRepairApprovalAndToolResults(): Promise<void> {
     ["APPROVAL_DENIED", "The tool call was not approved."],
     ["CANCELLED", cancelled],
     ["TOOL_RESULT_UNAVAILABLE", "The runtime was interrupted during tool execution, and the result could not be saved. This tool has no side effects. You can call it again to obtain the result."],
-    ["TOOL_EFFECTS_NOT_COMMITTED", "The runtime was interrupted during tool execution, and the result could not be saved. The operation's changes and its result are committed in the same transaction, so this call's changes were not committed. Check the current state before deciding whether to retry."],
+    ["EXECUTION_STATE_UNKNOWN", unknown],
     ["EXECUTION_STATE_UNKNOWN", unknown],
     ["EXECUTION_STATE_UNKNOWN", unknown],
   ]
@@ -842,9 +841,10 @@ async function testConcreteRuntimeBindings(): Promise<void> {
     const createdAdapters: Array<import("../../model/src/types.ts").ModelAdapter> = []
     const metaDatabasePath = join(root, "meta.sqlite")
     initializeSessionMetaDatabase(metaDatabasePath)
+    await initializeSessionRuntimeDatabase(join(root, "session-runtime.sqlite"))
     const runtime = new SessionRuntime({
       projectGroupId: "00000000-0000-4000-8000-000000000001",
-      databasePath: join(root, "events.sqlite"),
+      databasePath: join(root, "session-runtime.sqlite"),
       metaDatabasePath,
       sessionId,
       sessionDirectory,
@@ -1075,6 +1075,7 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
   const root = await mkdtemp(join(tmpdir(), "minou-interrupt-continue-"))
   const metaDatabasePath = join(root, "meta.sqlite")
   initializeSessionMetaDatabase(metaDatabasePath)
+  await initializeSessionRuntimeDatabase(join(root, "session-runtime.sqlite"))
   let active: SessionRuntime | undefined
   let requests = 0
   let reachedPartial!: () => void
@@ -1130,7 +1131,7 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
   } as unknown as SessionRuntimeGlobal
   const options = {
     sessionId: "session-stop-continue", projectGroupId: "default" as const,
-    sessionDirectory: join(root, "session-stop-continue"), databasePath: join(root, "events.sqlite"),
+    sessionDirectory: join(root, "session-stop-continue"), databasePath: join(root, "session-runtime.sqlite"),
     metaDatabasePath, systemPrompt: "system", global,
   }
   try {
@@ -1156,13 +1157,10 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
       assert.deepEqual(snapshot.streamEvents.map(({ streamSeq, afterSeq }) => [streamSeq, afterSeq]), [[1, 3], [2, 3], [3, 3], [4, 3]])
       assert.equal(snapshot.throughSeq, 3)
       assert.equal(snapshot.events.at(-1)?.type, "step/start")
-      const db = new DatabaseSync(options.databasePath, { readOnly: true })
-      try {
-        const rows = db.prepare("SELECT seq, type, event_json FROM session_events ORDER BY seq").all()
-        assert.deepEqual(rows.map(({ seq, type }) => [seq, type]), [
-          [1, "turn/start"], [2, "user/message"], [3, "step/start"],
-        ])
-      } finally { db.close() }
+      const rows: SessionEvent[] = (await readFile(join(options.sessionDirectory, "events.jsonl"), "utf8")).trimEnd().split("\n").map((line) => JSON.parse(line))
+      assert.deepEqual(rows.map(({ seq, type }) => [seq, type]), [
+        [1, "turn/start"], [2, "user/message"], [3, "step/start"],
+      ])
       active.close()
       releasePartial()
       await completion
@@ -1203,23 +1201,30 @@ async function testInterruptedThinkingCanContinue(interruption: "stop" | "crash"
  * @throws Error 断言或场景执行失败时向上传播，测试入口记录错误并设置失败退出码。
  */
 async function main(): Promise<void> {
-  await testNewSession()
-  await testContinueSession()
-  await testOneAdapterServesAllStepsInTurn()
-  await testQueuedMessagesRunInOrder()
-  await testFailureBoundaries()
-  await testRepairInterruptedTextStep()
-  await testRepairApprovalAndToolResults()
-  await testInterruptedToolCallDoesNotCreateOrphanResult()
-  await testRepairPreservesContextAndUncommittedSummary()
-  await testCorruptedLogIsRejectedBeforeWrites()
-  await testConcreteRuntimeBindings()
-  await testEmptyAndUnchangedAgentsMdUpdates()
-  await testRuntimeScopedCancellation()
-  await testInterruptedThinkingCanContinue("stop")
-  await testInterruptedThinkingCanContinue("crash")
-  await testInterruptedThinkingCanContinue("retry")
-  console.log("session-runtime.test.ts: SessionRuntime 入口与恢复断言通过")
+  const root = await mkdtemp(join(tmpdir(), "minou-runtime-fixture-"))
+  fixtureDatabase = join(root, "session-runtime.sqlite")
+  try {
+    await initializeSessionRuntimeDatabase(fixtureDatabase)
+    await testNewSession()
+    await testContinueSession()
+    await testOneAdapterServesAllStepsInTurn()
+    await testQueuedMessagesRunInOrder()
+    await testFailureBoundaries()
+    await testRepairInterruptedTextStep()
+    await testRepairApprovalAndToolResults()
+    await testInterruptedToolCallDoesNotCreateOrphanResult()
+    await testRepairPreservesContextAndUncommittedSummary()
+    await testCorruptedLogIsRejectedBeforeWrites()
+    await testConcreteRuntimeBindings()
+    await testEmptyAndUnchangedAgentsMdUpdates()
+    await testRuntimeScopedCancellation()
+    await testInterruptedThinkingCanContinue("stop")
+    await testInterruptedThinkingCanContinue("crash")
+    await testInterruptedThinkingCanContinue("retry")
+    console.log("session-runtime.test.ts: SessionRuntime 入口与恢复断言通过")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 }
 
 main().catch((error: unknown) => {

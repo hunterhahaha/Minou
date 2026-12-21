@@ -71,7 +71,7 @@ async function main() {
   ipcMain.removeHandler(STARTUP_DATA_IPC_CHANNELS.listProviders)
   ipcMain.handle(STARTUP_DATA_IPC_CHANNELS.listProviders, () => [{ providerId: "p", name: "测试", type: "custom", protocol: "chat_completions", models: [{ modelId: "m", name: "本地模型", isDefault: true, contextWindow: 128000, maxOutputTokens: 4096, supportsReasoning: false, reasoningLevels: ["low", "medium", "high"], reasoningField: { path: ["reasoning", "effort"] } }] }])
   registerSessionIpcHandlers(ipcMain, (projectId, sessionId, onStateChanged) => {
-    const session = new SessionRuntime({ sessionId, projectGroupId: projectId, sessionDirectory: join(paths.rootDir, "sessions", projectId, sessionId), databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, global, systemPrompt: "test", onStateChanged })
+    const session = new SessionRuntime({ sessionId, projectGroupId: projectId, sessionDirectory: join(paths.rootDir, "sessions", projectId, sessionId), databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, global, systemPrompt: "test", onStateChanged })
     sessions.push(session)
     return session
   }, (error) => { throw new Error(JSON.stringify(error)) }, { sendSessionUpdateToRenderer: (update) => {

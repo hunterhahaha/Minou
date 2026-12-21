@@ -88,7 +88,7 @@ async function main() {
       supportsReasoning: true, reasoningLevels: ["medium"], reasoningField: { path: ["reasoning", "effort"] } }] }])
   dispatch = registerSessionIpcHandlers(ipcMain, (projectId, sessionId, onStateChanged) => new SessionRuntime({
     projectGroupId: projectId, sessionId, sessionDirectory: join(paths.rootDir, "sessions", projectId, sessionId),
-    databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath,
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath,
     systemPrompt: "offline", global: runtimeGlobal, onStateChanged,
   }), (error) => failures.push(error), { sendSessionUpdateToRenderer(update) {
     window.webContents.send(SESSION_IPC_CHANNELS.update, update)

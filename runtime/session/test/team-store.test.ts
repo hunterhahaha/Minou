@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import { isSessionArchived, listArchivedSessionIds, updateSessionStatus } from "../src/session-status.ts"
 import { Worker } from "node:worker_threads"
-import { createFileSessionEventLog, initializeSessionEventDatabase } from "../src/event-log.ts"
+import { createFileSessionEventLog, initializeSessionRuntimeDatabase } from "../src/event-log.ts"
 import type { ToolResultEventInput, UserMessageContent, UserMessageEventInput } from "../src/events.ts"
 import type { DatabaseSync } from "node:sqlite"
 import { listRunnableQueues, SessionMessageQueue, sessionTransaction, withSessionDatabase } from "../src/message-queue.ts"
@@ -27,7 +27,7 @@ const { join } = require("node:path")
 async function run() {
   const { path, entry, gate, method, args } = workerData
   const { TeamStore } = await import(pathToFileURL(join(entry, "team-store.ts")).href)
-  const { createFileSessionEventLog } = await import(pathToFileURL(join(entry, "event-log.ts")).href)
+
   const store = new TeamStore(path)
   const ready = new Int32Array(gate)
   Atomics.add(ready, 0, 1)
@@ -35,22 +35,8 @@ async function run() {
   while (Atomics.load(ready, 0) < 2) {
     if (Atomics.wait(ready, 0, 1, 5000) === "timed-out") throw new Error("另一线程未达到竞态起点")
   }
-  if (method !== "consume") return store[method](...args)
-  const [identity, sessionDirectory] = args
-  const log = createFileSessionEventLog({
-    databasePath: path, projectGroupId: identity.projectId, sessionId: identity.sessionId, sessionDirectory, team: true,
-  })
-  let summary
-  await log.appendTeamNotification(1, (db) => {
-    summary = store.consumeUnread(db, identity, 1)[0]
-    if (!summary) return
-    return { type: "user/message", turn: 1, message: {
-      id: "racing-notification", role: "user", content: [{ type: "text", text: summary.preview }],
-    } }
-  })
-  return summary
+  return store[method](...args)
 }
-
 run().then(
   (value) => parentPort.postMessage({ ok: true, value }),
   (error) => parentPort.postMessage({ ok: false, code: error.code, message: error.message }),
@@ -59,7 +45,7 @@ run().then(
 
 /** 并发声明中的方法和可复制参数。 */
 interface RaceCall {
-  method: "createMember" | "publishIssue" | "updateTaskStatus" | "createIssueResult" | "manageTask" | "consume"
+  method: "createMember" | "publishIssue" | "updateTaskStatus" | "createIssueResult" | "manageTask"
   args: unknown[]
 }
 
@@ -115,8 +101,8 @@ function task(store: TeamStore, actor: TeamIdentity, id: number): TaskIssue {
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-team-store-"))
   try {
-    const path = join(root, "events.sqlite")
-    await initializeSessionEventDatabase(path, true)
+    const path = join(root, "session-runtime.sqlite")
+    await initializeSessionRuntimeDatabase(path)
     let now = 100
     const store = new TeamStore(path, () => now)
 
@@ -185,6 +171,21 @@ async function main(): Promise<void> {
       }))
     }
 
+    const namesRouter = router("member-names")
+    const invalidNames = ["router", "ROUTER", "a/b", "a\\b", "a:b", "a*b", "a?b", 'a"b',
+      "a<b", "a>b", "a|b", ".", "..", "dev. ", "a\u0000b", "a\u007fb"]
+    for (const name of invalidNames) {
+      assert.throws(() => member(namesRouter, name), { code: "invalid_argument" })
+    }
+    assert.deepEqual(store.listMembers(namesRouter), [])
+    assert.equal(member(namesRouter, " Alice ").name, "Alice")
+    assert.equal(member(namesRouter, "Équipe").name, "Équipe")
+    for (const name of ["alice", "ALICE", "équipe"]) {
+      assert.throws(() => member(namesRouter, name), { code: "conflict" })
+    }
+    assert.throws(() => store.closeMember(namesRouter, "alice"), /alice/)
+    assert.equal(member(router("separate-member-names"), "alice").name, "alice")
+
     const atomicRouter = router("atomic-results")
     const atomicMember = member(atomicRouter, "Atomic owner")
     const atomicDirectory = join(root, atomicRouter.sessionId)
@@ -192,7 +193,7 @@ async function main(): Promise<void> {
     let failResult = false
     let eventId = 0
     const atomicLog = createFileSessionEventLog({
-      databasePath: path, projectGroupId: "default", sessionId: atomicRouter.sessionId, sessionDirectory: atomicDirectory,
+      projectGroupId: "default", sessionId: atomicRouter.sessionId, sessionDirectory: atomicDirectory,
       createEventId: () => failResult ? "atomic-event-1" : `atomic-event-${++eventId}`,
     })
     await atomicLog.appendTurnStartAndUserMessage([
@@ -201,38 +202,38 @@ async function main(): Promise<void> {
     ])
 
     /**
-     * Inject a result insert failure after the business SQL, then retry the same operation successfully.
+     * Inject a result write failure and verify that the committed business state survives.
      * @param name Unique call label in this event log.
      * @param write Team business operation using the supplied event transaction.
-     * @returns Rollback and successful commit assertions.
+     * @returns Business commit and result persistence assertions.
      */
-    async function verifyAtomicWrite(name: string, write: (db: DatabaseSync) => unknown): Promise<void> {
+    async function verifyCommittedWrite(name: string, write: (db: DatabaseSync) => unknown): Promise<void> {
       const before = snapshot(atomicRouter)
       const events = await atomicLog.readEvents()
-      const input = (db: DatabaseSync): ToolResultEventInput => ({
-        type: "tool/result", turn: 1, step: 1, toolCallEventId: `source-${name}`, toolCallId: name, blockId: `block-${name}`,
-        result: { status: "success", content: [{ type: "text", text: JSON.stringify(write(db)) }] },
-      })
+      const result = withSessionDatabase(path, (db) => sessionTransaction(db, () => write(db)))
+      const input: ToolResultEventInput = {
+        type: "tool/result", turn: 1, step: 1, toolCallEventId: name, toolCallId: name, blockId: name,
+        result: { status: "success", content: [{ type: "text", text: JSON.stringify(result) }] },
+      }
       failResult = true
-      await assert.rejects(atomicLog.appendToolResult(input), /无法追加/)
-      assert.deepEqual(snapshot(atomicRouter), before)
+      await assert.rejects(atomicLog.appendToolResult(input), /Duplicate event ID/)
+      assert.notDeepEqual(snapshot(atomicRouter), before)
       assert.deepEqual(await atomicLog.readEvents(), events)
       failResult = false
       const committed = await atomicLog.appendToolResult(input)
-      assert.notDeepEqual(snapshot(atomicRouter), before)
       assert.deepEqual(await atomicLog.readEvents(), [...events, ...committed])
     }
 
-    await verifyAtomicWrite("member-create", (db) => store.createMember(atomicRouter, {
+    await verifyCommittedWrite("member-create", (db) => store.createMember(atomicRouter, {
       name: "Atomic reviewer", description: "Review", identityPrompt: "Review tasks",
     }, SETTINGS, db))
-    await verifyAtomicWrite("issue-create", (db) => store.publishIssue(atomicRouter, {
+    await verifyCommittedWrite("issue-create", (db) => store.publishIssue(atomicRouter, {
       ...TEXT, type: "task", assignee: "Atomic owner",
     }, db))
-    await verifyAtomicWrite("issue-update", (db) => store.updateTaskStatus(atomicMember, 0, "in_progress", db))
-    await verifyAtomicWrite("issue-submit", (db) => store.createIssueResult(atomicMember, { ...TEXT, type: "submission", taskId: 0 }, db))
-    await verifyAtomicWrite("issue-manage", (db) => store.manageTask(atomicRouter, 0, { action: "reassign", assignee: "Atomic reviewer" }, db))
-    await verifyAtomicWrite("member-close", (db) => store.closeMember(atomicRouter, "Atomic owner", db))
+    await verifyCommittedWrite("issue-update", (db) => store.updateTaskStatus(atomicMember, 0, "in_progress", db))
+    await verifyCommittedWrite("issue-submit", (db) => store.createIssueResult(atomicMember, { ...TEXT, type: "submission", taskId: 0 }, db))
+    await verifyCommittedWrite("issue-manage", (db) => store.manageTask(atomicRouter, 0, { action: "reassign", assignee: "Atomic reviewer" }, db))
+    await verifyCommittedWrite("member-close", (db) => store.closeMember(atomicRouter, "Atomic owner", db))
 
     // T01 发布、收件人、同名成员及身份隔离。
     const r1 = router("delivery")
@@ -245,7 +246,7 @@ async function main(): Promise<void> {
     assert.notEqual(b1.sessionId, sameName.sessionId)
     assert.throws(() => member(r1, " B "), (e) => e instanceof TeamStoreError && e.code === "conflict")
     assert.throws(() => member(r1, " Router "), /保留名/)
-    assert.equal(member(r1, "router").name, "router")
+    assert.throws(() => member(r1, "router"), /保留名/)
     assert.equal(store.identity("default", "ordinary"), undefined)
     const directed = store.publishIssue(r1, { ...TEXT, type: "task", assignee: "B", priority: "high" })
     assert.deepEqual(directed, { id: 0, directedRecipientIds: [b1.sessionId] })
@@ -383,10 +384,10 @@ async function main(): Promise<void> {
     assert.throws(() => store.readIssues(a5, [0, -1]), /非负安全整数/)
     assert.throws(() => store.readIssues(a5, Number.MAX_SAFE_INTEGER + 1), /非负安全整数/)
     withSessionDatabase(path, (db) => sessionTransaction(db, () => {
-      db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at)
-        VALUES (?, ?, ?, 1, ?)`).run(r5.workspaceId, c5.sessionId, submission.id, now)
-      assert.deepEqual(store.consumeUnread(db, c5, 1), [])
+      db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at, delivery_id)
+        VALUES (?, ?, ?, 1, ?, 'unauthorized')`).run(r5.workspaceId, c5.sessionId, submission.id, now)
     }))
+    assert.deepEqual(store.peekUnread(c5, 1), [])
     assert.equal(store.hasUnread(c5), false)
 
     // T06 第三次打回失败。T07 Router 限制、重新指派、直接修改和有效提交。
@@ -487,33 +488,26 @@ async function main(): Promise<void> {
     store.manageTask(r8, redelivered, { action: "reassign", assignee: "A" })
     assert.equal(unread(a8).filter((id) => id === redelivered).length, 1)
     assert.equal(task(store, r8, redelivered).rejectionCount, 0)
-    const r8log = createFileSessionEventLog({ databasePath: path, projectGroupId: a8.projectId, team: true,
+    const r8log = createFileSessionEventLog({ projectGroupId: a8.projectId,
       sessionId: a8.sessionId, sessionDirectory: logDirectory })
-    await r8log.appendTeamNotificationTurn({ type: "turn/start", turn: 1, model: MODEL },
-      (db) => notificationEvent(1, "first-review", store.consumeUnread(db, a8, 10)))
-    store.manageTask(r8, redelivered, { action: "reassign", assignee: "A" })
-    assert.deepEqual(unread(a8), [redelivered])
-    store.updateTaskStatus(a8, redelivered, "in_progress")
-    store.createIssueResult(a8, { ...TEXT, type: "submission", taskId: redelivered })
-    const consumed = await race(path, [
-      { method: "consume", args: [a8, logDirectory] },
-      { method: "manageTask", args: [r8, redelivered, { action: "reassign", assignee: "A" }] },
+    const initial = store.peekUnread(a8, 10)
+    await r8log.appendTurnStartAndUserMessage([
+      { type: "turn/start", turn: 1, model: MODEL }, notificationEvent(1, "first-review", initial),
     ])
-    assert.ok(consumed.every((item) => item.ok), JSON.stringify(consumed))
-    const received = (consumed[0] as { value: UnreadIssue }).value
-    assert.equal(received.id, redelivered)
-    assert.equal(received.type, "task")
-    assert.equal(received.mentioned, true)
-    assert.equal(unread(a8).includes(redelivered), received.status === "pending_review")
-    assert.equal((await r8log.readEvents()).length, 3)
-    await r8log.appendTeamNotification(1, (db) => {
-      const items = store.consumeUnread(db, a8, 10)
-      return notificationEvent(1, "remaining", items)
-    })
-    assert.equal(store.hasUnread(a8), false)
+    store.ackUnread(a8, initial)
     store.manageTask(r8, redelivered, { action: "reassign", assignee: "A" })
-    assert.deepEqual(unread(a8), [redelivered])
-
+    const oldDelivery = store.peekUnread(a8, 10)
+    assert.deepEqual(oldDelivery.map(({ id }) => id), [redelivered])
+    await r8log.appendTeamNotification(notificationEvent(1, "before-reassign", oldDelivery))
+    store.manageTask(r8, redelivered, { action: "reassign", assignee: "A" })
+    store.ackUnread(a8, oldDelivery)
+    const newDelivery = store.peekUnread(a8, 10)
+    assert.deepEqual(newDelivery.map(({ id }) => id), [redelivered])
+    assert.notEqual(oldDelivery[0].deliveryId, newDelivery[0].deliveryId)
+    await r8log.appendTeamNotification(notificationEvent(1, "after-reassign", newDelivery))
+    store.ackUnread(a8, newDelivery)
+    assert.equal(store.hasUnread(a8), false)
+    assert.equal((await r8log.readEvents()).length, 4)
     // T09 默认范围、状态、稳定顺序、筛选、分页和 Unicode 预览。
     const r9 = router("listing")
     const a9 = member(r9, "A")
@@ -560,7 +554,7 @@ async function main(): Promise<void> {
     assert.equal(store.transitionStatus(b17, "idle", { status: "interrupted", reason: "唤醒失败" }), true)
     const interruptedDelivery = store.publishIssue(r17, { ...TEXT, type: "notification", mentions: ["B"] })
     assert.equal(store.hasUnread(b17), true)
-    withSessionDatabase(path, (db) => sessionTransaction(db, () => assert.deepEqual(store.consumeUnread(db, b17, 1), [])))
+    assert.deepEqual(store.peekUnread(b17, 1), [])
     assert.equal(store.transitionStatus(c17, "idle", { status: "running" }), true)
     assert.equal(store.transitionStatus(c17, "idle", { status: "running" }), false)
     assert.throws(() => store.closeMember(r17, "C"), /只有空闲或异常中断/)
@@ -618,14 +612,15 @@ async function main(): Promise<void> {
     assert.deepEqual(unread(a21), [cleanup, unrelatedNotification])
     const a21dir = join(root, a21.sessionId)
     await mkdir(a21dir)
-    const a21log = createFileSessionEventLog({ databasePath: path, projectGroupId: a21.projectId, team: true,
+    const a21log = createFileSessionEventLog({ projectGroupId: a21.projectId,
       sessionDirectory: a21dir, sessionId: a21.sessionId })
-    await a21log.appendTeamNotificationTurn({ type: "turn/start", turn: 1, model: MODEL }, (db) => {
-      const items = store.consumeUnread(db, a21, 1)
-      assert.equal(items[0].id, cleanup)
-      assert.equal(items[0].mentioned, false)
-      return notificationEvent(1, "old-cleanup", items)
-    })
+    const oldUnread = store.peekUnread(a21, 1)
+    assert.equal(oldUnread[0].id, cleanup)
+    assert.equal(oldUnread[0].mentioned, false)
+    await a21log.appendTurnStartAndUserMessage([
+      { type: "turn/start", turn: 1, model: MODEL }, notificationEvent(1, "old-cleanup", oldUnread),
+    ])
+    store.ackUnread(a21, oldUnread)
     store.manageTask(r21, cleanup, { action: "reassign", assignee: "A" })
     assert.deepEqual(unread(a21), [cleanup, unrelatedNotification])
     assert.deepEqual(unread(b21), [unrelatedNotification])
@@ -641,46 +636,36 @@ async function main(): Promise<void> {
     assert.deepEqual(unread(b21), [unrelatedNotification])
     assert.deepEqual(unread(c21), [cleanup, unrelatedNotification])
 
-    // 事件日志提交失败时保留未读，成功时呈现可恢复的协作来源。
-    const rLog = router("event-rollback", "running")
+    const rLog = router("startup-log", "running")
+    for (let i = 0; i < 12; i++) store.publishIssue(rLog, { ...TEXT, type: "task", content: exactly + "末" })
     const aLog = member(rLog, "A")
     const aLogDir = join(root, aLog.sessionId)
     await mkdir(aLogDir)
-    const log = createFileSessionEventLog({ databasePath: path, projectGroupId: aLog.projectId, team: true,
+    const log = createFileSessionEventLog({ projectGroupId: aLog.projectId,
       sessionId: aLog.sessionId, sessionDirectory: aLogDir })
-    for (let i = 0; i < 11; i++) store.publishIssue(rLog, {
-      ...TEXT, type: "notification", mentions: ["A"], content: exactly + "末",
-    })
-    withSessionDatabase(path, (db) => {
-      assert.throws(() => store.consumeUnread(db, aLog, 1), /通知事件写事务/)
-      db.exec(`CREATE TRIGGER fail_event BEFORE INSERT ON team_session_events WHEN NEW.type = 'user/message'
-        BEGIN SELECT RAISE(ABORT, 'event persistence failed'); END`)
-    })
-    const append = () => log.appendTeamNotificationTurn({ type: "turn/start", turn: 1, model: MODEL }, (db) => {
-      assert.throws(() => store.consumeUnread(db, aLog, 11), /0 至 10/)
-      const items = store.consumeUnread(db, aLog, 10)
-      assert.equal(items.length, 10)
-      assert.ok(items.every(({ preview, mentioned }) => preview === exactly + "…" && mentioned))
-      return notificationEvent(1, "notifications", items)
-    })
-    await assert.rejects(append(), (error) => error instanceof Error &&
-      error.cause instanceof Error && /event persistence failed/.test(error.cause.message))
-    assert.equal(unread(aLog).length, 11)
-    assert.deepEqual(await log.readEvents(), [])
-    withSessionDatabase(path, (db) => db.exec("DROP TRIGGER fail_event"))
-    assert.equal((await append())?.[1].origin, "team_issue")
-    assert.deepEqual(unread(aLog), [10])
-    await log.appendTeamNotification(1, (db) => notificationEvent(1, "last", store.consumeUnread(db, aLog, 10)))
+    assert.throws(() => store.peekUnread(aLog, 11), /0 至 10/)
+    const first = store.peekUnread(aLog, 10)
+    assert.equal(first.length, 10)
+    assert.ok(first.every(({ preview, mentioned }) => preview === exactly + "…" && !mentioned))
+    await log.appendTurnStartAndUserMessage([
+      { type: "turn/start", turn: 1, model: MODEL }, notificationEvent(1, "first-ten", first),
+    ])
+    assert.equal(unread(aLog).length, 12)
+    store.ackUnread(aLog, first)
+    const rest = store.peekUnread(aLog, 10)
+    assert.equal(rest.length, 2)
+    assert.equal(new Set([...first, ...rest].map(({ deliveryId }) => deliveryId)).size, 12)
+    await log.appendTeamNotification(notificationEvent(1, "last-two", rest))
+    store.ackUnread(aLog, rest)
     assert.equal(store.hasUnread(aLog), false)
-    assert.equal((await log.readEvents()).length, 3)
     await log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" })
-
     // 启动只结算仍持久化为运行中的会话，保留已记录的 Turn 和已关闭状态。
     assert.equal(store.transitionStatus(aLog, "idle", { status: "running" }), true)
     const pendingBeforeStartup = snapshot(r17).unread
     const runningBeforeStartup = store.identities().filter((identity) => store.status(identity) === "running").length
-    assert.equal(store.settleOnStartup("启动结算"), runningBeforeStartup)
-    assert.equal(store.settleOnStartup("重复结算"), 0)
+    assert.equal(await store.settleOnStartup(async (identity) => identity.sessionId === aLog.sessionId ?
+      (await log.readEvents()).filter((event) => event.type === "turn/start").at(-1)?.turn ?? null : null, "启动结算"), runningBeforeStartup)
+    assert.equal(await store.settleOnStartup(async () => null, "重复结算"), 0)
     assert.deepEqual(store.interruption(rLog), { reason: "启动结算", at: now })
     assert.deepEqual(store.interruption(aLog), { reason: "启动结算", at: now, turn: 1 })
     assert.equal(store.status(a17), "closed")
@@ -702,9 +687,9 @@ async function main(): Promise<void> {
  * @param items 本次事务消费的摘要。
  * @returns 有摘要才生成写入事件。
  */
-function notificationEvent(turn: number, id: string, items: UnreadIssue[]): UserMessageEventInput | undefined {
-  if (items.length === 0) return
-  return { type: "user/message", turn, message: {
+function notificationEvent(turn: number, id: string, items: UnreadIssue[]): UserMessageEventInput {
+  return { type: "user/message", turn, origin: "team_issue", issueIds: items.map(({ id }) => id),
+    deliveryIds: items.map(({ deliveryId }) => deliveryId), message: {
     id, role: "user", content: [{ type: "text", text: items.map((item) => item.preview).join("\n") }],
   } }
 }
@@ -732,16 +717,15 @@ async function verifyOrdinaryQueue(root: string, path: string): Promise<void> {
   assert.deepEqual(reopened.read()[0].fileReferences, referenced.fileReferences)
   assert.ok(listRunnableQueues(path).some(({ sessionId }) => sessionId === "ordinary"))
   const ordinaryLog = createFileSessionEventLog({
-    databasePath: path, projectGroupId: "default", sessionDirectory: ordinaryDirectory, sessionId: "ordinary",
+    projectGroupId: "default", sessionDirectory: ordinaryDirectory, sessionId: "ordinary",
   })
   const batch = [
     { type: "turn/start", turn: 1, model: MODEL },
     { type: "user/message", turn: 1, message: { id: firstId, role: "user", ...referenced } },
   ] as const
-  await assert.rejects(ordinaryLog.appendTurnStartAndUserMessage(batch, firstId, () => { throw new Error("rollback") }), /rollback/)
+  await ordinaryLog.appendTurnStartAndUserMessage(batch)
   assert.deepEqual(reopened.read().map((message) => message.messageId), [firstId, secondId])
-  await assert.rejects(ordinaryLog.readEvents(), /不存在/)
-  await ordinaryLog.appendTurnStartAndUserMessage(batch, firstId)
+  reopened.removeCommitted([firstId])
   assert.deepEqual(reopened.read().map((message) => message.messageId), [secondId])
   assert.equal((await ordinaryLog.readEvents()).length, 2)
 }

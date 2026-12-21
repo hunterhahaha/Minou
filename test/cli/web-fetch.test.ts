@@ -7,7 +7,6 @@ import type { ServerResponse } from "node:http"
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, dirname } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 import { initializeConfigFilesSnapshot } from "../../src/main/config-files.ts"
 import { saveModel, saveProvider, setProviderApiKey } from "../../src/main/provider-store.ts"
 import type { RunResult } from "../../src/cli/protocol.ts"
@@ -101,11 +100,11 @@ async function main(): Promise<void> {
     assert.equal(result.metrics.steps, 2)
     assert.doesNotMatch(stdout + stderr, /model-secret/)
     assert.ok(result.record_directory)
-    const db = new DatabaseSync(join(result.record_directory, "events.sqlite"), { readOnly: true })
-    try {
-      const rows = db.prepare("SELECT event_json FROM session_events WHERE type = 'tool/result'").all()
+    {
+      const text = await readFile(join(result.record_directory, "events.jsonl"), "utf8")
+      const rows = text.trimEnd().split("\n").map((line) => JSON.parse(line)).filter((event) => event.type === "tool/result")
       assert.equal(rows.length, 1)
-      const event = JSON.parse(String(rows[0].event_json))
+      const event = rows[0]
       assert.equal(event.result.status, "success")
       assert.equal(event.toolCallId, "fetch-call")
       assert.match(JSON.stringify(event.result), /CLI fetched/)
@@ -114,7 +113,7 @@ async function main(): Promise<void> {
       assert.ok(outputPath)
       assert.equal(dirname(outputPath), join(result.record_directory, "tool_output"))
       assert.equal(await readFile(outputPath, "utf8"), fullText)
-    } finally { db.close() }
+    }
     console.log("CLI web-fetch: 真实子进程注册、HTTP 抓取、结果回填和内部日志通过")
   } finally {
     server.closeAllConnections()

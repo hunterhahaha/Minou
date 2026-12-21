@@ -30,11 +30,12 @@ CREATE TABLE IF NOT EXISTS session_queue_pauses (
  * 在共享会话数据库运行同步操作，并在返回前关闭连接。
  * @param path 事件数据库路径。
  * @param operation 使用当前连接的操作。
+ * @param timeout SQLite 锁等待时间，单位为毫秒。
  * @returns 操作结果。
  * @throws Error 数据库访问失败时抛出。
  */
-export function withSessionDatabase<T>(path: string, operation: (db: DatabaseSync) => T): T {
-  const db = new DatabaseSync(path)
+export function withSessionDatabase<T>(path: string, operation: (db: DatabaseSync) => T, timeout = 0): T {
+  const db = new DatabaseSync(path, { timeout })
   try { return operation(db) } finally { db.close() }
 }
 
@@ -138,6 +139,18 @@ export class SessionMessageQueue {
     withSessionDatabase(this.path, (db) => db.prepare(
       "INSERT OR IGNORE INTO session_queue_pauses (project_id, session_id) VALUES (?, ?)",
     ).run(this.projectId, this.sessionId))
+  }
+
+  /**
+   * Removes queue entries whose user messages already exist in the log.
+   * @param ids Committed message IDs for the bound session.
+   */
+  removeCommitted(ids: readonly string[]): void {
+    if (!ids.length) return
+    withSessionDatabase(this.path, (db) => sessionTransaction(db, () => {
+      const remove = db.prepare("DELETE FROM session_message_queue WHERE project_id = ? AND session_id = ? AND message_id = ?")
+      for (const id of ids) remove.run(this.projectId, this.sessionId, id)
+    }), 2000)
   }
 }
 

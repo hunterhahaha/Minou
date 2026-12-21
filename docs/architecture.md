@@ -73,7 +73,7 @@ Composer 的 `@` 查询调用 [文件查看器 IPC](../src/main/file-explorer-ip
 
 ## 桌面 Team Mode
 
-聊天页头的「团队模式」通过 preload 的 `startTeamSession` 提交首条消息。主进程在首轮事件事务中保存 Router 与 Workspace 身份，返回会话、Turn 和 Workspace ID。历史查询的 `kind` 与首个实时事件携带的 `sessionKind` 都来自主进程识别的会话角色，Renderer 据此选中对应模式。普通聊天与 Router 共用 `SessionPage`、原会话路由、侧栏及搜索。列表索引从普通事件表生成，成员事件单独保存在 Team 事件表。
+聊天页头的「团队模式」通过 preload 的 `startTeamSession` 提交首条消息。主进程先在运行期数据库保存 Router 与 Workspace 身份，再追加并同步首轮 JSONL 批次，返回会话、Turn 和 Workspace ID。历史查询的 `kind` 与首个实时事件携带的 `sessionKind` 都来自主进程识别的会话角色，Renderer 据此选中对应模式。普通聊天与 Router 共用 `SessionPage`、原会话路由、侧栏及搜索。列表索引从分组直接子目录的日志首尾记录核对，成员日志与派生文件放在所属 Router 的成员目录。
 
 Router 页头的「团队成员」通过可信会话 IPC 查询所属 Workspace 内的名称、描述和调度状态。选中成员可打开只读历史。工作台先订阅再读历史，按序号合并查询期间到达的事件。主进程按项目、成员及窗口维护订阅，取消订阅、主文档重载、渲染进程退出或窗口销毁时解除。
 
@@ -85,9 +85,9 @@ Router 的系统提示词要求划分写入范围，派发后依靠通知跟进�
 
 主进程消费普通会话和 Router 已提交的 `user/message` 或 `turn/end` 时，核对该分组的工作区会话索引。成员的这两类事件通过独立成员更新通道发送。Team 会话活动结束时，主进程结算调度状态并在回到空闲时检查未读。
 
-[TeamMode](../src/main/team-mode.ts) 在 Issue 事务提交后尝试立即唤醒定向接收人，非定向未读由转为空闲或定时检查处理。会话 IPC 和持久状态校验共同防止重复启动。空闲唤醒在一个事务创建 Turn、写入首批通知及消费未读。忙中会话在正常 Step 前按每步至多 10 条注入，首批计入首步限额。通知通过 `origin: "team_issue"` 持久化到 `user/message`，模型历史带有宿主协作消息标识。轮询间隔保存后应用于空闲 Router 和成员。
+[TeamMode](../src/main/team-mode.ts) 在 Issue 事务提交后尝试立即唤醒定向接收人，非定向未读由转为空闲或定时检查处理。会话 IPC 和持久状态校验共同防止重复启动。空闲唤醒将 Turn 和首批通知追加并同步到日志，然后按投递 ID 确认未读。忙中会话在正常 Step 前按每步至多 10 条注入，首批计入首步限额。Issue 通知通过 `origin: "team_issue"` 与成对的 `issueIds`、`deliveryIds` 持久化到 `user/message`。若确认未读前发生中断，恢复根据历史投递 ID 清理残留。模型历史带有宿主协作消息标识。轮询间隔保存后应用于空闲 Router 和成员。
 
-Issue 写工具和 `team_member_manage` 使用调用方的 Event Log 事务保存业务变更与 `tool/result`。结果事件提交后才发布，定向唤醒与关闭成员后的运行时清理也在提交后执行。接收方的通知投递使用自己的未读消费事务。
+Issue 写工具和 `team_member_manage` 先在 `session-runtime.sqlite` 提交业务变更，再写入并发布 `tool/result`。定向唤醒与关闭成员后的运行时清理依据已提交的业务变更。若结果缺失，恢复提示副作用可能已提交，并且只补写结果与轮次收尾事件。
 
 启动先将持久忙中的 Router 和成员标记为异常中断，再恢复调度。所属 Router 页面可以恢复单个成员，真实发送会在首个 Step 前并行尝试恢复同 Workspace 的中断成员。两个入口共享每会话修复，单次等待上限为 5 秒，失败和超时保留中断，晚到结果无法重启会话。中断的 Router 在用户从该页面发送消息时修复自身。
 
@@ -170,12 +170,12 @@ Windows 原生 [PTY 后端](../runtime/tools/src/terminal/backend.ts) 使用 nod
 - Skill 启用项按名称合并，Project 同名来源覆盖 Global，禁用的 Project 项也可屏蔽 Global；描述进入上下文，正文通过 `skill_load` 按需读取。来源历史按 scope + path 区分，已有来源的状态变化静默同步。
 - MCPManager 共享连接和完整 Catalog，各 Session 单独记录载入身份。`tool_search` 搜索并载入。首次搜索按当前 Catalog 建立索引，目录变化后的下一次搜索重建。预算为模型窗口的 5%，按最近调用记录淘汰；单批自身超预算时仍整批载入。实际载入和淘汰产生有序增量。同一次载入先提交移除、再提交带定义快照的新增，事件提交后同步 Session Meta。再次搜索命中已载入工具时也提交当前定义快照，覆盖后续请求中的旧定义；新载入计数不包含刷新项。模型请求使用历史定义，真正执行仍由当前 Catalog 校验工具和参数。
 - 已连接 Server 每 60 秒轮询完整工具目录，也响应目录变更通知，两条入口共用串行刷新和超时控制。等价目录跳过发布，刷新失败保留上次目录，断开或退出时清理定时器。定义标识由描述和递归按对象键排序的 Schema 计算 SHA-256。
-- 执行动态工具时先核对 Session 载入状态。工具下线时提交移除与错误结果，定义变化时在同一事件事务提交移除、最新定义与错误结果，再同步 Session Meta。重载保留调用时间，更新工具自身的 Token 估算，模型在下一步使用新定义。该分支不执行预算淘汰，项目权限按独立文件管理。
+- 执行动态工具时先核对 Session 载入状态。工具下线时提交移除与错误结果，定义变化时在同一日志批次追加移除、最新定义与错误结果，再同步 Session Meta。重载保留调用时间，更新工具自身的 Token 估算，模型在下一步使用新定义。该分支不执行预算淘汰，项目权限按独立文件管理。
 - 定义一致且参数有效时，项目拒绝规则优先于任何 Session 权限模式；完全访问直接放行其余调用。其他模式再检查项目的手写放行与已批准定义哈希，需要时走现有审批。桌面人工审批可单次批准、持久化当前定义、持久化审批时冻结的 Server 工具清单或拒绝。发送前复核连接实例、当前定义和参数。
 - 项目记忆存放在 `sessions/<group>/memory/`：`MEMORY.md` 索引以 `<memory_md>` 注入系统提示固定基线，每次 Turn 前结合 `memory_md.snapshot` 对比磁盘变化（变更行比例 ≤ 30% 且 Diff 更短时下发 unified diff，否则全量下发 `<memory_md_update>`）；具体知识按平铺 `name`/`description`/`type` YAML 叶子文件存放，模型通过 `glob`、`grep`、`read`、 `write`、`edit` 直接访问，由 [memory 模块](../runtime/memory/src/index.ts) 施加目录读写锁、跨进程 `.memory.lock`、`MemorySessionTracker` 乐观哈希防冲突、200 条索引上限及非空 `MEMORY.md` 仅允许 `edit` 校验；Team Member 仅只读，记忆修改不记入 `turn/file_changes`，Turn 结束后后台将未引用叶子归档至 `memory/_archive/`。
 - Event Log 是已执行事实的恢复依据，SessionState 据此修复 Meta、`contextstate.json`、`agents_md.snapshot` 与 `memory_md.snapshot`，不能把页面缓存作为持久化事实。
 
-事件日志的 `appendEvent` 在原写入事务中只读取并校验当前会话的尾部事件，再分配下一个序号。MCP 载入把增量和 `tool/result` 放进同一个事务，提交后同步可从日志重建的 Session Meta。带 MCP 增量的写入、Turn 首批写入和完整读取检查全量历史。尾部之前的记录损坏由下一次全量校验报告。
+事件日志的常规 `appendEvent` 从当前会话文件尾部校验末条事件，再分配下一个序号。MCP 载入把增量和 `tool/result` 放进同一个 JSONL 批次，提交后同步可从日志重建的 Session Meta。带 MCP 增量的写入、Turn 首批写入和完整读取检查全量历史。尾部之前的记录损坏由下一次全量校验报告。
 
 恢复流程根据已提交的 `assistant/block_end` 补写缺失的 Assistant 消息元数据，再处理审批与缺失的工具结果，最后收尾中断的 Step 和 Turn。缺失结果使用英文错误正文，区分可能已产生副作用、原子事务未提交及可重新读取三种情况。逐项审批的 `request_permissions` 可能已经保存了部分权限，使用可能已产生副作用的提示。恢复只补写日志，不执行原工具。崩溃时尚未提交的块随内存片段丢弃。
 
@@ -224,9 +224,9 @@ flowchart TD
 
 [main.ts](../src/cli/main.ts) 直接装配配置、Adapter、工具、MCP、Skill、Memory 和独立事件日志，调用相同的 `runAgentLoop()`。它不创建桌面 SessionRuntime，也不注册 Electron IPC。首次 run 分配内部 UUID，日志位于 `logs/cli/<session-id>/`。
 
-首次 run 保存有效设置和固定上下文。continue 按会话 ID 恢复 EventLog 和 SessionState，复用桌面的上下文比较逻辑，并在同一事务提交增量及新 Turn 的首批事件。CLI 每个会话的设置数据库提供跨进程独占，首次允许的 MCP 工具身份约束后续目录发布。
+首次 run 保存有效设置和固定上下文。continue 按会话 ID 恢复 EventLog 和 SessionState，复用桌面的上下文比较逻辑，并在同一 JSONL 批次追加增量及新 Turn 的首批事件。CLI 每个会话的设置数据库提供跨进程独占，首次允许的 MCP 工具身份约束后续目录发布。
 
-AgentLoop 在同一 Step 内复用请求历史，模型流发生可重试错误时最多追加三次尝试。成功响应的内容块和消息使用同一事务提交，工具执行在提交之后。桌面流重置仅用于清除失败尝试的实时片段。 两个入口共用提交规则。桌面通过实时 IPC 推送流片段和重置事件，重置事件只保留在活动流中。CLI 在 SQLite 提交后按序输出 JSONL。
+AgentLoop 在同一 Step 内复用请求历史，模型流发生可重试错误时最多追加三次尝试。成功响应的内容块和消息使用同一 JSONL 批次追加，工具执行在提交之后。桌面流重置仅用于清除失败尝试的实时片段。 两个入口共用提交规则。桌面通过实时 IPC 推送流片段和重置事件，重置事件只保留在活动流中。CLI 在日志追加成功后按序输出事件。
 
 CLI 在装配阶段按模块隔离选项与 MCP 来源选择初始化工具。启用内置工具白名单时，CLI 从本次注册的内置工具中校验名称，并同时约束模型收到的定义和实际执行入口。远端 MCP 工具继续通过 Run 内的载入事件开放。`auto` 将权限检查触发的审批交给现有 `reviewToolCall()`，并在 CLI 事件日志记录审批请求和决定。
 

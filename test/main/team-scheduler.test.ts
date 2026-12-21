@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { mock } from "node:test"
 import { Worker } from "node:worker_threads"
-import { initializeSessionEventDatabase } from "../../runtime/session/src/event-log.ts"
+import { initializeSessionRuntimeDatabase } from "../../runtime/session/src/event-log.ts"
 import { sessionTransaction, withSessionDatabase } from "../../runtime/session/src/message-queue.ts"
 import { insertTeamWorkspace, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
 import { DEFAULT_TEAM_WAKEUP_CONFIG } from "../../runtime/session/src/team-wakeup-config.ts"
@@ -24,14 +24,14 @@ const issueText = { title: "验收", content: "🙂".repeat(51) }
 /** 以真实存储和可控时钟验收 TeamMode 宿主生命周期。 */
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-team-scheduler-"))
-  const database = join(root, "events.sqlite"), config = join(root, "config.json")
+  const database = join(root, "session-runtime.sqlite"), config = join(root, "config.json")
   const failures: SessionCompletionFailure[] = []
   const mode = new TeamMode(database, config, DEFAULT_TEAM_WAKEUP_CONFIG, (failure) => { failures.push(failure) })
   const wakes: string[] = []
   const repairs = new Map<string, { signal: AbortSignal; resolve: () => void; reject: (error: Error) => void }>()
   let repairCount = 0
   mode.connect({
-    kick() {}, restore() {}, async shutdown() {},
+    kick() {}, async restore() {}, async shutdown() {},
     wake(identity) {
       if (mode.acquire(identity, true)) wakes.push(identity.sessionId)
     },
@@ -42,7 +42,7 @@ async function main(): Promise<void> {
   })
   mock.timers.enable({ apis: ["setTimeout"] })
   try {
-    await initializeSessionEventDatabase(database, true)
+    await initializeSessionRuntimeDatabase(database)
     await writeFile(config, JSON.stringify({ version: 2, mcpServers: [], runtime: { userMessageMode: "queue" } }))
     const router = mode.router("default", "router-test", settings.sandboxMode)
     const crash = mode.router("default", "crashed-router", settings.sandboxMode)
@@ -51,11 +51,9 @@ async function main(): Promise<void> {
       insertTeamWorkspace(db, crash)
     }))
     let failWrite = false
-    const commit: CommitTeamToolResult = async (write) => withSessionDatabase(database, (db) => sessionTransaction(db, () => {
-      const result = write(db)
+    const commit: CommitTeamToolResult = async () => {
       if (failWrite) throw new Error("Tool result write failed")
-      return result
-    }))
+    }
     const tools = (actor: TeamIdentity) => {
       const team = mode.runtime(actor).tools(async () => settings)
       return { ...team, execute: (input: TeamToolInput, signal: AbortSignal) => team.execute(input, signal, commit) }
@@ -72,15 +70,19 @@ async function main(): Promise<void> {
     const alice = await create("小甲")
     const bob = await create("小乙")
     assert.equal(mode.acquire(bob), true)
-    mode.restore()
-    assert.equal(mode.isInterrupted(crash), true)
+    await mode.restore()
+    assert.equal(mode.store.identity(crash.projectId, crash.sessionId), undefined)
     assert.equal(mode.isInterrupted(bob), true)
-    assert.equal(mode.acquire(crash), false)
     assert.deepEqual(mode.readConfig(), { pollingInterval: 60 })
     assert.equal(tools(router).estimateTokens, estimateLocalTokens)
 
-    const read = (actor: TeamIdentity) => withSessionDatabase(database, (db) => sessionTransaction(db,
-      () => mode.runtime(actor).readNotifications(db, 10)))
+    const read = (actor: TeamIdentity) => {
+      const runtime = mode.runtime(actor)
+      const items = runtime.peekUnread(10)
+      const content = runtime.formatNotifications(items)
+      runtime.ackUnread(items)
+      return content
+    }
     const notify = (actor: TeamIdentity, mentions: string[]) => tools(actor).execute({
       tool: "issue_create", type: "notification", mentions, ...issueText,
     }, active)
@@ -90,18 +92,20 @@ async function main(): Promise<void> {
     } })
     assert.equal(wakes.length, 0)
     failWrite = true
-    const rolledBack = await notify(router, ["小甲"])
-    assert.ok("error" in rolledBack && rolledBack.error.code === "TEAM_STORAGE_FAILED")
-    assert.equal(wakes.length, 0)
+    const missingResult = await notify(router, ["小甲"])
+    assert.ok("error" in missingResult && missingResult.error.code === "EXECUTION_STATE_UNKNOWN")
+    assert.deepEqual(mode.store.peekUnread(alice, 10).map(({ id }) => id), [0])
+    assert.deepEqual(wakes.splice(0), [alice.sessionId])
+    assert.ok(read(alice))
+    mode.settled(alice)
     failWrite = false
-    assert.deepEqual(await notify(router, ["小甲"]), { data: { id: 0 } })
+    assert.deepEqual(await notify(router, ["小甲"]), { data: { id: 1 } })
     assert.deepEqual(wakes, [alice.sessionId])
     assert.equal(mode.acquire(alice, true), false)
-    assert.throws(() => withSessionDatabase(database, (db) => sessionTransaction(db, () => {
-      assert.match(mode.runtime(alice).readNotifications(db, 10)!, /工作区 Issue 通知 · 1 条新消息/)
-      throw new Error("事件写入失败")
-    })), /事件写入失败/)
-    assert.equal(read(alice), "工作区 Issue 通知 · 1 条新消息\n\n#0 [通知] [提及你] 验收\n预览：" + "🙂".repeat(50) + "…\n\n可按编号查看详情。")
+    const pending = mode.runtime(alice).peekUnread(10)
+    assert.match(mode.runtime(alice).formatNotifications(pending)!, /工作区 Issue 通知 · 1 条新消息/)
+    assert.deepEqual(mode.runtime(alice).peekUnread(10), pending)
+    assert.equal(read(alice), "工作区 Issue 通知 · 1 条新消息\n\n#1 [通知] [提及你] 验收\n预览：" + "🙂".repeat(50) + "…\n\n可按编号查看详情。")
     assert.equal(read(alice), undefined)
     await notify(router, ["小甲"])
     assert.equal(wakes.length, 1)
@@ -114,7 +118,7 @@ async function main(): Promise<void> {
     assert.ok(read(router))
     mode.settled(router)
 
-    const details = await tools(router).execute({ tool: "issue_read", ids: [2, 0, 999] }, active)
+    const details = await tools(router).execute({ tool: "issue_read", ids: [3, 0, 999] }, active)
     const projected = JSON.stringify(details)
     assert.match(projected, /"author":"小甲".*"mentions":\["Router"\]/)
     assert.match(projected, /"mentions":\["小甲"\].*"error":"Issue 不可读取"/)
@@ -255,7 +259,7 @@ async function main(): Promise<void> {
     const restarted = new TeamMode(database, config, mode.readConfig(), (failure) => { failures.push(failure) })
     const restartedWakes: string[] = []
     restarted.connect({
-      kick() {}, restore() {}, async shutdown() {}, async repairTeamSession() {},
+      kick() {}, async restore() {}, async shutdown() {}, async repairTeamSession() {},
       wake(identity) { restartedWakes.push(identity.sessionId) },
     })
     try {

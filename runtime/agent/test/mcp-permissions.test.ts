@@ -51,7 +51,7 @@ async function main(): Promise<void> {
     } = {}) {
       const runtimeOptions = { sessionId, projectGroupId: "default", global, systemPrompt: "offline",
         sessionDirectory: join(paths.rootDir, "sessions", "default", sessionId),
-        databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath }
+        databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath }
       const runtime = new SessionRuntime(runtimeOptions)
       sessions.add(runtime)
       global.createTurnModelAdapter = async () => {

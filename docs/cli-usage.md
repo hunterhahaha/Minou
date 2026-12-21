@@ -300,7 +300,7 @@ minou continue --session-id <id> --prompt "基于上一轮的结果，继续处�
   logs/
     cli/
       <session_id>/
-        events.sqlite
+        events.jsonl
         cli-session.sqlite
         contextstate.json
         agents_md.snapshot
@@ -310,7 +310,7 @@ minou continue --session-id <id> --prompt "基于上一轮的结果，继续处�
 
 `--outputjson` 文件中的 `record_directory` 给出内部日志目录，`event_log_path` 直接指向事件日志数据库。首次 run 使用内部 UUID 创建目录，后续 continue 追加到同一目录。
 
-`events.sqlite` 保存已提交的内部事件，包括完整的 Assistant 内容块和消息。JSONL 的事件行直接对应这些记录。工具产生的输出文件保存在 `tool_output`。
+`events.jsonl` 保存已提交的内部事件，每行一个 JSON 对象，包括完整的 Assistant 内容块和消息。run 与 continue 使用同一个日志，`--outputjson` 的 `event_log_path` 指向该文件。工具产生的输出文件保存在 `tool_output`。
 
 | 现象 | 检查方式 |
 | --- | --- |

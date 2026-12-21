@@ -1,6 +1,7 @@
 /** 启动页面的 Project、default 对话与 Provider 只读 IPC。 */
 
 import { join } from "node:path"
+import { SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
 import { listArchivedSessionIds } from "../../runtime/session/src/session-status.ts"
 import type { ConfigFilePaths } from "./config-files.ts"
 import { listProviders, readDefaultModel } from "./provider-store.ts"
@@ -23,12 +24,12 @@ export function registerStartupDataIpcHandlers(
   ipcMain: IpcMainHandlePort,
   paths: Pick<ConfigFilePaths, "workspaceDatabasePath" | "providerDatabasePath"> & Partial<Pick<ConfigFilePaths, "rootDir" | "metaDatabasePath">>,
 ): void {
-  ipcMain.handle(STARTUP_DATA_IPC_CHANNELS.listProjects, (): ProjectSummary[] => {
+  ipcMain.handle(STARTUP_DATA_IPC_CHANNELS.listProjects, async (): Promise<ProjectSummary[]> => {
     const projects = listProjectWorkspaces(paths.workspaceDatabasePath)
     if (paths.rootDir && paths.metaDatabasePath) for (const project of projects) {
-      reconcileWorkspaceSessions({ ...paths, rootDir: paths.rootDir, metaDatabasePath: paths.metaDatabasePath }, project.id)
+      await reconcileWorkspaceSessions({ ...paths, rootDir: paths.rootDir, metaDatabasePath: paths.metaDatabasePath }, project.id)
     }
-    const archived = paths.rootDir ? listArchivedSessionIds(join(paths.rootDir, "events.sqlite")) : undefined
+    const archived = paths.rootDir ? listArchivedSessionIds(join(paths.rootDir, SESSION_RUNTIME_DATABASE_FILE)) : undefined
     return listProjectWorkspaces(paths.workspaceDatabasePath).map((project) => ({
       projectId: project.id,
       name: project.name,
@@ -42,11 +43,11 @@ export function registerStartupDataIpcHandlers(
     }))
   })
 
-  ipcMain.handle(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions, (): SessionSummary[] => {
+  ipcMain.handle(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions, async (): Promise<SessionSummary[]> => {
     if (paths.rootDir && paths.metaDatabasePath) {
-      reconcileWorkspaceSessions({ ...paths, rootDir: paths.rootDir, metaDatabasePath: paths.metaDatabasePath }, "default")
+      await reconcileWorkspaceSessions({ ...paths, rootDir: paths.rootDir, metaDatabasePath: paths.metaDatabasePath }, "default")
     }
-    const archived = paths.rootDir ? listArchivedSessionIds(join(paths.rootDir, "events.sqlite")).get("default") : undefined
+    const archived = paths.rootDir ? listArchivedSessionIds(join(paths.rootDir, SESSION_RUNTIME_DATABASE_FILE)).get("default") : undefined
     return readDefaultWorkspace(paths.workspaceDatabasePath).sessions.filter((session) => !archived?.has(session.id)).map((session) => ({
       sessionId: session.id,
       name: session.name,

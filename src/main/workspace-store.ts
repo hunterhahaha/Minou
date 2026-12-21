@@ -1,7 +1,9 @@
 /** Project 与 default 工作区配置在独立 SQLite 数据库中的持久化。 */
 
-import { isAbsolute, join } from "node:path"
-import { existsSync } from "node:fs"
+import { isAbsolute, join, resolve } from "node:path"
+import { readdir } from "node:fs/promises"
+import { createFileSessionEventLog, SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
+import { ensureSessionStatus } from "../../runtime/session/src/session-status.ts"
 import { DatabaseSync } from "node:sqlite"
 import { requireProjectId } from "../../runtime/session/src/project-id.ts"
 import { INITIAL_SESSION_NAME, readSessionMeta } from "../../runtime/session/src/meta-store.ts"
@@ -396,31 +398,60 @@ export function upsertWorkspaceSession(databasePath: string, projectId: string, 
   }))
 }
 
+/** Serializes reconciliations for the same workspace group. */
+const reconciliationTails = new Map<string, Promise<void>>()
+
 /**
- * 从共享日志和 Meta 核对一个分组的对话索引，补齐提交与索引写入之间的中断。
+ * 从分组直接子目录的日志和 Meta 补齐会话索引。
  * @param paths 三个现有数据库的路径。
  * @param projectId 所属分组；不会创建缺失的 Project。
  * @throws Error 当日志或工作区不可读取或索引写入失败时抛出。
  */
-export function reconcileWorkspaceSessions(
+export async function reconcileWorkspaceSessions(
   paths: { workspaceDatabasePath: string; metaDatabasePath: string; rootDir: string },
   projectId: string,
-): void {
+): Promise<void> {
   requireProjectId(projectId)
-  const eventPath = join(paths.rootDir, "events.sqlite")
-  if (!existsSync(eventPath)) return
-  const db = new DatabaseSync(eventPath, { readOnly: true })
-  let rows: Array<{ session_id: string; created_at: string; updated_at: string }>
-  try {
-    rows = db.prepare(`SELECT first.session_id, first.created_at, last.created_at AS updated_at
-      FROM session_events first JOIN session_events last
-        ON last.project_group_id = first.project_group_id AND last.session_id = first.session_id
-      WHERE first.project_group_id = ? AND first.seq = 1
-        AND last.seq = (SELECT MAX(seq) FROM session_events e
-          WHERE e.project_group_id = first.project_group_id AND e.session_id = first.session_id)
-      ORDER BY first.created_at, first.session_id`)
-      .all(projectId) as typeof rows
-  } finally { db.close() }
+  const root = resolve(paths.rootDir, "sessions", projectId)
+  const previous = reconciliationTails.get(root) ?? Promise.resolve()
+  const result = previous.then(() => reconcileGroup(paths, projectId, root))
+  const tail = result.then(() => {}, () => {})
+  reconciliationTails.set(root, tail)
+  try { await result }
+  finally {
+    if (reconciliationTails.get(root) === tail) reconciliationTails.delete(root)
+  }
+}
+
+/**
+ * Reads and applies one serialized index scan.
+ * @param paths Workspace, Meta and desktop root paths.
+ * @param projectId Owning workspace group.
+ * @param root Directory containing the group's sessions.
+ */
+async function reconcileGroup(
+  paths: { workspaceDatabasePath: string; metaDatabasePath: string; rootDir: string },
+  projectId: string, root: string,
+): Promise<void> {
+  const runtimePath = join(paths.rootDir, SESSION_RUNTIME_DATABASE_FILE)
+  const entries = await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return []
+    throw error
+  })
+  const rows: Array<{ session_id: string; created_at: string; updated_at: string }> = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === "workspace" || entry.name === "skills" || entry.name === "memory") continue
+    try {
+      const [first, last] = await createFileSessionEventLog({
+        projectGroupId: projectId, sessionId: entry.name, sessionDirectory: join(root, entry.name),
+      }).readBounds()
+      if (first.type !== "turn/start" || first.turn !== 1 || last.seq < 2) continue
+      rows.push({ session_id: entry.name, created_at: first.createdAt, updated_at: last.createdAt })
+    } catch {
+      // An unreadable session must not prevent the rest of the group from loading.
+    }
+  }
+  rows.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.session_id.localeCompare(b.session_id))
   const sessions = projectId === "default"
     ? readDefaultWorkspace(paths.workspaceDatabasePath).sessions
     : readProjectWorkspace(paths.workspaceDatabasePath, projectId).sessions
@@ -428,6 +459,7 @@ export function reconcileWorkspaceSessions(
     const meta = readSessionMeta(paths.metaDatabasePath, projectId, row.session_id)
     const name = typeof meta === "object" && meta !== null && "name" in meta && typeof meta.name === "string" && meta.name.trim().length > 0
       ? meta.name : sessions.find((session) => session.id === row.session_id)?.name ?? INITIAL_SESSION_NAME
+    ensureSessionStatus(runtimePath, projectId, row.session_id)
     upsertWorkspaceSession(paths.workspaceDatabasePath, projectId, {
       id: row.session_id, name, createdAt: row.created_at, updatedAt: row.updated_at,
     })

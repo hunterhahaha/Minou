@@ -26,7 +26,7 @@ const MODEL: ModelRef = { providerId: "p", protocol: "responses", modelId: "m", 
  * @returns 成员审核和事件断言完成。
  */
 async function checkTeamCommandPermissions(rootDir: string, global: SessionRuntimeGlobal): Promise<void> {
-  const databasePath = join(rootDir, "events.sqlite")
+  const databasePath = join(rootDir, "session-runtime.sqlite")
   const router: TeamIdentity = { projectId: "default", sessionId: "router", routerId: "router",
     workspaceId: "workspace", role: "router", sandboxMode: "sandbox-full-access" }
   const connection = new DatabaseSync(databasePath)
@@ -68,11 +68,13 @@ async function checkTeamCommandPermissions(rootDir: string, global: SessionRunti
     team: {
       identity: member,
       tools: () => ({ role: "member", estimateTokens: () => 0, execute: async () => assert.fail("Shell 不调用成员工具") }),
-      readNotifications: (db, limit) => store.consumeUnread(db, member, limit).map(({ title }) => title).join("\n") || undefined,
+      peekUnread: (limit) => store.peekUnread(member, limit),
+      ackUnread: (items) => store.ackUnread(member, items),
+      formatNotifications: (items) => items.map(({ title }) => title).join("\n") || undefined,
     },
   })
   await runtime.processTeamNotifications().completion
-  const log = createFileSessionEventLog({ projectGroupId: "default", sessionId, databasePath, sessionDirectory, team: true })
+  const log = createFileSessionEventLog({ projectGroupId: "default", sessionId, sessionDirectory })
   const events = await log.readEvents() as SessionEvent[]
   assert.deepEqual(reviewed, [commands[2]])
   assert.equal(events.some(event => event.type.startsWith("approval/")), false)
@@ -150,7 +152,7 @@ async function main(): Promise<void> {
   const sessionId = "auto-approval-session"
   const createRuntime = () => new SessionRuntime({
     sessionId, projectGroupId: "default", sessionDirectory: join(paths.rootDir, "sessions", "default", sessionId),
-    databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath,
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath,
     systemPrompt: "excluded-system", global,
   })
   const initial = createRuntime()

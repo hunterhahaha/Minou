@@ -5,6 +5,8 @@
  * 断言正常、停止、失败和审批取消时的事件，不写入被追踪的示例文件。
  */
 import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { initializeSessionRuntimeDatabase } from "../../session/src/event-log.ts"
 import type { ModelAdapter, ModelRef } from "../../model/src/types.ts"
 import type { AppendAssistantResponse, SessionEvent, SessionEventInput } from "../../session/src/events.ts"
 import type { ToolExecutionContext, ToolResult } from "../../tools/src/types.ts"
@@ -16,6 +18,7 @@ import { fakeSessionQueue } from "../../../test/fixtures/session-queue.ts"
 
 const MODEL: ModelRef = { providerId: "p", protocol: "responses", modelId: "m", name: "Model", reasoningLevel: "medium" }
 const MESSAGE = [{ type: "text" as const, text: "test" }]
+let fixtureDatabase: string
 const FILE = "C:\\project\\change.txt"
 /** 文件变化与审批测试使用的正常、停止、失败和审批分支。 */
 type Scenario = "normal" | "stopped" | "error" | "approval" | "approval_stop"
@@ -104,7 +107,7 @@ async function run(scenario: Scenario): Promise<SessionEvent[]> {
     sessionId,
     sessionDirectory: join(tmpdir(), sessionId),
     projectGroupId: "default",
-    databasePath: join(tmpdir(), "unused-events.sqlite"),
+    databasePath: fixtureDatabase,
     metaDatabasePath: join(tmpdir(), "unused-meta.sqlite"),
     systemPrompt: "test",
     global: {
@@ -155,6 +158,15 @@ async function run(scenario: Scenario): Promise<SessionEvent[]> {
  * @throws Error 断言或场景执行失败时向上传播，测试入口记录错误并设置失败退出码。
  */
 async function main(): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "minou-file-turn-fixture-"))
+  fixtureDatabase = join(root, "session-runtime.sqlite")
+  try {
+    await initializeSessionRuntimeDatabase(fixtureDatabase)
+    await verifyTurns()
+  } finally { await rm(root, { recursive: true, force: true }) }
+}
+
+async function verifyTurns(): Promise<void> {
   const normal = await run("normal")
   assert.deepEqual(normal.slice(-2).map((event) => event.type), ["turn/file_changes", "turn/end"])
   const changes = normal.find((event) => event.type === "turn/file_changes")

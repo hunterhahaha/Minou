@@ -2,8 +2,8 @@
 const assert = require("node:assert/strict")
 const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises")
 const { tmpdir } = require("node:os")
-const { join, resolve, sep } = require("node:path")
-const { DatabaseSync } = require("node:sqlite")
+const { dirname, join, resolve, sep } = require("node:path")
+const { readFileSync } = require("node:fs")
 const { app, BrowserWindow, ipcMain } = require("electron")
 const { initializeConfigFilesSnapshot } = require("../../dist/src/main/config-files.js")
 const { createTrustedIpcMain } = require("../../dist/src/main/electron-windows.js")
@@ -13,7 +13,7 @@ const { SessionRuntimeGlobal } = require("../../dist/src/main/session-runtime-gl
 const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js")
 const { SESSION_IPC_CHANNELS, STARTUP_DATA_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS } = require("../../dist/src/preload/session-api.js")
 const { SessionRuntime } = require("../../dist/runtime/agent/src/session-runtime.js")
-const { TeamStore } = require("../../dist/runtime/session/src/team-store.js")
+const { TeamStore, teamSessionDirectory } = require("../../dist/runtime/session/src/team-store.js")
 const { ToolRegistry, RenderRegistry } = require("../../dist/runtime/tools/src/tool-registry.js")
 
 const offlineModel = { providerId: "offline", modelId: "team-test", protocol: "responses", name: "离线模型", reasoningLevel: "medium" }
@@ -192,18 +192,16 @@ async function assertMemberRecovery({ projectMember, projectChat, store, databas
   await click('[aria-label="关闭团队成员"]')
 
   assert.equal(store.transitionStatus(projectMember, "idle", { status: "interrupted", reason: "日志损坏夹具" }), true)
-  const db = new DatabaseSync(databasePath)
-  const key = [projectId, sessionId, 1]
-  const event = db.prepare("SELECT event_json FROM team_session_events WHERE project_group_id = ? AND session_id = ? AND seq = ?").get(...key)
-  const updateEvent = db.prepare("UPDATE team_session_events SET event_json = ? WHERE project_group_id = ? AND session_id = ? AND seq = ?")
+  const logPath = join(teamSessionDirectory(join(dirname(databasePath), "sessions"), projectMember), "events.jsonl")
+  const logText = await readFile(logPath, "utf8")
   try {
-    assert.ok(event, "失败场景使用已有的真实成员历史")
-    assert.equal(Number(updateEvent.run("{", ...key).changes), 1)
+    assert.ok(logText.endsWith("\n"), "失败场景使用已有的真实成员历史")
+    await writeFile(logPath, "{\n" + logText.slice(logText.indexOf("\n") + 1))
     await openDialog()
     await click(".team-member-recover")
     await until("恢复失败显示具体日志原因并允许重试", () => evaluate(`(() => {
       const error = document.querySelector('.team-member-row [role=alert]')?.textContent ?? ''
-      return /恢复失败.*不是有效 JSON/.test(error) && !error.includes('Error invoking remote method') &&
+      return /恢复失败.*Invalid session event/.test(error) && !error.includes('Error invoking remote method') &&
         document.querySelector('.team-member-recover')?.getAttribute('aria-disabled') === 'false' &&
         document.querySelector('.team-member-row [data-status="interrupted"]')?.textContent === '异常中断'
     })()`))
@@ -222,9 +220,7 @@ async function assertMemberRecovery({ projectMember, projectChat, store, databas
     } finally { window.setContentSize(...originalSize) }
     await click('[aria-label="关闭团队成员"]')
   } finally {
-    try {
-      if (event) updateEvent.run(event.event_json, ...key)
-    } finally { db.close() }
+    await writeFile(logPath, logText)
   }
 
   const navigateToSession = async (id, kind) => {
@@ -402,22 +398,22 @@ async function main() {
   await click(".new-chat-composer .send-button")
   await until("首发失败提示", () => evaluate("document.querySelector('.chat-error')?.textContent.includes('预期的首发失败')"))
   assert.equal(await editorText(), "独立工作，创建成员")
-  const databasePath = join(paths.rootDir, "events.sqlite")
-  const durableEvents = (table, sessionId) => {
-    const db = new DatabaseSync(databasePath, { readOnly: true })
-    try {
-      const rows = db.prepare("SELECT seq, type, event_json FROM " + table + " WHERE session_id = ? ORDER BY seq").all(sessionId)
-      assert.deepEqual(rows.map(({ seq }) => seq), rows.map((_, index) => index + 1))
-      assert.ok(rows.every(({ type }) => type !== "assistant/block_start" && type !== "assistant/block_delta"))
-      return rows.map(({ event_json }) => JSON.parse(event_json))
-    } finally { db.close() }
+  const databasePath = join(paths.rootDir, "session-runtime.sqlite")
+  const durableEvents = (sessionId) => {
+    const identity = new TeamStore(databasePath).identity("default", sessionId)
+    assert.ok(identity)
+    const text = readFileSync(join(teamSessionDirectory(join(paths.rootDir, "sessions"), identity), "events.jsonl"), "utf8")
+    const rows = text.trimEnd().split("\n").map((line) => JSON.parse(line))
+    assert.deepEqual(rows.map(({ seq }) => seq), rows.map((_, index) => index + 1))
+    assert.ok(rows.every(({ type }) => type !== "assistant/block_start" && type !== "assistant/block_delta"))
+    return rows
   }
   const router = await send("default", "router", (data) => {
     assert.equal(data.streamEvents.at(-1)?.delta?.text, "离线回复")
-    assert.equal(durableEvents("session_events", data.sessionId).at(-1)?.type, "step/start")
+    assert.equal(durableEvents(data.sessionId).at(-1)?.type, "step/start")
     releaseRouterReply()
   })
-  await until("Router 完整回复已提交", () => durableEvents("session_events", router).some(
+  await until("Router 完整回复已提交", () => durableEvents(router).some(
     ({ type, block }) => type === "assistant/block_end" && block.type === "text" && block.text === "离线回复"))
   const store = new TeamStore(databasePath)
   const findMember = (routerId) => store.identities().find((identity) => identity.routerId === routerId && identity.role === "member")
@@ -425,7 +421,7 @@ async function main() {
     await until("成员首次定向通知 Turn 执行完成", () => {
       const identity = findMember(routerId)
       return identity && store.status(identity) === "idle" &&
-        durableEvents("team_session_events", identity.sessionId).some(({ type }) => type === "turn/end")
+        durableEvents(identity.sessionId).some(({ type }) => type === "turn/end")
     })
   }
   await waitForInitialMemberTurn(router)
@@ -465,7 +461,7 @@ async function main() {
   assert.equal(memberUpdates().length, 0, "200 个片段的首次后台执行无窗口推送")
   const initialData = await evaluate("window.minou.getSessionData('default'," + JSON.stringify(member.sessionId) + ")")
   assert.deepEqual(initialData.streamEvents, [])
-  const initialEvents = durableEvents("team_session_events", member.sessionId)
+  const initialEvents = durableEvents(member.sessionId)
   assert.ok(initialEvents.some(({ type, origin, message }) => type === "user/message" && origin === "team_issue" &&
     message.content[0]?.text.startsWith("工作区 Issue 通知") && /^预览：[ \t]*离线成员任务$/m.test(message.content[0].text)))
   assert.ok(initialEvents.some(
@@ -488,7 +484,7 @@ async function main() {
     deltaCount(memberUpdates().slice(beforeActive)) === 50)
   firstHistory.release()
   await until("完整块提交前已合并历史前缀和实时片段", () => memberHas("首屏交错" + "流".repeat(100)))
-  assert.equal(durableEvents("team_session_events", member.sessionId).at(-1)?.type, "step/start")
+  assert.equal(durableEvents(member.sessionId).at(-1)?.type, "step/start")
   await finishMember("首屏交错100")
   await until("成员完整块已显示", () => memberHas("首屏交错" + "流".repeat(200)))
   await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
@@ -574,7 +570,7 @@ async function main() {
     visibleCommits.transcript + "/" + visibleCommits.markdown + ", max 10ms timer gap=" + visibleGap.toFixed(1) + "ms")
   assert.equal(visibleDeltas(), 300)
   assert.ok(streamPackets > 0 && streamPackets < visibleDeltas(), "高频片段经过批量 IPC 推送")
-  assert.equal(durableEvents("team_session_events", member.sessionId).at(-1)?.type, "step/start")
+  assert.equal(durableEvents(member.sessionId).at(-1)?.type, "step/start")
   assert.equal(visibleCommits.markdown, 0, "可见成员流未重绘已完成的 Markdown")
   assert.ok(visibleCommits.transcript > 0 && visibleCommits.transcript < visibleDeltas(), "同帧片段合并为一次记录更新")
   assert.equal(store.status(member), "running")

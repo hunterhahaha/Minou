@@ -77,7 +77,7 @@ Consecutive read-only tools (`glob`, `grep`, `read`, `skill_load`, `mcp_list_too
 ### Context Lifecycle & Crash Recovery
 - **`AGENTS.md` Tracking:** Injects workspace `AGENTS.md` as a fixed baseline and appends incremental `context_update` diffs when rules change.
 - **Automatic Context Compaction (Desktop):** Monitors token pressure before each step and generates a standalone summary checkpoint (`summary/start` → `summary/end`) with a folded MCP tool snapshot while preserving the full underlying log.
-- **Append-Only SQLite Event Log:** Committed turns, content blocks, tool results, and file changes are stored in SQLite (`events.sqlite`), allowing session state and interrupted turns to recover cleanly after restarts.
+- **Per-Session JSONL Event Log:** Committed turns, content blocks, tool results, and file changes are stored in the session's `events.jsonl`, allowing session state and interrupted turns to recover cleanly after restarts.
 
 ## Supported Providers
 
@@ -246,7 +246,7 @@ All local state is stored under `%USERPROFILE%\.minou` on Windows (falling back 
 ├── web-search.sqlite        # Web search provider configs and JMESPath mappings
 ├── workspace.sqlite         # Projects, linked directories, and conversation index
 ├── meta.sqlite              # Session metadata, permissions, and usage metrics
-├── events.sqlite            # Desktop conversation & Team event logs
+├── session-runtime.sqlite   # Desktop queue, archive, and Team state
 ├── skills/                  # Global SKILL.md registry and skill folders
 ├── sessions/<group>/        # Built-in workspace, project memory/, project skills, per-session state
 └── logs/cli/<session-id>/   # Standalone CLI event logs, saved session settings, and tool outputs

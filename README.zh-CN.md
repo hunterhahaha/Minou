@@ -77,7 +77,7 @@ Minou 在本机运行，直接接入你自己的模型和搜索服务 API Key。
 ### 上下文管理与崩溃恢复
 - **`AGENTS.md` 基线与增量更新：**自动载入工作区 `AGENTS.md` 作为系统提示基线，并在规则文件变化时以 `context_update` 增量回放。
 - **桌面自动上下文压缩：**在每步请求前评估上下文占用压力，触发独立摘要请求（`summary/start` → `summary/end`）并折叠 MCP 工具快照，同时保留完整原始事件日志。
-- **只追加 SQLite 事件日志：**已提交的 Turn、内容块、工具结果与文件变更持久化在 `events.sqlite` 中，应用异常重启后可自动恢复会话状态并收尾中断轮次。
+- **会话 JSONL 事件日志：**已提交的 Turn、内容块、工具结果与文件变更持久化在各自的 `events.jsonl` 中，应用异常重启后可自动恢复会话状态并收尾中断轮次。
 
 ## 支持的供应商
 
@@ -246,7 +246,7 @@ Windows 桌面端所有数据集中保存在 `%USERPROFILE%\.minou`；macOS、Li
 ├── web-search.sqlite        # 搜索服务商配置与 JMESPath 映射
 ├── workspace.sqlite         # Project/default 分组、关联目录与对话索引
 ├── meta.sqlite              # 会话 Meta、持久权限与用量统计
-├── events.sqlite            # 桌面普通对话与 Team 协作事件日志
+├── session-runtime.sqlite   # 桌面队列、归档和 Team 状态
 ├── skills/                  # Global 技能注册表与 SKILL.md 目录
 ├── sessions/<group>/        # 分组内置工作区、项目 memory/、项目技能与会话派生状态
 └── logs/cli/<session-id>/   # CLI 独立事件日志、会话设置库与工具输出文件

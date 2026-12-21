@@ -195,8 +195,6 @@ export interface FileSessionStateOptions {
   sessionId: string
   /** 当前 Session 目录的绝对路径。 */
   sessionDirectory: string
-  /** 共享 Event Log 数据库绝对路径，仅用于定位初始化错误。 */
-  databasePath: string
   /** 所有 Session 共用的 Meta 数据库绝对路径。 */
   metaDatabasePath: string
   /**
@@ -353,14 +351,11 @@ export function createFileSessionState(options: FileSessionStateOptions): FileSe
   if (!isAbsolute(options.sessionDirectory)) {
     throw new Error(`Session 目录必须是绝对路径：${options.sessionDirectory}`)
   }
-  if (!isAbsolute(options.databasePath)) {
-    throw new Error(`Session Event Log 数据库必须是绝对路径：${options.databasePath}`)
-  }
   if (!isAbsolute(options.metaDatabasePath)) {
     throw new Error(`Session Meta 数据库必须是绝对路径：${options.metaDatabasePath}`)
   }
   const paths = resolveStatePaths(
-    resolve(options.sessionDirectory), resolve(options.databasePath), resolve(options.metaDatabasePath),
+    resolve(options.sessionDirectory), resolve(options.metaDatabasePath),
     options.projectId, options.sessionId, options.team?.role,
   )
   const queue = getSessionStateQueue(paths.sessionDirectory)
@@ -758,8 +753,7 @@ export async function writeCurrentModel(
     "sessions",
     projectId,
     sessionId,
-  ), resolve(userProfile, ".minou", "events.sqlite"),
-  resolve(userProfile, ".minou", "meta.sqlite"), projectId, sessionId)
+  ), resolve(userProfile, ".minou", "meta.sqlite"), projectId, sessionId)
   await writeCurrentModelAtPaths(
     paths,
     getSessionStateQueue(paths.sessionDirectory),
@@ -810,7 +804,6 @@ function validateSessionId(sessionId: string): void {
 /**
  * 由已经绑定并规范化的 Session 目录生成全部派生状态路径。
  * @param sessionDirectory 当前 Session 的绝对目录。
- * @param databasePath 共享 Event Log 数据库的绝对路径。
  * @param metaDatabasePath 共享 Meta 数据库的绝对路径。
  * @param projectId 当前分组身份。
  * @param sessionId 当前对话身份。
@@ -818,12 +811,12 @@ function validateSessionId(sessionId: string): void {
  * @returns 当前 Session 的全部派生状态路径。
  */
 function resolveStatePaths(
-  sessionDirectory: string, databasePath: string, metaDatabasePath: string,
+  sessionDirectory: string, metaDatabasePath: string,
   projectId: ProjectId, sessionId: string, kind?: SessionStatePaths["kind"],
 ): SessionStatePaths {
   return {
     sessionDirectory,
-    eventsPath: databasePath,
+    eventsPath: join(sessionDirectory, "events.jsonl"),
     metaDatabasePath,
     projectId,
     sessionId,

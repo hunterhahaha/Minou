@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { EventEmitter, once } from "node:events"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -11,7 +11,7 @@ import { createFileSessionEventLog } from "../../runtime/session/src/event-log.t
 import { requestMessages } from "../../runtime/model/test/helpers.ts"
 import type { ModelAdapter, ModelRef } from "../../runtime/model/src/types.ts"
 import { sessionTransaction, SessionMessageQueue, withSessionDatabase } from "../../runtime/session/src/message-queue.ts"
-import { insertTeamWorkspace, TeamStore, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
+import { teamSessionDirectory, insertTeamWorkspace, TeamStore, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
 import { RenderRegistry, ToolRegistry, registerTool } from "../../runtime/tools/src/tool-registry.ts"
 import { initializeConfigFilesSnapshot, readConfigFile } from "../../src/main/config-files.ts"
 import { loadFileAccessState } from "../../src/main/file-access.ts"
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
   let quit = false
   try {
     const { paths, config } = await initializeConfigFilesSnapshot(root)
-    const databasePath = join(paths.rootDir, "events.sqlite")
+    const databasePath = join(paths.rootDir, "session-runtime.sqlite")
     const store = new TeamStore(databasePath)
     const updates: SessionUpdate[] = []
     const deliveries: number[][] = []
@@ -73,23 +73,32 @@ async function main(): Promise<void> {
      * @param closed 测试是否写入正常结束事件。
      * @returns 可跨实例复核的会话日志。
      */
-    async function seedTurn(identity: Pick<TeamIdentity, "projectId" | "sessionId"> & { role?: "member" }, text: string, closed = false) {
+    async function seedTurn(identity: TeamIdentity | Pick<TeamIdentity, "projectId" | "sessionId">, text: string, closed = false, messageId = identity.sessionId + "-initial") {
       const { projectId, sessionId } = identity
-      const sessionDirectory = join(paths.rootDir, "sessions", projectId, sessionId)
+      const rootSessions = join(paths.rootDir, "sessions")
+      const sessionDirectory = "role" in identity ? teamSessionDirectory(rootSessions, identity) : join(rootSessions, projectId, sessionId)
       await mkdir(sessionDirectory, { recursive: true })
-      const log = createFileSessionEventLog({ databasePath, projectGroupId: projectId, sessionId, sessionDirectory, team: identity.role === "member" })
+      const log = createFileSessionEventLog({ projectGroupId: projectId, sessionId, sessionDirectory })
       await log.appendTurnStartAndUserMessage([
         { type: "turn/start", turn: 1, model: MODEL },
-        { type: "user/message", turn: 1, message: { role: "user", id: sessionId + "-initial", ...message(text) } },
+        { type: "user/message", turn: 1, message: { role: "user", id: messageId, ...message(text) } },
       ])
       if (closed) await log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" })
       return log
     }
 
     const ordinary = { projectId: "default", sessionId: "ordinary-crash" } as const
-    const ordinaryLog = await seedTurn(ordinary, "must not rerun")
     const ordinaryQueue = new SessionMessageQueue(databasePath, "default", ordinary.sessionId)
+    const residual = ordinaryQueue.enqueue(message("must not rerun"))
+    const ordinaryLog = await seedTurn(ordinary, "must not rerun", true, residual)
     const resumedMessage = ordinaryQueue.enqueue(message("after restart"))
+    const [tornStart] = await ordinaryLog.appendTurnStartAndUserMessage([
+      { type: "turn/start", turn: 2, model: MODEL },
+      { type: "user/message", turn: 2, message: { id: resumedMessage, role: "user", ...message("after restart") } },
+    ])
+    const ordinaryPath = join(paths.rootDir, "sessions", "default", ordinary.sessionId, "events.jsonl")
+    const complete = (await readFile(ordinaryPath, "utf8")).trimEnd().split("\n")
+    await writeFile(ordinaryPath, [...complete.slice(0, -2), JSON.stringify(tornStart), ""].join("\n"))
 
     const otherProject = "00000000-0000-4000-8000-000000000018"
     insertProjectWorkspace(paths.workspaceDatabasePath, {
@@ -103,22 +112,38 @@ async function main(): Promise<void> {
     withSessionDatabase(databasePath, (db) => sessionTransaction(db, () => insertTeamWorkspace(db, otherRouter, "idle")))
     const busyId = store.createMember(otherRouter, { name: "busy fixture", description: "测试启动结算", identityPrompt: "" }, SETTINGS)
     const busy = store.identity(otherProject, busyId)!
-    await seedTurn({ projectId: busy.projectId, sessionId: busy.sessionId, role: "member" }, "finished but busy persisted", true)
+    await seedTurn(busy, "finished but busy persisted", true)
     assert.equal(store.transitionStatus(busy, "idle", { status: "running" }), true)
     const busyQueue = new SessionMessageQueue(databasePath, otherProject, busyId)
     busyQueue.enqueue(message("stale member queue"))
     store.publishIssue(otherRouter, { type: "notification", mentions: ["busy fixture"], title: "已等待", content: "must stay unread after restart" })
-    const killedId = store.createMember(otherRouter, { name: "killed fixture", description: "模拟进程强杀", identityPrompt: "" }, SETTINGS)
+    const killedRouter: TeamIdentity = { ...otherRouter, workspaceId: "killed-workspace",
+      sessionId: "killed-router", routerId: "killed-router" }
+    withSessionDatabase(databasePath, (db) => sessionTransaction(db, () => insertTeamWorkspace(db, killedRouter, "idle")))
+    const killedId = store.createMember(killedRouter, { name: "killed fixture", description: "模拟进程强杀", identityPrompt: "" }, SETTINGS)
     const killed = store.identity(otherProject, killedId)!
-    const killedLog = await seedTurn({ projectId: killed.projectId, sessionId: killedId, role: "member" }, "interrupted without end")
+    const killedLog = createFileSessionEventLog({ projectGroupId: killed.projectId, sessionId: killed.sessionId,
+      sessionDirectory: teamSessionDirectory(join(paths.rootDir, "sessions"), killed) })
     const child = spawn(process.execPath, ["--experimental-strip-types", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", `
-      import { TeamStore } from './runtime/session/src/team-store.ts';
-      const [path, identity] = process.argv.slice(1);
+      import { mkdir } from 'node:fs/promises';
+      import { TeamStore, teamSessionDirectory } from './runtime/session/src/team-store.ts';
+      import { createFileSessionEventLog } from './runtime/session/src/event-log.ts';
+      const [path, root, model, ...identities] = process.argv.slice(1);
       const store = new TeamStore(path);
-      if (!store.transitionStatus(JSON.parse(identity), 'idle', { status: 'running' })) process.exit(1);
+      for (const json of identities) {
+        const identity = JSON.parse(json);
+        if (!store.transitionStatus(identity, 'idle', { status: 'running' })) process.exit(1);
+        const sessionDirectory = teamSessionDirectory(root, identity);
+        await mkdir(sessionDirectory, { recursive: true });
+        await createFileSessionEventLog({ sessionDirectory, projectGroupId: identity.projectId, sessionId: identity.sessionId })
+          .appendTurnStartAndUserMessage([
+            { type: 'turn/start', turn: 1, model: JSON.parse(model) },
+            { type: 'user/message', turn: 1, message: { id: 'initial', role: 'user', content: [{ type: 'text', text: 'interrupted without end' }] } },
+          ]);
+      }
       process.stdout.write('busy committed');
       setInterval(() => {}, 1000);
-    `, databasePath, JSON.stringify(killed)], { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] })
+    `, databasePath, join(paths.rootDir, "sessions"), JSON.stringify(MODEL), JSON.stringify(killedRouter), JSON.stringify(killed)], { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] })
     let childOutput = ""
     let childFailure: unknown
     child.stdout.on("data", (chunk) => { childOutput += chunk.toString() })
@@ -130,6 +155,7 @@ async function main(): Promise<void> {
         return childOutput === "busy committed"
       })
       assert.equal(store.status(killed), "running")
+      assert.equal(store.status(killedRouter), "running")
     } finally {
       child.kill("SIGKILL")
       const [, signal] = await exited
@@ -336,6 +362,9 @@ async function main(): Promise<void> {
     assert.equal(store.interruption(busy)?.turn, 1)
     assert.equal(store.status(killed), "interrupted")
     assert.equal(store.interruption(killed)?.turn, 1)
+    assert.equal(store.status(killedRouter), "interrupted")
+    assert.equal(store.interruption(killedRouter)?.turn, 1)
+    assert.equal(store.identity(otherRouter.projectId, otherRouter.sessionId)?.role, "router")
     assert.equal(store.status(store.identity(otherProject, idleId)!), "idle")
     assert.equal(store.status(store.identity(otherProject, closedId)!), "closed")
     assert.equal(store.hasUnread(busy), true)
@@ -344,8 +373,11 @@ async function main(): Promise<void> {
     assert.equal((await killedLog.readEvents()).length, 2, "启动结算只改变 Team 调度状态")
     assert.ok(!modelInputs.includes("stale member queue"))
     assert.ok(!modelInputs.includes("must not rerun"))
+    assert.ok(!ordinaryQueue.read().some((item) => item.messageId === residual))
     assert.equal(modelInputs.filter((text) => text === "after restart").length, 1)
     const { events: resumedEvents } = await invoke<SessionData>(SESSION_IPC_CHANNELS.getSessionData, "default", ordinary.sessionId)
+    assert.equal(resumedEvents.filter((event) => event.type === "turn/start" && event.turn === 2).length, 1)
+    assert.equal(resumedEvents.filter((event) => event.type === "user/message" && event.message.id === resumedMessage).length, 1)
     assert.ok(resumedEvents.some((event) => JSON.stringify(event).includes(resumedMessage)))
     const planCall = resumedEvents.find((event) => event.type === "assistant/block_end" &&
       event.block.type === "tool_call" && event.block.name === "update_plan")
@@ -409,11 +441,12 @@ async function main(): Promise<void> {
     const badId = store.createMember(router, { name: "恢复失败成员", description: "日志损坏", identityPrompt: "" }, SETTINGS)
     const good = store.identity("default", goodId)!
     const bad = store.identity("default", badId)!
-    const goodLog = await seedTurn({ projectId: good.projectId, sessionId: goodId, role: "member" }, "open good member")
-    await seedTurn({ projectId: bad.projectId, sessionId: badId, role: "member" }, "corrupt member")
-    withSessionDatabase(databasePath, (db) => db.prepare(
-      "UPDATE team_session_events SET event_json = ? WHERE session_id = ? AND seq = 2",
-    ).run("{}", badId))
+    const goodLog = await seedTurn(good, "open good member")
+    await seedTurn(bad, "corrupt member")
+    const badPath = join(teamSessionDirectory(join(paths.rootDir, "sessions"), bad), "events.jsonl")
+    const badLines = (await readFile(badPath, "utf8")).split("\n")
+    badLines[1] = "{}"
+    await writeFile(badPath, badLines.join("\n"))
     for (const target of [good, bad]) assert.equal(store.transitionStatus(target, "idle", { status: "interrupted", reason: "fixture failure" }), true)
 
     const recover = handlers.get(TEAM_SESSION_CHANNELS.recover)!
@@ -459,7 +492,7 @@ async function main(): Promise<void> {
     assert.equal((await goodLog.readEvents()).length, 3)
     assert.ok(modelInputs.some((text) => text.includes("恢复失败成员")))
     assert.equal(store.status(busy), "interrupted")
-    await assert.rejects(async () => recover(page, "default", team.sessionId, badId), /Event Log|事件|日志/)
+    await assert.rejects(async () => recover(page, "default", team.sessionId, badId), /Invalid session event.*events\.jsonl:2/)
 
     let badRecoveryReads = 0
     const readEvents = SessionRuntime.prototype.readEvents
@@ -494,20 +527,15 @@ async function main(): Promise<void> {
     assert.equal(store.hasUnread(router), true)
     await assert.rejects(async () => continueSession(ordinaryPage, "default", team.sessionId, message("wrong page")), /所属 Router 页面/)
     assert.equal(store.status(router), "interrupted")
-    const changeRouterEvent = (event: string) => withSessionDatabase(databasePath, (db) => db.prepare(
-      "UPDATE session_events SET event_json = ? WHERE project_group_id = 'default' AND session_id = ? AND seq = 1",
-    ).run(event, team.sessionId))
-    const originalRouterEvent = withSessionDatabase(databasePath, (db) => db.prepare(
-      "SELECT event_json FROM session_events WHERE project_group_id = 'default' AND session_id = ? AND seq = 1",
-    ).get(team.sessionId)?.event_json)
-    assert.equal(typeof originalRouterEvent, "string")
-    changeRouterEvent("{")
+    const routerPath = join(teamSessionDirectory(join(paths.rootDir, "sessions"), router), "events.jsonl")
+    const originalRouterLog = await readFile(routerPath, "utf8")
+    await writeFile(routerPath, "{\n" + originalRouterLog.slice(originalRouterLog.indexOf("\n") + 1))
     try {
-      await assert.rejects(async () => continueSession(page, "default", team.sessionId, message("broken router")), /不是有效 JSON/)
+      await assert.rejects(async () => continueSession(page, "default", team.sessionId, message("broken router")), /Invalid session event/)
       assert.equal(store.status(router), "interrupted")
       assert.equal(store.hasUnread(router), true)
     } finally {
-      changeRouterEvent(originalRouterEvent as string)
+      await writeFile(routerPath, originalRouterLog)
     }
     const real = await continueSession(page, "default", team.sessionId, message("real user restart")) as { turn: number }
     await until("真实发送恢复 Router 并消费积压", () => ended(team.sessionId, real.turn) && store.status(router!) === "idle")

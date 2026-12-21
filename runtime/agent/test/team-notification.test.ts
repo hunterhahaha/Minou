@@ -1,6 +1,6 @@
 /** 使用真实 TeamStore、事件库和运行队列验证通知投递边界。 */
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, rmdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -8,11 +8,11 @@ import type { SessionRuntimeGlobal } from "../../../src/main/session-runtime-glo
 import { createAbortError } from "../../error/src/abort.ts"
 import type { ModelAdapter, ModelRef, ModelStreamEvent, UnifiedModelRequest } from "../../model/src/types.ts"
 import { requestMessages } from "../../model/test/helpers.ts"
-import { createFileSessionEventLog, initializeSessionEventDatabase } from "../../session/src/event-log.ts"
+import { createFileSessionEventLog, initializeSessionRuntimeDatabase } from "../../session/src/event-log.ts"
 import type { SessionEvent } from "../../session/src/events.ts"
 import { initializeSessionMetaDatabase } from "../../session/src/meta-store.ts"
 import type { CurrentSessionBaseline } from "../../session/src/session-state.ts"
-import { insertTeamWorkspace, TeamStore, type TeamIdentity } from "../../session/src/team-store.ts"
+import { insertTeamWorkspace, TeamStore, teamSessionDirectory, type TeamIdentity } from "../../session/src/team-store.ts"
 import { SessionRuntime, type TeamRuntimeOptions } from "../src/session-runtime.ts"
 
 const MODEL: ModelRef = { providerId: "test", modelId: "test", name: "Offline", protocol: "responses", reasoningLevel: "medium" }
@@ -26,9 +26,9 @@ const FINISHED: ModelStreamEvent = { type: "stream_end", completion: "finished" 
  * @throws Error 数据库或会话初始化失败。
  */
 async function fixture(root: string) {
-  const databasePath = join(root, "events.sqlite")
+  const databasePath = join(root, "session-runtime.sqlite")
   const metaDatabasePath = join(root, "meta.sqlite")
-  await initializeSessionEventDatabase(databasePath, true)
+  await initializeSessionRuntimeDatabase(databasePath)
   initializeSessionMetaDatabase(metaDatabasePath)
   const router: TeamIdentity = {
     projectId: "default", sessionId: "router", routerId: "router", workspaceId: "workspace",
@@ -41,6 +41,8 @@ async function fixture(root: string) {
     db.exec("COMMIT")
   } finally { db.close() }
   const store = new TeamStore(databasePath, () => 1)
+  const directory = (identity: TeamIdentity) => teamSessionDirectory(join(root, "sessions"), identity)
+  await mkdir(join(root, "sessions", "default"), { recursive: true })
   const memberId = store.createMember(router, { name: "成员", description: "测试成员", identityPrompt: "" },
     { currentModel: MODEL, sandboxMode: router.sandboxMode })
   const member = store.identity("default", memberId)
@@ -58,6 +60,7 @@ async function fixture(root: string) {
     beforeTool?: () => Promise<void>
     contextWindow?: number
     maxOutputTokens?: number
+    skipAck?: boolean
   }): SessionRuntime {
     const global = {
       resolveProjectContext: () => ({ workspaceInfo: "", resolveCurrentBaseline: async (): Promise<CurrentSessionBaseline> => ({
@@ -77,21 +80,20 @@ async function fixture(root: string) {
       interruptTerminals: () => [],
     } as unknown as SessionRuntimeGlobal
     return new SessionRuntime({
-      sessionId: identity.sessionId, sessionDirectory: join(root, identity.sessionId), projectGroupId: "default",
+      sessionId: identity.sessionId, sessionDirectory: directory(identity), projectGroupId: "default",
       databasePath, metaDatabasePath: identity.role === "member" ? databasePath : metaDatabasePath, systemPrompt: "offline", global,
       team: {
         identity,
         tools: () => ({ role: identity.role, estimateTokens: () => 0, execute: async () => assert.fail("不应执行真实 Team 工具") }),
-        readNotifications: (connection, limit) => {
-          const unread = store.consumeUnread(connection, identity, limit)
-          return unread.length > 0 ? unread.map(({ title }) => title).join("\n") : undefined
-        },
+        peekUnread: (limit) => store.peekUnread(identity, limit),
+        ackUnread: (items) => { if (!options?.skipAck) store.ackUnread(identity, items) },
+        formatNotifications: (items) => items.map(({ title }) => title).join("\n") || undefined,
         beforeUserTurn: options?.beforeUserTurn,
       },
     })
   }
 
-  return { databasePath, router, member, store, create }
+  return { directory, router, member, store, create }
 }
 
 /**
@@ -330,7 +332,8 @@ async function testIdleWakeAndQueuedUser(root: string): Promise<void> {
  * @throws Error 测试断言、存储或运行失败。
  */
 async function testAtomicityAndStop(root: string): Promise<void> {
-  const { databasePath, router, member, store, create } = await fixture(root)
+  const { directory, router, member, store, create } = await fixture(root)
+  await assert.rejects(lstat(directory(member)), { code: "ENOENT" })
   const { id } = store.publishIssue(router, { type: "task", title: "将被改派", content: "内容", assignee: "成员" })
   const emptied = create(member, async function* () { assert.fail("未读已清空时不应调用模型") })
   const emptiedRun = emptied.processTeamNotifications()
@@ -350,26 +353,22 @@ async function testAtomicityAndStop(root: string): Promise<void> {
   assert.equal(store.hasUnread(member), true)
   assert.deepEqual((await cancelled.readSnapshot()).events, [])
 
-  const db = new DatabaseSync(databasePath)
-  try {
-    db.exec(`CREATE TRIGGER fail_notification BEFORE INSERT ON team_session_events
-      WHEN NEW.type = 'user/message' BEGIN SELECT RAISE(ABORT, '故障注入'); END`)
-    const failed = create(member)
-    await assert.rejects(failed.processTeamNotifications().completion, (error: unknown) =>
-      error instanceof Error && error.cause instanceof Error && error.cause.message.includes("故障注入"))
-    assert.equal(store.hasUnread(member), true)
-    assert.deepEqual((await failed.readSnapshot()).events, [])
-    db.exec("DROP TRIGGER fail_notification")
-  } finally { db.close() }
+  const blocker = join(directory(member), "events.jsonl")
+  await mkdir(blocker)
+  const failed = create(member)
+  await assert.rejects(failed.processTeamNotifications().completion, /not a regular file/)
+  assert.equal(store.hasUnread(member), true)
+  await rmdir(blocker)
+  assert.deepEqual((await failed.readSnapshot()).events, [])
 
   const committed = create(member, async function* (request) {
     assert.deepEqual(collaborationMessages(request), ["原子通知"])
     committed.stop(false)
     throw createAbortError()
-  })
+  }, { skipAck: true })
   await committed.processTeamNotifications().completion
   assert.equal(committed.stopped, true)
-  assert.equal(store.hasUnread(member), false)
+  assert.equal(store.hasUnread(member), true)
   const events = (await committed.readSnapshot()).events
   const ending = events.at(-1)
   assert.ok(ending?.type === "turn/end" && ending.reason === "stopped")
@@ -377,8 +376,16 @@ async function testAtomicityAndStop(root: string): Promise<void> {
 
   const reopened = create(member, async function* () { assert.fail("已提交的批次不应重新运行") })
   await reopened.processTeamNotifications().completion
+  assert.equal(store.hasUnread(member), false)
+  for (const file of ["events.jsonl", "contextstate.json", "agents_md.snapshot", "memory_md.snapshot", "tool_output"]) {
+    await lstat(join(directory(member), file))
+  }
+  const notification = events.find((event) => event.type === "user/message" && event.origin === "team_issue")
+  assert.ok(notification?.type === "user/message")
+  assert.equal(notification.issueIds?.length, 1)
+  assert.equal(notification.deliveryIds?.length, 1)
   const log = createFileSessionEventLog({
-    projectGroupId: "default", sessionId: member.sessionId, sessionDirectory: join(root, member.sessionId), databasePath, team: true,
+    projectGroupId: "default", sessionId: member.sessionId, sessionDirectory: directory(member),
   })
   assert.deepEqual(await log.readEvents(), events)
 

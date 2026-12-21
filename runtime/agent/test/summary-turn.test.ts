@@ -14,6 +14,8 @@ import { join } from "node:path"
 import type { ModelAdapter, ModelRef, ModelStreamEvent, UnifiedModelRequest, UnifiedToolDefinition } from "../../model/src/types.ts"
 import type { SessionEvent } from "../../session/src/events.ts"
 import type { CurrentSessionBaseline, FileSessionState, SessionContextState, SessionMeta } from "../../session/src/session-state.ts"
+import { MESSAGE_QUEUE_SCHEMA, withSessionDatabase } from "../../session/src/message-queue.ts"
+import { SESSION_STATUS_SCHEMA } from "../../session/src/session-status.ts"
 import { initializeSessionMetaDatabase, readSessionMeta } from "../../session/src/meta-store.ts"
 import { SessionRuntime, SessionLogCorruptedError } from "../src/session-runtime.ts"
 import type { SessionRuntimeGlobal } from "../../../src/main/session-runtime-global.ts"
@@ -71,8 +73,9 @@ function baseline(root: string, version: string): CurrentSessionBaseline {
  * @throws Error 临时数据库初始化或 Runtime 构造失败时抛出，调用方负责清理测试目录。
  */
 function harness(root: string, name: string, respond: (request: UnifiedModelRequest, signal: AbortSignal) => AsyncIterable<ModelStreamEvent>, contextWindow = 128000) {
-  const directory = join(root, name), databasePath = join(root, `${name}-events.sqlite`), metaDatabasePath = join(root, `${name}-meta.sqlite`)
+  const directory = join(root, name), databasePath = join(root, `${name}-session-runtime.sqlite`), metaDatabasePath = join(root, `${name}-meta.sqlite`)
   initializeSessionMetaDatabase(metaDatabasePath)
+  withSessionDatabase(databasePath, (db) => db.exec(MESSAGE_QUEUE_SCHEMA + SESSION_STATUS_SCHEMA))
   let current = baseline(root, "v1"), factoryCalls = 0, executions = 0
   const requests: UnifiedModelRequest[] = []
   const global = {

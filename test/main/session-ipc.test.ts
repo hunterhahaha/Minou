@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import { mock } from "node:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { initializeSessionRuntimeDatabase } from "../../runtime/session/src/event-log.ts"
+let fixtureDatabase: string
 import { fakeSessionQueue } from "../fixtures/session-queue.ts"
 
 import { createAbortError } from "../../runtime/error/src/abort.ts"
@@ -133,7 +136,6 @@ function runtimeHarness(options: { blockFirstLoop?: boolean; failInitialization?
       createSessionDirectory: async () => {},
       appendTurnStartAndUserMessage: async (
         inputs: Parameters<SessionRuntime["appendTurnStartAndUserMessage"]>[0],
-        queuedMessageId?: string,
       ) => {
         batches.push(inputs)
         const start = persistedEvent(sessionId, events.length + 1, inputs[0])
@@ -144,7 +146,6 @@ function runtimeHarness(options: { blockFirstLoop?: boolean; failInitialization?
           throw new Error("unreachable")
         }
         events.push(start, message)
-        messageQueue.consume(queuedMessageId)
         return [start, message]
       },
       prepareExistingTurn: async () => {},
@@ -184,7 +185,7 @@ function runtimeHarness(options: { blockFirstLoop?: boolean; failInitialization?
       sessionId,
       sessionDirectory: join(tmpdir(), sessionId),
       projectGroupId: projectId,
-      databasePath: join(tmpdir(), "unused-events.sqlite"),
+      databasePath: fixtureDatabase,
       metaDatabasePath: join(tmpdir(), "unused-meta.sqlite"),
       systemPrompt: "test",
       onStateChanged,
@@ -614,15 +615,20 @@ async function testStreamBatches(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  await testStreamBatches()
-  await testStartsNewSessionAndProcessesQueuedMessages()
-  await testContinuesExistingSessionExplicitly()
-  await testStopsActiveSessionAndDropsQueuedTurns()
-  await testRejectsInvalidRendererInput()
-  await testObservesBackgroundFailureAndCleansRuntime()
-  await testDefaultProjectIdentity()
-  await testAcceptedQueueSurvivesSnapshotFailure()
-  console.log("session-ipc.test.ts: 主进程 Session IPC 断言通过")
+  const root = await mkdtemp(join(tmpdir(), "minou-ipc-fixture-"))
+  fixtureDatabase = join(root, "session-runtime.sqlite")
+  try {
+    await initializeSessionRuntimeDatabase(fixtureDatabase)
+    await testStreamBatches()
+    await testStartsNewSessionAndProcessesQueuedMessages()
+    await testContinuesExistingSessionExplicitly()
+    await testStopsActiveSessionAndDropsQueuedTurns()
+    await testRejectsInvalidRendererInput()
+    await testObservesBackgroundFailureAndCleansRuntime()
+    await testDefaultProjectIdentity()
+    await testAcceptedQueueSurvivesSnapshotFailure()
+    console.log("session-ipc.test.ts: 主进程 Session IPC 断言通过")
+  } finally { await rm(root, { recursive: true, force: true }) }
 }
 
 /**

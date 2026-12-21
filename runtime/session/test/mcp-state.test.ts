@@ -21,11 +21,10 @@ async function main(): Promise<void> {
     const paths = await initializeConfigFiles(root)
     const sessionDirectory = join(paths.rootDir, "sessions", "default", "mcp-state")
     await mkdir(sessionDirectory)
-    const databasePath = join(paths.rootDir, "events.sqlite")
     const model: ModelRef = { modelId: "one", providerId: "p", name: "model", protocol: "responses", reasoningLevel: "medium" }
-    const log = createFileSessionEventLog({ projectGroupId: "default", sessionId: "mcp-state", sessionDirectory, databasePath })
+    const log = createFileSessionEventLog({ projectGroupId: "default", sessionId: "mcp-state", sessionDirectory })
     await log.appendTurnStartAndUserMessage([{ type: "turn/start", turn: 1, model }, { type: "user/message", turn: 1, message: { id: "u", role: "user", content: [{ type: "text", text: "test" }] } }])
-    const options = { projectId: "default" as const, sessionId: "mcp-state", sessionDirectory, databasePath, metaDatabasePath: paths.metaDatabasePath,
+    const options = { projectId: "default" as const, sessionId: "mcp-state", sessionDirectory, metaDatabasePath: paths.metaDatabasePath,
       readEvents: log.readEvents, estimateSkillTokens: (text: string) => text.length,
       resolveCurrentBaseline: async () => ({ agentsmd: { path: join(root, "AGENTS.md"), hash: "hash", content: "rules" }, memorymd: { path: join(root, "MEMORY.md"), hash: "mem", content: "" }, skills: { content: "", entries: [], descriptions: {} }, mcp: [] }) }
     const state = createFileSessionState(options)

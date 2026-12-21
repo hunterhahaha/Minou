@@ -45,8 +45,8 @@ const BUILTIN_RECOVERY_EFFECT = {
   skill_load: "read-only",
   tool_search: "atomic",
   web_search: "unknown", web_fetch: "unknown", update_plan: "atomic", ask_user: "read-only",
-  issue_list: "read-only", issue_read: "read-only", issue_create: "atomic", issue_update_task: "atomic",
-  issue_manage_task: "atomic", team_member_manage: "atomic", team_member_list: "read-only",
+  issue_list: "read-only", issue_read: "read-only", issue_create: "unknown", issue_update_task: "unknown",
+  issue_manage_task: "unknown", team_member_manage: "unknown", team_member_list: "read-only",
 } satisfies Record<BuiltinToolName, ToolRecoveryEffect>
 
 /**

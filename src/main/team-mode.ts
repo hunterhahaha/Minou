@@ -1,12 +1,15 @@
 /** 桌面 Team 工具宿主与进程级会话调度。 */
 import { isSessionArchived } from "../../runtime/session/src/session-status.ts"
 import { randomUUID } from "node:crypto"
+import { dirname, join } from "node:path"
+import { createFileSessionEventLog } from "../../runtime/session/src/event-log.ts"
+import { sessionTransaction, withSessionDatabase } from "../../runtime/session/src/message-queue.ts"
 import type { DatabaseSync } from "node:sqlite"
 import type { TeamRuntimeOptions } from "../../runtime/agent/src/session-runtime.ts"
 import { createAbortError, isAbortError } from "../../runtime/error/src/abort.ts"
 import { normalizeError } from "../../runtime/error/src/normalizer.ts"
 import type { ProjectId } from "../../runtime/session/src/project-id.ts"
-import { TeamStore, TeamStoreError, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
+import { TeamStore, TeamStoreError, teamSessionDirectory, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
 import type { TeamIssue, UnreadIssue } from "../../runtime/session/src/team-issue-types.ts"
 import type { TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 import type { SandboxMode } from "../../runtime/session/src/session-state.ts"
@@ -57,7 +60,7 @@ type Recovery = { controller: AbortController; result: Promise<void> }
 
 /** 以持久状态驱动 Router 和 member 的工具、轮询和恢复。 */
 export class TeamMode {
-  /** 当前桌面共享事件库中的 Team 存储。 */
+  /** 当前桌面运行期数据库中的 Team 存储。 */
   readonly store: TeamStore
   private readonly timers = new Map<string, { identity: TeamIdentity; timer: NodeJS.Timeout }>()
   private readonly recoveries = new Map<string, Recovery>()
@@ -113,7 +116,9 @@ export class TeamMode {
         estimateTokens: estimateLocalTokens,
         execute: (input, signal, commit) => this.execute(identity, readSettings, input, signal, commit),
       }),
-      readNotifications: (db, limit) => formatNotifications(this.store.consumeUnread(db, identity, limit)),
+      peekUnread: (limit) => this.store.peekUnread(identity, limit),
+      ackUnread: (items) => this.store.ackUnread(identity, items),
+      formatNotifications,
       ...(identity.role === "router" && { beforeUserTurn: (signal: AbortSignal) => this.recoverMembers(identity, signal) }),
     }
   }
@@ -223,13 +228,46 @@ export class TeamMode {
    * 先完成启动结算，再启动空闲轮询。
    * @throws Error 存储结算失败时阻止队列恢复。
    */
-  restore(): void {
+  async restore(): Promise<void> {
     if (this.exiting) return
     if (!this.startupSettled) {
-      this.store.settleOnStartup()
+      for (const identity of this.store.identities()) {
+        if (identity.role === "router") await this.cleanupOrphanWorkspace(identity)
+      }
+      await this.store.settleOnStartup(async (identity) => {
+        const events = await this.readStartupEvents(identity)
+        return events?.filter((event) => event.type === "turn/start").at(-1)?.turn ?? null
+      })
       this.startupSettled = true
     }
+    if (this.exiting) return
     for (const identity of this.store.identities()) this.refresh(identity)
+  }
+
+  /** Cleans up a Router created before its first event batch. @param identity Router identity. */
+  async cleanupOrphanWorkspace(identity: TeamIdentity): Promise<void> {
+    if (identity.role !== "router") return
+    let hasLog: boolean
+    try { hasLog = await this.startupLog(identity).hasCommittedLines() }
+    catch { return }
+    if (!hasLog) this.store.deleteOrphanWorkspace(identity)
+  }
+
+  /** Reads committed startup history. @param identity Its persisted Team identity. @returns Undefined for a corrupt or inaccessible log. */
+  private async readStartupEvents(identity: TeamIdentity) {
+    try {
+      return await this.startupLog(identity).readEvents(true)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Binds the log for startup operations. @param identity Session being inspected. */
+  private startupLog(identity: TeamIdentity) {
+    return createFileSessionEventLog({
+      projectGroupId: identity.projectId, sessionId: identity.sessionId,
+      sessionDirectory: teamSessionDirectory(join(dirname(this.databasePath), "sessions"), identity),
+    })
   }
 
   /** 恢复 Router 及成员的未读轮询。 */
@@ -273,7 +311,7 @@ export class TeamMode {
    * @param readSettings 成员创建所继承的最新模型和权限设置。
    * @param input 已校验的工具请求。
    * @param signal 本次调用的取消信号。
-   * @param commit 调用方会话的原子提交入口。
+   * @param commit 调用方会话的结果事件写入入口。
    * @returns 可供模型显示的结果或业务错误。
    * @throws AbortError 取消时交由统一执行入口处理。
    */
@@ -283,14 +321,23 @@ export class TeamMode {
     signal.throwIfAborted()
     if (this.exiting) return unavailable
     const write = async (operation: (db: DatabaseSync) => TeamToolOutput, afterCommit?: () => void | Promise<void>) => {
-      if (!commit) throw new Error("Team tool writes require a session result transaction")
-      const result = await commit((db) => {
+      if (!commit) throw new Error("Team tool writes require a session result commit port")
+      const result = withSessionDatabase(this.databasePath, (db) => sessionTransaction(db, () => {
         signal.throwIfAborted()
         if (this.exiting) return unavailable
         return operation(db)
-      })
-      if ("data" in result) await afterCommit?.()
-      return result
+      }), 2000)
+      try {
+        await commit(result)
+        return result
+      } catch (error) {
+        if (!("data" in result)) throw error
+        this.reportFailure({ sessionId: identity.sessionId, turn: 0, error })
+        return { error: { source: "storage" as const, code: "EXECUTION_STATE_UNKNOWN",
+          message: "Team 操作已提交，但结果写入会话日志失败。请先检查实际状态，再决定是否重试。" } }
+      } finally {
+        if ("data" in result) await afterCommit?.()
+      }
     }
     try {
       switch (input.tool) {

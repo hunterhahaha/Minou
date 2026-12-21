@@ -1,6 +1,9 @@
-/** Team 身份、Issue 和未读，与会话事件共用 SQLite。 */
+/** Team 身份、Issue 和未读存放在桌面运行期 SQLite。 */
 import { registerSessionStatus } from "./session-status.ts"
+import { isTeamMemberName } from "./team-issue-types.ts"
 import { randomUUID } from "node:crypto"
+import { isAbsolute, relative, resolve, sep } from "node:path"
+import { requireProjectId } from "./project-id.ts"
 import type { DatabaseSync } from "node:sqlite"
 import type { ModelRef } from "../../model/src/types.ts"
 import { sessionTransaction, withSessionDatabase } from "./message-queue.ts"
@@ -13,6 +16,29 @@ import type {
 } from "./team-issue-types.ts"
 
 export type * from "./team-issue-types.ts"
+
+/**
+ * Resolves Router and member artifacts under the owning Router directory.
+ * @param sessionsDirectory Desktop sessions root.
+ * @param identity Persisted Team identity.
+ * @returns Absolute directory assigned to the session.
+ */
+export function teamSessionDirectory(sessionsDirectory: string, identity: TeamIdentity): string {
+  requireProjectId(identity.projectId)
+  const routerId = identity.routerId
+  if (!routerId.trim() || routerId.endsWith(".") || routerId !== routerId.trim() ||
+      /[\\/:*?"<>|\u0000-\u001f\u007f]/u.test(routerId)) throw new Error("Invalid Team Router directory ID")
+  const router = resolve(sessionsDirectory, identity.projectId, routerId)
+  if (identity.role === "router") return router
+  if (!isTeamMemberName(identity.name) || identity.name !== identity.name.trim()) throw new Error("Invalid Team member directory name")
+  const parent = resolve(router, "members")
+  const child = resolve(parent, "member_" + identity.name)
+  const fromParent = relative(parent, child)
+  if (!fromParent || fromParent === ".." || fromParent.startsWith(".." + sep) || isAbsolute(fromParent)) {
+    throw new Error("Team member directory escaped its Router")
+  }
+  return child
+}
 
 /** 新库的 Team Workspace、成员、Issue 及接收人未读表。 */
 export const TEAM_SCHEMA = `
@@ -44,7 +70,7 @@ CREATE TABLE IF NOT EXISTS team_members (
 CREATE INDEX IF NOT EXISTS team_members_workspace ON team_members(workspace_id, status);
 CREATE TABLE IF NOT EXISTS team_member_names (
   workspace_id TEXT NOT NULL REFERENCES team_workspaces(workspace_id),
-  name TEXT NOT NULL CHECK(name <> 'Router'),
+  name TEXT NOT NULL COLLATE NOCASE CHECK(name <> 'Router'),
   session_id TEXT NOT NULL REFERENCES team_members(session_id) DEFERRABLE INITIALLY DEFERRED,
   PRIMARY KEY(workspace_id, name)
 ) STRICT;
@@ -84,6 +110,7 @@ CREATE TABLE IF NOT EXISTS team_issue_unread (
   issue_id INTEGER NOT NULL,
   mentioned INTEGER NOT NULL CHECK(mentioned IN (0, 1)),
   enqueued_at INTEGER NOT NULL,
+  delivery_id TEXT NOT NULL,
   PRIMARY KEY(workspace_id, recipient_id, issue_id),
   FOREIGN KEY(workspace_id, issue_id) REFERENCES team_issues(workspace_id, issue_id)
 ) STRICT;
@@ -300,29 +327,47 @@ export class TeamStore {
   }
 
   /**
-   * 启动时结算所有仍持久化为忙中的 Router 与 member。
-   * @param reason 保存到各中断会话的诊断原因。
-   * @returns 已转为中断的会话数。
-   * @throws Error 原因无效或任一结算写入失败时回滚。
+   * Settles running Team sessions after reading their event logs.
+   * @param readTurn Reads the last committed Turn, or null if the log cannot supply one.
+   * @param reason Interruption reason saved with each session.
+   * @returns Number of sessions transitioned.
    */
-  settleOnStartup(reason = "应用在 Team 会话运行期间退出"): number {
+  async settleOnStartup(readTurn: (identity: TeamIdentity) => Promise<number | null>,
+    reason = "应用在 Team 会话运行期间退出"): Promise<number> {
+    requireText(reason, "中断原因")
+    const running = this.identities().filter((identity) => this.status(identity) === "running")
+    const results = await Promise.all(running.map(async (identity) => ({ identity, turn: await readTurn(identity) })))
     return this.transaction((db) => {
-      requireText(reason, "中断原因")
       const at = this.now()
-      let total = 0
-      for (const [table, idColumn, events] of [
-        ["team_workspaces", "router_id", "session_events"], ["team_members", "session_id", "team_session_events"],
-      ] as const) {
-        const result = db.prepare(`UPDATE ${table} AS t SET status = 'interrupted', interruption_reason = ?, interrupted_at = ?,
-          interrupted_turn = (SELECT CASE WHEN json_valid(e.event_json) THEN
-            CASE WHEN json_type(e.event_json, '$.turn') = 'integer'
-              AND json_extract(e.event_json, '$.turn') BETWEEN 1 AND 9007199254740991 THEN json_extract(e.event_json, '$.turn') END END
-            FROM ${events} e WHERE e.project_group_id = t.project_id AND e.session_id = t.${idColumn} AND e.type = 'turn/start'
-            ORDER BY e.seq DESC LIMIT 1)
-          WHERE t.status = 'running'`).run(reason, at)
-        total += Number(result.changes)
+      let updated = 0
+      for (const { identity, turn } of results) {
+        const table = identity.role === "router" ? "team_workspaces" : "team_members"
+        const idColumn = identity.role === "router" ? "router_id" : "session_id"
+        const result = db.prepare(`UPDATE ${table} SET status = 'interrupted', interruption_reason = ?,
+          interrupted_at = ?, interrupted_turn = ? WHERE workspace_id = ? AND project_id = ?
+          AND ${idColumn} = ? AND status = 'running'`).run(reason, at, turn, identity.workspaceId, identity.projectId, identity.sessionId)
+        updated += Number(result.changes)
       }
-      return total
+      return updated
+    })
+  }
+
+  /**
+   * Removes a Router whose log was confirmed absent by the host and which has no dependants.
+   * @param identity Router identity from the same store.
+   * @returns Whether the identity and status were removed.
+   */
+  deleteOrphanWorkspace(identity: TeamIdentity): boolean {
+    if (identity.role !== "router") return false
+    return this.transaction((db) => {
+      const removed = db.prepare(`DELETE FROM team_workspaces WHERE workspace_id = ? AND project_id = ? AND router_id = ?
+        AND status IN ('idle', 'running')
+        AND NOT EXISTS (SELECT 1 FROM team_members WHERE workspace_id = team_workspaces.workspace_id)
+        AND NOT EXISTS (SELECT 1 FROM team_issues WHERE workspace_id = team_workspaces.workspace_id)`)
+        .run(identity.workspaceId, identity.projectId, identity.sessionId)
+      if (!removed.changes) return false
+      db.prepare("DELETE FROM session_status WHERE project_id = ? AND session_id = ?").run(identity.projectId, identity.sessionId)
+      return true
     })
   }
 
@@ -339,11 +384,15 @@ export class TeamStore {
     return this.transaction((db) => {
       const router = requireIdentity(db, identity, "router")
       const name = requireText(input.name, "成员名称").trim()
-      if (name === ROUTER_NAME) throw new TeamStoreError("invalid_argument", "成员名称 Router 为保留名")
+      if (!isTeamMemberName(name)) throw new TeamStoreError("invalid_argument", "成员名称含保留名或非法目录字符")
       const description = requireText(input.description, "成员描述")
       if (Array.from(description).length > 50) throw new TeamStoreError("invalid_argument", "成员描述最多 50 个 Unicode 码点")
       if (typeof input.identityPrompt !== "string") throw new TeamStoreError("invalid_argument", "成员身份提示词必须为文本")
-      if (findMember(db, router.workspace_id, name)) throw new TeamStoreError("conflict", `当前 Workspace 已存在名为「${name}」的成员`)
+      const existingNames = db.prepare("SELECT name FROM team_member_names WHERE workspace_id = ?").all(router.workspace_id)
+      const foldedName = name.toUpperCase()
+      if (existingNames.some((row) => (row.name as string).toUpperCase() === foldedName)) {
+        throw new TeamStoreError("conflict", `当前 Workspace 已存在名为「${name}」的成员`)
+      }
       const id = randomUUID()
       if (findIdentity(db, router.project_id, id)) throw new TeamStoreError("conflict", "该会话已有 Team 身份")
       db.prepare("INSERT INTO team_member_names (workspace_id, name, session_id) VALUES (?, ?, ?)").run(router.workspace_id, name, id)
@@ -353,9 +402,9 @@ export class TeamStore {
         id, router.project_id, router.workspace_id, name, description, input.identityPrompt,
         JSON.stringify(settings.currentModel), settings.sandboxMode,
       )
-      db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at)
+      db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at, delivery_id)
         SELECT i.workspace_id, ?, i.issue_id,
-          CASE WHEN i.assignee_id = ? OR EXISTS (SELECT 1 FROM json_each(i.mentions) WHERE value = ?) THEN 1 ELSE 0 END, ?
+          CASE WHEN i.assignee_id = ? OR EXISTS (SELECT 1 FROM json_each(i.mentions) WHERE value = ?) THEN 1 ELSE 0 END, ?, lower(hex(randomblob(16)))
         FROM team_issues i WHERE i.workspace_id = ? AND (
           (i.type = 'task' AND (i.assignee_id IS NULL OR i.assignee_id = ?)) OR
           (i.type = 'notification' AND (json_array_length(i.mentions) = 0 OR EXISTS (SELECT 1 FROM json_each(i.mentions) WHERE value = ?)))
@@ -676,29 +725,42 @@ export class TeamStore {
   }
 
   /**
-   * 在宿主已有的通知事件写入事务中取得并移除未读摘要。
-   * @param db 调用方通过共享事件库开启的写事务连接。
+   * 读取仍有权限访问的未读摘要，供日志提交后精确确认。
    * @param identity 可信目标会话身份。
    * @param limit 本次剩余配额，从 0 到 10。
    * @returns 按入队时间和 Issue 编号排列的可读摘要。
-   * @throws TeamStoreError 没有开启事务、身份不符或限额无效时抛出。
+   * @throws TeamStoreError 身份不符或限额无效时抛出。
    */
-  consumeUnread(db: DatabaseSync, identity: TeamIdentity, limit: number): UnreadIssue[] {
-    if (!db.isTransaction) throw new TeamStoreError("invalid_argument", "未读消费需要已开始的通知事件写事务")
-    const row = requireIdentity(db, identity)
-    if (!Number.isSafeInteger(limit) || limit < 0 || limit > UNREAD_LIMIT) {
-      throw new TeamStoreError("invalid_argument", "未读消费限额须为 0 至 10 的整数")
-    }
-    if (row.status === "closed" || row.status === "interrupted") return []
-    const items = db.prepare(`SELECT i.*, u.mentioned ${UNREAD_JOIN} ORDER BY u.enqueued_at, u.issue_id LIMIT ?`)
-      .all(row.workspace_id, row.session_id, row.session_id, row.session_id, limit) as unknown as (IssueRow & { mentioned: number })[]
-    const remove = db.prepare("DELETE FROM team_issue_unread WHERE workspace_id = ? AND recipient_id = ? AND issue_id = ?")
-    return items.map((item) => {
-      remove.run(row.workspace_id, row.session_id, item.issue_id)
-      const base = { ...toPreview(item), mentioned: item.mentioned === 1 }
-      return item.type === "task"
-        ? { ...base, type: item.type, priority: item.priority, assigneeId: item.assignee_id, status: item.task_status }
-        : { ...base, type: item.type }
+  peekUnread(identity: TeamIdentity, limit: number): UnreadIssue[] {
+    return withSessionDatabase(this.path, (db) => {
+      const row = requireIdentity(db, identity)
+      if (!Number.isSafeInteger(limit) || limit < 0 || limit > UNREAD_LIMIT) {
+        throw new TeamStoreError("invalid_argument", "未读消费限额须为 0 至 10 的整数")
+      }
+      if (row.status === "closed" || row.status === "interrupted") return []
+      const items = db.prepare(`SELECT i.*, u.mentioned, u.delivery_id ${UNREAD_JOIN} ORDER BY u.enqueued_at, u.issue_id LIMIT ?`)
+        .all(row.workspace_id, row.session_id, row.session_id, row.session_id, limit) as unknown as (IssueRow & { mentioned: number; delivery_id: string })[]
+      return items.map((item) => {
+        const base = { ...toPreview(item), mentioned: item.mentioned === 1, deliveryId: item.delivery_id }
+        return item.type === "task"
+          ? { ...base, type: item.type, priority: item.priority, assigneeId: item.assignee_id, status: item.task_status }
+          : { ...base, type: item.type }
+      })
+    })
+  }
+
+  /**
+   * Removes the exact unread deliveries consumed by this session.
+   * @param identity Recipient identity.
+   * @param items Deliveries that are already in the event log.
+   */
+  ackUnread(identity: TeamIdentity, items: readonly Pick<UnreadIssue, "id" | "deliveryId">[]): void {
+    if (!items.length) return
+    this.transaction((db) => {
+      const row = requireIdentity(db, identity)
+      const remove = db.prepare(`DELETE FROM team_issue_unread
+        WHERE workspace_id = ? AND recipient_id = ? AND issue_id = ? AND delivery_id = ?`)
+      for (const item of items) remove.run(row.workspace_id, row.session_id, item.id, item.deliveryId)
     })
   }
 
@@ -706,13 +768,13 @@ export class TeamStore {
    * 以现有事务工具串行保存业务写入和读快照。
    * @param operation 使用本次打开的 SQLite 连接的同步命令。
    * @param recovery 最终恢复 CAS 的剩余锁等待预算和超时错误。
-   * @param existingDb 已由事件日志开启事务的连接；使用它时由调用方负责提交或回滚。
+   * @param existingDb 已开启业务事务的连接，由调用方负责提交或回滚。
    * @returns 命令返回值；提供事务连接时，外层事务仍待提交。
    * @throws Error 命令或写入失败。使用外层事务时，由调用方回滚。
    */
   private transaction<T>(operation: (db: DatabaseSync) => T, recovery?: { deadline: number; timeout: Error }, existingDb?: DatabaseSync): T {
     if (existingDb) {
-      if (!existingDb.isTransaction) throw new TeamStoreError("invalid_argument", "Team 写入需要已开始的事件事务")
+      if (!existingDb.isTransaction) throw new TeamStoreError("invalid_argument", "Team 写入需要已开始的业务事务")
       return operation(existingDb)
     }
     return withSessionDatabase(this.path, (db) => {
@@ -802,7 +864,7 @@ function toIdentity(row: IdentityRow, member?: MemberRuntimeRow): TeamIdentity {
 function findMember(db: DatabaseSync, workspaceId: string, name: string): MemberRow | undefined {
   return db.prepare(`SELECT m.session_id, m.name, m.description, m.status FROM team_member_names n
     JOIN team_members m ON m.session_id = n.session_id AND m.workspace_id = n.workspace_id
-    WHERE n.workspace_id = ? AND n.name = ?`).get(workspaceId, name) as unknown as MemberRow | undefined
+    WHERE n.workspace_id = ? AND n.name = ? AND m.name = ?`).get(workspaceId, name, name) as unknown as MemberRow | undefined
 }
 
 /**
@@ -916,16 +978,16 @@ function requireTask(db: DatabaseSync, workspaceId: string, id: number): Extract
 function deliverIssue(
   db: DatabaseSync, workspaceId: string, id: number, now: number, directed: readonly string[], excluded: string | null = null,
 ): void {
-  const upsert = "ON CONFLICT(workspace_id, recipient_id, issue_id) DO UPDATE SET mentioned = excluded.mentioned, enqueued_at = excluded.enqueued_at"
+  const upsert = "ON CONFLICT(workspace_id, recipient_id, issue_id) DO UPDATE SET mentioned = excluded.mentioned, enqueued_at = excluded.enqueued_at, delivery_id = excluded.delivery_id"
   if (directed.length === 0) {
-    db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at)
-      SELECT workspace_id, session_id, ?, 0, ? FROM team_members WHERE workspace_id = ? AND session_id IS NOT ?
+    db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at, delivery_id)
+      SELECT workspace_id, session_id, ?, 0, ?, lower(hex(randomblob(16))) FROM team_members WHERE workspace_id = ? AND session_id IS NOT ?
       ${upsert}`).run(id, now, workspaceId, excluded)
     return
   }
-  const insert = db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at)
-    VALUES (?, ?, ?, 1, ?) ${upsert}`)
-  for (const sessionId of directed) insert.run(workspaceId, sessionId, id, now)
+  const insert = db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at, delivery_id)
+    VALUES (?, ?, ?, 1, ?, ?) ${upsert}`)
+  for (const sessionId of directed) insert.run(workspaceId, sessionId, id, now, randomUUID())
 }
 
 /**

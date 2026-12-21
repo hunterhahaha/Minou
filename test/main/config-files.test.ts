@@ -67,13 +67,14 @@ const invalidTeamWakeupConfigs = [
 /** 运行启动配置的正常与错误路径。 */
 async function main(): Promise<void> {
   await withTempProfile(async profile => {
-    const { paths } = await initializeConfigFilesSnapshot(profile, { skipCommandPermissions: true, skipMemory: true })
+    const { paths } = await initializeConfigFilesSnapshot(profile, { skipCommandPermissions: true, skipMemory: true, skipSessionRuntime: true })
     const project = join(paths.rootDir, "sessions", "00000000-0000-4000-8000-000000000001")
     const defaultFile = join(paths.rootDir, "sessions", "default", "permissions.json")
     const defaultMemory = join(paths.rootDir, "sessions", "default", "memory", "MEMORY.md")
     await mkdir(project)
     await assert.rejects(stat(defaultFile), { code: "ENOENT" })
     await assert.rejects(stat(defaultMemory), { code: "ENOENT" })
+    await assert.rejects(stat(join(paths.rootDir, "session-runtime.sqlite")), { code: "ENOENT" })
     await initializeConfigFilesSnapshot(profile)
     assert.deepEqual(JSON.parse(await readFile(defaultFile, "utf8")), emptyCommandPermissions())
     assert.equal(await readFile(defaultMemory, "utf8"), "# Memory\n")
@@ -104,7 +105,15 @@ async function main(): Promise<void> {
       join(paths.rootDir, "sessions", "default", "memory"),
     ]) assert.equal((await stat(directory)).isDirectory(), true)
     assert.equal(await readFile(join(paths.rootDir, "sessions", "default", "memory", "MEMORY.md"), "utf8"), "# Memory\n")
-    assert.equal((await stat(join(paths.rootDir, "events.sqlite"))).isFile(), true)
+    const runtimePath = join(paths.rootDir, "session-runtime.sqlite")
+    assert.equal((await stat(runtimePath)).isFile(), true)
+    await assert.rejects(stat(join(paths.rootDir, "events.sqlite")), { code: "ENOENT" })
+    const runtime = new DatabaseSync(runtimePath, { readOnly: true })
+    try {
+      const tables = runtime.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => name)
+      assert.ok(tables.includes("session_status") && tables.includes("team_issue_unread"))
+      assert.ok(!tables.includes("session_events") && !tables.includes("team_session_events"))
+    } finally { runtime.close() }
     assert.equal((await stat(paths.metaDatabasePath)).isFile(), true)
     const searchDatabasePath = join(paths.rootDir, WEB_SEARCH_DATABASE_FILE)
     assert.equal((await stat(searchDatabasePath)).isFile(), true)

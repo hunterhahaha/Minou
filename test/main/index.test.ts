@@ -25,7 +25,7 @@ import type { SessionEvent } from "../../runtime/session/src/events.ts"
 import type { CurrentSessionBaseline } from "../../runtime/session/src/session-state.ts"
 import { INITIAL_SESSION_NAME, initializeSessionMetaDatabase, readSessionMeta } from "../../runtime/session/src/meta-store.ts"
 import { ASK_USER_PROMPT, UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
-import { initializeSessionEventDatabase } from "../../runtime/session/src/event-log.ts"
+import { initializeSessionRuntimeDatabase } from "../../runtime/session/src/event-log.ts"
 import { initializeWorkspaceDatabase, readDefaultWorkspace, readProjectWorkspace, saveProjectWorkspace } from "../../src/main/workspace-store.ts"
 import type { SessionData, SessionUpdate } from "../../src/preload/session-api.ts"
 import {
@@ -159,7 +159,7 @@ async function withTempProfile(test: (profile: string) => Promise<void>): Promis
   try {
     await mkdir(join(profile, ".minou"))
     initializeSessionMetaDatabase(join(profile, ".minou", "meta.sqlite"))
-    await initializeSessionEventDatabase(join(profile, ".minou", "events.sqlite"), true)
+    await initializeSessionRuntimeDatabase(join(profile, ".minou", "session-runtime.sqlite"))
     const workspacePath = join(profile, ".minou", "workspace.sqlite")
     initializeWorkspaceDatabase(workspacePath)
     for (const id of [PROJECT_ID, "00000000-0000-4000-8000-000000000018"]) {
@@ -342,6 +342,8 @@ async function testCreatesProjectSessionRuntime(): Promise<void> {
     })
     let resolveTurnEnd!: () => void
     const turnEndSeen = new Promise<void>((resolve) => { resolveTurnEnd = resolve })
+    let resolveIdle!: () => void
+    const idle = new Promise<void>((resolve) => { resolveIdle = resolve })
     const forwarded: SessionEvent[] = []
     const failures: SessionCompletionFailure[] = []
     const adapter: ModelAdapter = {
@@ -387,6 +389,7 @@ async function testCreatesProjectSessionRuntime(): Promise<void> {
       onSessionCompletionFailure: (failure) => { failures.push(failure) },
       sessionEventForwarding: {
         sendSessionUpdateToRenderer: (update) => {
+          if (update.kind === "state" && update.control.phase === "idle") resolveIdle()
           if (update.kind !== "event") return
           const sessionEvent = update.event
           forwarded.push(sessionEvent)
@@ -436,6 +439,7 @@ async function testCreatesProjectSessionRuntime(): Promise<void> {
 
     const sessionArgs = [PROJECT_ID, response.sessionId] as const
     const history = await fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.getSessionData, ...sessionArgs)
+    await idle
     await fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.archiveSession, ...sessionArgs)
     await assert.rejects(fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.getSessionData, ...sessionArgs), /恢复已归档/)
     await assert.rejects(fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.exportSessionMarkdown, ...sessionArgs), /恢复已归档/)
@@ -505,9 +509,7 @@ async function testResolvesContextForEachProject(): Promise<void> {
       },
       sessionEventForwarding: {
         sendSessionUpdateToRenderer: (update) => {
-          if (update.kind !== "event") return
-          const sessionEvent = update.event
-          if (sessionEvent.type === "turn/end") {
+          if (update.kind === "state" && update.control.phase === "idle") {
             completedTurns += 1
             if (completedTurns === projectIds.length) resolveTurns()
           }
@@ -622,8 +624,12 @@ async function testGeneratedSessionTitles(): Promise<void> {
       assert.equal(readIndex(projectId).find(({ id }) => id === sessionId)?.name, expected)
       if (mode === "generate") {
         const next = await fixture.ipcMain.invoke<StartedSessionResponse>(SESSION_IPC_CHANNELS.continueSession, projectId, sessionId, { content: MESSAGE })
-        await waitFor(() => updates.some((update) => update.sessionId === sessionId && update.kind === "event" &&
-          update.event.type === "turn/end" && update.event.turn === next.turn))
+        await waitFor(() => {
+          const end = updates.findIndex((update) => update.sessionId === sessionId && update.kind === "event" &&
+            update.event.type === "turn/end" && update.event.turn === next.turn)
+          return end !== -1 && updates.slice(end + 1).some((update) => update.sessionId === sessionId &&
+            update.kind === "state" && update.control.phase === "idle")
+        })
       }
     }
     assert.deepEqual(titleRequests, ["none", "none", "none", "none"])
@@ -637,6 +643,8 @@ async function testForwardsSessionCompletionFailure(): Promise<void> {
     const expected = new Error("adapter failed")
     let resolveFailure!: (failure: SessionCompletionFailure) => void
     const failureSeen = new Promise<SessionCompletionFailure>((resolve) => { resolveFailure = resolve })
+    let resolveIdle!: () => void
+    const idle = new Promise<void>((resolve) => { resolveIdle = resolve })
     const adapter: ModelAdapter = {
       contextWindow: 128000, maxOutputTokens: 4096, stream: async function* () {
         throw expected
@@ -651,6 +659,11 @@ async function testForwardsSessionCompletionFailure(): Promise<void> {
         } as unknown as SessionRuntimeGlobal,
       },
       onSessionCompletionFailure: resolveFailure,
+      sessionEventForwarding: {
+        sendSessionUpdateToRenderer(update) {
+          if (update.kind === "state" && update.control.phase === "idle") resolveIdle()
+        },
+      },
     })
     await startElectronApp(fixture.options)
     await mkdir(join(profile, ".minou", "sessions", String(PROJECT_ID)), { recursive: true })
@@ -661,6 +674,7 @@ async function testForwardsSessionCompletionFailure(): Promise<void> {
     )
     const failure = await failureSeen
     assert.deepEqual(failure, { sessionId: response.sessionId, turn: 1, error: expected })
+    await idle
   })
 }
 

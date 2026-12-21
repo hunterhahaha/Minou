@@ -80,7 +80,7 @@ async function testPrefix(initialRules: string): Promise<void> {
       await writeFile(memoryIndexPath, mem)
       runtime = new SessionRuntime({
         projectGroupId: "default", sessionId: "prefix", sessionDirectory,
-        databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath,
+        databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath,
         systemPrompt: "fixed system", global,
       })
       const input = { model: { ...MODEL, reasoningLevel: "medium" }, content: [{ type: "text" as const, text: `turn-${index}` }] }

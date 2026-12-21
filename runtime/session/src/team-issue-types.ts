@@ -214,6 +214,8 @@ export interface IssuePage {
 
 /** 宿主可以安全注入接收者会话的可读摘要。 */
 export type UnreadIssue = IssuePreview & {
+  /** Unique identity of this delivery, replaced on reassignment. */
+  deliveryId: string
   /** 本次投递是否明确指定了接收者。 */
   mentioned: boolean
 } & (
@@ -231,3 +233,14 @@ export interface IssueWriteResult {
 
 /** 工具宿主可以区分的业务错误。 */
 export type TeamStoreErrorCode = "invalid_argument" | "forbidden" | "not_found" | "conflict"
+/**
+ * 检查去除首尾空白后的成员名能否用于成员目录。
+ * @param value 待校验的成员名称。
+ * @returns 名称是非空文本，且避开保留名、路径字符和 Windows 尾点限制时为 true。
+ */
+export function isTeamMemberName(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const name = value.trim()
+  return name.length > 0 && name.toLowerCase() !== "router" &&
+    !name.endsWith(".") && !/[\\/:*?"<>|\u0000-\u001f\u007f]/u.test(name)
+}

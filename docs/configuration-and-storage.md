@@ -14,7 +14,7 @@
 ├─ web-search.sqlite              搜索服务商、启用状态、fetch 请求原文与 JMESPath
 ├─ workspace.sqlite               Project/default 分组、关联目录、对话索引
 ├─ meta.sqlite                    桌面与 CLI 会话 Meta
-├─ events.sqlite                  桌面对话共享事件日志
+├─ session-runtime.sqlite         桌面队列、归档与 Team 运行状态
 ├─ skills/
 │  ├─ registry.json               Global Skill 登记
 │  └─ <skill-name>/SKILL.md
@@ -30,13 +30,15 @@
 │     │  ├─ registry.json
 │     │  └─ <skill-name>/SKILL.md
 │     └─ <session-id>/
+│        ├─ events.jsonl
 │        ├─ contextstate.json
 │        ├─ agents_md.snapshot
 │        ├─ memory_md.snapshot
-│        └─ tool_output/
+│        ├─ tool_output/
+│        └─ members/member_<name>/   Router 成员按需创建，内部使用同一组日志与派生文件
 └─ logs/
    └─ cli/<session-id>/
-      ├─ events.sqlite            CLI 会话的独立日志
+      ├─ events.jsonl              CLI 会话的独立日志
       ├─ cli-session.sqlite       首次 run 的执行设置与进程锁
       ├─ contextstate.json        与桌面同格式的固定上下文
       ├─ agents_md.snapshot       下一轮比较使用的规则快照
@@ -278,27 +280,19 @@ Project 的更新时间由写入方提供，列表按更新时间倒序排列；
 
 持久化审批只合并 `mcp.approved`。选择整台 Server 会写入审批发起时冻结的各工具哈希，随后新增的工具和定义变更仍按当前规则评估。项目内会话共用同一串行写入队列，保存前重读并校验文件，再原子替换。文件缺失、损坏或宿主没有权限表时，需人工审批的调用只提供单次允许和拒绝。审批等待期间文件变为无效时，已批准的调用仍在工具和连接复核通过时执行，保留原文件。
 
-## events.sqlite 与 meta.sqlite
+## events.jsonl、session-runtime.sqlite 与 meta.sqlite
 
-桌面会话的归档状态保存在 `events.sqlite` 的 `session_status` 表，由项目与会话联合标识。普通对话、Router 和 Member 创建时写入 `normal`。Router 归档和恢复时，在同一个 SQLite 事务中更新 Router 及其 Workspace 内的所有 Member。该字段独立于团队运行状态。
+桌面会话的归档状态保存在 `session-runtime.sqlite` 的 `session_status` 表，由项目与会话联合标识。普通对话、Router 和 Member 创建时写入 `normal`。Router 归档和恢复时，在同一个 SQLite 事务中更新 Router 及其 Workspace 内的所有 Member。该字段独立于团队运行状态。
 
 ### 已提交事件
 
-[event-log.ts](../runtime/session/src/event-log.ts) 的 `session_events` 列为：
+每个桌面或 CLI 会话的 `events.jsonl` 按行保存完整事件。日志层为每条事件分配 ID、从 1 连续递增的序号和时间。同一进程内，同一日志路径的读写串行处理。文件尾部缺少换行的半行会被截掉。如果最后一个完整事件是缺少配对用户消息的 `turn/start`，恢复会回滚该事件及紧邻它的同轮上下文增量，保留上一轮历史。完整坏行在全量读取时报错。开轮批次和 `turn/end` 写入后会同步文件。事件类型和载荷见 [events.ts](../runtime/session/src/events.ts)。
 
-```text
-project_group_id, session_id, seq, event_id, type, created_at, event_json
-```
+所有入口均以 `assistant/block_end` 保存完整内容块，块开始、增量与流重置在活动 Step 中通过内存发布。CLI 续跑继续追加到同一个会话文件。桌面队列在开轮日志落盘后删除已消费行，启动时按已经提交的消息 ID 清理遗留行。
 
-主键是 `(project_group_id, session_id, seq)`，同一联合身份下 `event_id` 唯一。写入由日志层分配事件 ID、连续序号和时间，同一进程内同一会话串行写入。Turn 的 `turn/start` 与 `user/message` 在一个事务内提交。
+桌面 `team_workspaces` 保存 Router 与 Workspace 身份，`team_members` 保存成员名称、描述、身份提示词及创建时继承的模型和权限。两类会话都保存调度状态与可用的中断原因、时间和 Turn。`team_member_names` 以 `(workspace_id, name)` 映射成员会话 ID。创建成员时先去掉名称首尾空白，拒绝路径分隔符、Windows 文件名非法字符、ASCII 控制字符、尾点及 `Router` 的任意大小写变体，并在同一 Workspace 内忽略大小写判重。后续查找按存储的原名精确匹配，成员关闭后名称仍保留。`Router` 为定向接收标识。成员和匹配的历史未读在同一事务创建。
 
-桌面会话共用根目录 `events.sqlite`，会话目录不另存一份正文日志。CLI 则为每个会话创建相同事件结构的独立数据库，续跑追加到同一个文件。事件类型和载荷见 [events.ts](../runtime/session/src/events.ts)。
-
-桌面普通会话、Team Router 和 CLI 使用各自数据库中的 `session_events`，Team 成员使用 `team_session_events`。所有入口均以 `assistant/block_end` 保存完整内容块，块开始与增量在活动 Step 中通过内存发布，不占用持久化序号。已结束的块可独立用于重启恢复。
-
-桌面 `team_workspaces` 保存 Router 与 Workspace 身份，`team_members` 保存成员名称、描述、身份提示词及创建时继承的模型和权限。两类会话都保存调度状态与可用的中断原因、时间和 Turn。`team_member_names` 以 `(workspace_id, name)` 映射成员会话 ID。名称去掉首尾空白后按大小写精确匹配，`Router` 为定向接收标识，成员关闭后原名称仍保留。成员和匹配的历史未读在同一事务创建。
-
-`team_issues` 以 `(workspace_id, issue_id)` 保存五类 Issue，Workspace 内编号从 0 递增。任务记录当前状态、归属、优先级、打回次数和最近提交。交付和验收保留发生时的作者、接收人和关联编号。`team_issue_unread` 以 `(workspace_id, recipient_id, issue_id)` 唯一定位未读项，写入与 Issue 操作一起提交，消费与带 `team_issue` 来源的 `user/message` 一起提交。表结构随新库初始化。字段与事务以 [TeamStore](../runtime/session/src/team-store.ts) 为准。
+`team_issues` 以 `(workspace_id, issue_id)` 保存五类 Issue，Workspace 内编号从 0 递增。任务记录当前状态、归属、优先级、打回次数和最近提交。交付和验收保留发生时的作者、接收人和关联编号。`team_issue_unread` 以 `(workspace_id, recipient_id, issue_id)` 唯一定位未读项，写入与 Issue 操作一起提交，每次投递分配独立的 `delivery_id`。带 `team_issue` 来源的 Issue 通知先写日志，再按投递 ID 精确删除未读。表结构随新库初始化。字段与事务以 [TeamStore](../runtime/session/src/team-store.ts) 为准。
 
 含 Composer 文件引用的 `user/message` 在 `message.content` 中保存含绝对路径的模型文本，并在同一事件的 `message.fileReferences` 中保存项目、关联目录、相对路径、绝对路径、文件名和正文中的 UTF-16 偏移。历史页面根据偏移渲染可点击的标签。引用保存于现有事件载荷中，草稿仍是 Renderer 内存状态。
 
@@ -328,7 +322,7 @@ Meta 不等同于 Event Log：名称和运行设置有自己的写入入口，Us
 SessionState 基于已校验日志修复派生状态。成功 Summary 的 `summary/end` 带覆盖范围与完整基线。恢复时使用该记录修复基线文件，并从 Meta 的 MCP 游标之后补应用已提交的增量。缺少 Meta 时从完整日志重建载入集合。
 
 
-MCP 的 `mcp/tools_added` 保存载入记录、定义哈希和当时的工具定义，`mcp/tools_removed` 保存移出的工具名。两类事件都带原始工具调用事件身份。载入、工具下线触发的卸载或定义变化触发的重载按移除、新增、`tool/result` 的顺序在一笔 SQLite 事务中提交。重载与卸载均保留项目级授权记录。
+MCP 的 `mcp/tools_added` 保存载入记录、定义哈希和当时的工具定义，`mcp/tools_removed` 保存移出的工具名。两类事件都带原始工具调用事件身份。载入、工具下线触发的卸载或定义变化触发的重载按移除、新增、`tool/result` 的顺序追加一个 JSONL 批次。重载与卸载均保留项目级授权记录。
 
 完整内容块只保存在 `assistant/block_end.block`。`assistant/message.message` 保存消息 ID 和角色，事件同时携带模型及可用的 Usage、上下文窗口和结束原因。支持原生回放的 Adapter 在块上保存可选的 `replay`，其中 `name` 和 `protocol` 来自端点规则，`payloadJson` 保存对应协议的原生数据。桌面 IPC 剔除 `replay`，CLI stdout 输出已提交的事件。
 

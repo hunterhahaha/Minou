@@ -1,6 +1,7 @@
 /** 文件工具单次调用使用的真实数据库访问端口。 */
 import { join } from "node:path"
 import { existsSync } from "node:fs"
+import { SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
 import { readSessionMeta } from "../../runtime/session/src/meta-store.ts"
 import { SANDBOX_MODES } from "../../runtime/session/src/session-state.ts"
 import { readToolPermissions } from "../../runtime/tools/src/security/permissions.ts"
@@ -21,9 +22,9 @@ export function loadFileAccessState(
   projectId: string,
   sessionId: string,
 ): FileAccessState {
-  const eventDatabase = join(paths.rootDir, "events.sqlite")
+  const runtimeDatabase = join(paths.rootDir, SESSION_RUNTIME_DATABASE_FILE)
   const meta = readSessionMeta(paths.metaDatabasePath, projectId, sessionId) ??
-    (existsSync(eventDatabase) ? readSessionMeta(eventDatabase, projectId, sessionId, true) : undefined)
+    (existsSync(runtimeDatabase) ? readSessionMeta(runtimeDatabase, projectId, sessionId, true) : undefined)
   if (typeof meta !== "object" || meta === null || !("sandboxMode" in meta) ||
       typeof meta.sandboxMode !== "string" || !SANDBOX_MODES.includes(meta.sandboxMode as typeof SANDBOX_MODES[number])) {
     throw new Error(`Session Meta 缺失或沙箱模式无效：${paths.metaDatabasePath}（${projectId}/${sessionId}）`)

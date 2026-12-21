@@ -40,7 +40,7 @@ async function main(): Promise<void> {
    * @throws Error Runtime 构造失败时抛出，调用方负责释放场景资源。
    */
   const createRuntime = () => new SessionRuntime({ projectGroupId: "default", sessionId: "reconfigure", sessionDirectory: directory,
-    databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "offline", global })
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "offline", global })
   let runtime = createRuntime()
   let turn = 0, renamed = ""
   const visible: UnifiedToolDefinition[][] = []

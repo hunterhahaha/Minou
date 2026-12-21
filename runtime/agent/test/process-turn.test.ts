@@ -106,7 +106,7 @@ async function main(): Promise<void> {
    * @returns 绑定测试 Session 目录和数据库的新 Runtime。
    * @throws Error Runtime 构造失败时抛出，调用方负责释放场景资源。
    */
-  const runtime = () => new SessionRuntime({ projectGroupId: "default", sessionId, sessionDirectory: join(paths.rootDir, "sessions", "default", sessionId), databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "离线测试", global })
+  const runtime = () => new SessionRuntime({ projectGroupId: "default", sessionId, sessionDirectory: join(paths.rootDir, "sessions", "default", sessionId), databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "离线测试", global })
   try {
     const first = runtime()
     const started = await first.startNewSession({ content: MESSAGE, model: MODEL, sandboxMode: "full-access" })

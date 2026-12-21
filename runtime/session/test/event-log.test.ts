@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
-import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { appendFile, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 
-import { createFileSessionEventLog, initializeSessionEventDatabase } from "../src/event-log.ts"
+import { createFileSessionEventLog } from "../src/event-log.ts"
 import type { FileSessionEventLogOptions } from "../src/event-log.ts"
 import type { ContextUpdateEventInput, McpToolChangeInput, SessionEvent, TurnStartEventInput, UserMessageEventInput } from "../src/events.ts"
 
@@ -26,7 +25,7 @@ async function fixture(root: string, sessionId: string, group = FIRST_PROJECT_ID
   const sessionDirectory = join(root, group, sessionId)
   await mkdir(sessionDirectory, { recursive: true })
   return {
-    sessionId, projectGroupId: group, sessionDirectory, databasePath: join(root, "events.sqlite"),
+    sessionId, projectGroupId: group, sessionDirectory,
     now: () => new Date(CREATED_AT), ...overrides,
   }
 }
@@ -59,7 +58,7 @@ async function testCreateReadAppend(root: string): Promise<void> {
   let nextId = 1
   const options = await fixture(root, "normal", FIRST_PROJECT_ID, { createEventId: () => `event-${nextId++}` })
   const log = createFileSessionEventLog(options)
-  await assert.rejects(log.readEvents(), /数据库不存在/)
+  await assert.rejects(log.readEvents(), /Missing or empty/)
   const first = await log.appendTurnStartAndUserMessage(turnBatch(1))
   assert.deepEqual(first.map((event) => event.seq), [1, 2])
   assert.equal(first[1].origin, undefined)
@@ -68,7 +67,7 @@ async function testCreateReadAppend(root: string): Promise<void> {
   assert.equal(end.seq, 3)
   assert.equal(end.eventId, "event-3")
   assert.deepEqual(await log.readEvents(), [...first, end])
-  assert.equal((await lstat(options.databasePath)).isFile(), true)
+  assert.equal((await lstat(join(options.sessionDirectory, "events.jsonl"))).isFile(), true)
 }
 
 /**
@@ -146,8 +145,8 @@ async function testIsolation(root: string): Promise<void> {
 async function testTurnBatch(root: string): Promise<void> {
   const options = await fixture(root, "batch")
   const log = createFileSessionEventLog(options)
-  await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(2)), /首个 Turn 必须为 1/)
-  await assert.rejects(log.readEvents(), /不存在或无法访问/)
+  await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(2)), /First session Turn must be 1/)
+  await assert.rejects(log.readEvents(), /Missing or empty/)
   await log.appendTurnStartAndUserMessage(turnBatch(1))
   await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(2)), /尚未完整结束/)
   await log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" })
@@ -158,243 +157,18 @@ async function testTurnBatch(root: string): Promise<void> {
     source: { type: "agents_md", path: join(root, "AGENTS.md"), hash: "hash", fullContent: "current rules" },
     content: "workspace rules changed",
   }
-  await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(2), undefined, undefined, [{ ...update, turn: 3 }]), /不匹配/)
-  await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(2), undefined, () => { throw new Error("abort batch") }, [update]), /abort batch/)
+  await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(2), [{ ...update, turn: 3 }]), /does not match/)
   assert.deepEqual(await log.readEvents(), before)
-  const second = await log.appendTurnStartAndUserMessage(turnBatch(2), undefined, undefined, [update])
+  const second = await log.appendTurnStartAndUserMessage(turnBatch(2), [update])
   assert.deepEqual(second.map(({ seq, type }) => [seq, type]), [[4, "context_update"], [5, "turn/start"], [6, "user/message"]])
 
   const duplicate = createFileSessionEventLog(await fixture(root, "duplicate-id", FIRST_PROJECT_ID, {
     createEventId: () => "same-id",
   }))
-  await assert.rejects(duplicate.appendTurnStartAndUserMessage(turnBatch(1)), /无法追加/)
-  await assert.rejects(duplicate.readEvents(), /不存在或无法访问/)
+  await assert.rejects(duplicate.appendTurnStartAndUserMessage(turnBatch(1)), /Duplicate event ID/)
+  await assert.rejects(duplicate.readEvents(), /Missing or empty/)
 }
 
-/**
- * 验证 Router 与 member 的通知消费、回滚、开轮配对和重开后的历史。
- * @param root 当前测试使用的隔离临时目录。
- * @returns 两种事件表的通知事务断言完成。
- * @throws Error 断言或临时存储操作失败时传播。
- */
-async function testTeamNotificationTransactions(root: string): Promise<void> {
-  for (const team of [false, true]) {
-    const options = await fixture(root, team ? "notification-member" : "notification-router", FIRST_PROJECT_ID, { team, desktop: true })
-    await initializeSessionEventDatabase(options.databasePath, true)
-    const log = createFileSessionEventLog(options)
-    const table = team ? "team_session_events" : "session_events"
-    const db = new DatabaseSync(options.databasePath)
-    try {
-      db.exec("CREATE TABLE IF NOT EXISTS test_unread_notification (id TEXT PRIMARY KEY) STRICT")
-      const insertUnread = db.prepare("INSERT INTO test_unread_notification VALUES (?)")
-      const unreadIds = db.prepare("SELECT id FROM test_unread_notification ORDER BY id")
-      const [start] = turnBatch(1)
-      const [nextStart] = turnBatch(2)
-
-      /**
-       * 用日志传入的连接删除伪队首并生成一条通知消息。
-       * @param connection 日志当前事务的连接。
-       * @param turn 通知进入的 Turn 编号。
-       * @returns 通知输入，队列为空时返回 undefined。
-       * @throws Error 当伪队列读写失败时抛出。
-       */
-      const consume = (connection: DatabaseSync, turn: number): UserMessageEventInput | undefined => {
-        const row = connection.prepare("SELECT id FROM test_unread_notification ORDER BY id LIMIT 1").get()
-        if (typeof row?.id !== "string") return undefined
-        connection.prepare("DELETE FROM test_unread_notification WHERE id = ?").run(row.id)
-        return turnBatch(turn, row.id)[1]
-      }
-
-      assert.equal(await log.appendTeamNotificationTurn(start, (connection) => consume(connection, 1)), undefined)
-      assert.deepEqual(await log.readEvents(true), [])
-      insertUnread.run("first-notification")
-      assert.equal(await log.appendTeamNotificationTurn(start, (connection) => {
-        assert.ok(consume(connection, 1))
-        return undefined
-      }), undefined)
-      assert.deepEqual(unreadIds.all().map((row) => row.id), ["first-notification"])
-      await assert.rejects(log.appendTeamNotificationTurn(start, (connection) => consume(connection, 2)), /批次编号无效/)
-      await assert.rejects(log.appendTeamNotificationTurn(nextStart, (connection) => consume(connection, 2)), /首个 Turn 必须为 1/)
-
-      const insertFailure = `CREATE TRIGGER test_notification_insert_failure BEFORE INSERT ON ${table}
-        WHEN NEW.type = 'user/message' AND json_extract(NEW.event_json, '$.origin') = 'team_issue'
-        BEGIN SELECT RAISE(ABORT, 'simulated notification insert failure'); END`
-      db.exec(insertFailure)
-      await assert.rejects(log.appendTeamNotificationTurn(start, (connection) => consume(connection, 1)), /无法追加 Session Event/)
-      assert.deepEqual(await log.readEvents(true), [])
-      assert.deepEqual(unreadIds.all().map((row) => row.id), ["first-notification"])
-      db.exec("DROP TRIGGER test_notification_insert_failure")
-
-      const opened = await log.appendTeamNotificationTurn(start, (connection) => consume(connection, 1))
-      assert.ok(opened)
-      assert.deepEqual(opened.map(({ seq, type, turn }) => [seq, type, turn]), [[1, "turn/start", 1], [2, "user/message", 1]])
-      assert.equal(opened[1].origin, "team_issue")
-      assert.equal(opened[1].message.id, "first-notification")
-      assert.deepEqual(unreadIds.all(), [])
-
-      insertUnread.run("active-notification")
-      await assert.rejects(log.appendTeamNotificationTurn(nextStart, (connection) => consume(connection, 2)), /尚未完整结束/)
-      await assert.rejects(log.appendTeamNotification(2, (connection) => consume(connection, 2)), /需要活动的 Turn 2/)
-      await assert.rejects(log.appendTeamNotification(1, (connection) => consume(connection, 2)), /目标 Turn 不匹配/)
-      db.exec(insertFailure)
-      await assert.rejects(log.appendTeamNotification(1, (connection) => consume(connection, 1)), /无法追加 Session Event/)
-      assert.deepEqual(await log.readEvents(), opened)
-      assert.deepEqual(unreadIds.all().map((row) => row.id), ["active-notification"])
-      db.exec("DROP TRIGGER test_notification_insert_failure")
-
-      const reopened = createFileSessionEventLog(options)
-      const [active, empty, ended] = await Promise.all([
-        log.appendTeamNotification(1, (connection) => consume(connection, 1)),
-        reopened.appendTeamNotification(1, (connection) => consume(connection, 1)),
-        log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" }),
-      ])
-      assert.ok(active)
-      assert.equal(active.seq, 3)
-      assert.equal(active.origin, "team_issue")
-      assert.equal(active.message.id, "active-notification")
-      assert.equal(empty, undefined)
-      assert.equal(ended.seq, 4)
-      assert.deepEqual(unreadIds.all(), [])
-      assert.equal(await reopened.appendTeamNotificationTurn(nextStart, (connection) => consume(connection, 2)), undefined)
-      assert.deepEqual(await reopened.readEvents(), [...opened, active, ended])
-
-      db.prepare(`UPDATE ${table} SET event_json = json_set(event_json, '$.origin', 'unknown')
-        WHERE project_group_id = ? AND session_id = ? AND seq = 2`).run(options.projectGroupId, options.sessionId)
-      await assert.rejects(reopened.readEvents(), /第 2 条用户消息来源无效/)
-    } finally {
-      db.close()
-    }
-  }
-}
-
-/**
- * 验证数据库缺失、损坏和事件内容损坏会明确报错。
- * @param root 当前测试使用的隔离临时目录。
- * @returns 当前场景的断言及异步操作完成后解析。
- * @throws Error 断言或临时存储操作失败时传播，由测试入口报告失败。
- */
-async function testReadFailures(root: string): Promise<void> {
-  const missingDirectory = createFileSessionEventLog({
-    sessionId: "missing", projectGroupId: FIRST_PROJECT_ID,
-    sessionDirectory: join(root, "missing"), databasePath: join(root, "events.sqlite"),
-  })
-  await assert.rejects(missingDirectory.readEvents(), /Session 目录不存在/)
-  const otherDatabase = await fixture(root, "corrupt", FIRST_PROJECT_ID, { databasePath: join(root, "corrupt.sqlite") })
-  await writeFile(otherDatabase.databasePath, "not-a-sqlite-database")
-  await initializeSessionEventDatabase(otherDatabase.databasePath)
-  await assert.rejects(createFileSessionEventLog(otherDatabase).readEvents(), /无法读取 Session Event Log/)
-
-  const db = new DatabaseSync(join(root, "events.sqlite"))
-  try {
-    db.prepare("UPDATE session_events SET event_json = ? WHERE project_group_id = ? AND session_id = ? AND seq = ?")
-      .run("not-json", FIRST_PROJECT_ID, "normal", 1)
-  } finally {
-    db.close()
-  }
-  const normal = createFileSessionEventLog(await fixture(root, "normal"))
-  await assert.rejects(normal.readEvents(), /不是有效 JSON/)
-}
-
-/**
- * 验证非法身份、序号边界和单事件写入失败不改变日志。
- * @param root 当前测试使用的隔离临时目录。
- * @returns 当前场景的断言及异步操作完成后解析。
- * @throws Error 断言或临时存储操作失败时传播，由测试入口报告失败。
- */
-async function testAppendFailures(root: string): Promise<void> {
-  assert.throws(() => createFileSessionEventLog({
-    sessionId: "session", projectGroupId: "0", sessionDirectory: root,
-    databasePath: join(root, "events.sqlite"),
-  }), /projectId 无效/)
-  for (const sessionId of ["", ".", "..", "nested/session", "nested\\session"]) {
-    assert.throws(() => createFileSessionEventLog({
-      sessionId, projectGroupId: FIRST_PROJECT_ID, sessionDirectory: root, databasePath: join(root, "events.sqlite"),
-    }), /Session ID 必须/)
-  }
-  assert.throws(() => createFileSessionEventLog({
-    sessionId: "relative", projectGroupId: FIRST_PROJECT_ID,
-    sessionDirectory: "relative/path", databasePath: join(root, "events.sqlite"),
-  }), /Session 目录必须是绝对路径/)
-  const options = await fixture(root, "empty-id", FIRST_PROJECT_ID, { createEventId: () => "" })
-  const log = createFileSessionEventLog(options)
-  await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(1)), /事件 ID 不能为空/)
-  await assert.rejects(log.readEvents(), /不存在或无法访问/)
-
-  const good = createFileSessionEventLog(await fixture(root, "empty-id"))
-  await good.appendTurnStartAndUserMessage(turnBatch(1))
-  const before = await good.readEvents()
-  await assert.rejects(log.appendEvent({ type: "turn/end", turn: 1, reason: "error" }), /事件 ID 不能为空/)
-  assert.deepEqual(await good.readEvents(), before)
-}
-
-/**
- * 验证末尾 seq 无效或耗尽时不能继续追加。
- * @param root 当前测试使用的隔离临时目录。
- * @returns 当前场景的断言及异步操作完成后解析。
- * @throws Error 断言或临时存储操作失败时传播，由测试入口报告失败。
- */
-async function testSequenceFailures(root: string): Promise<void> {
-  for (const [sessionId, seq, expected] of [
-    ["invalid-seq", 0, /末尾事件缺少有效 seq/],
-    ["exhausted-seq", Number.MAX_SAFE_INTEGER, /seq 已达到安全整数上限/],
-  ] as const) {
-    const log = createFileSessionEventLog(await fixture(root, sessionId))
-    await log.appendTurnStartAndUserMessage(turnBatch(1))
-    const db = new DatabaseSync(join(root, "events.sqlite"))
-    try {
-      const event = (await log.readEvents() as SessionEvent[])[1]
-      if (seq === 0) {
-        db.prepare("DELETE FROM session_events WHERE project_group_id = ? AND session_id = ? AND seq = 1")
-          .run(FIRST_PROJECT_ID, sessionId)
-      }
-      db.prepare(`UPDATE session_events SET seq = ?, event_json = ?
-        WHERE project_group_id = ? AND session_id = ? AND seq = 2`)
-        .run(seq, JSON.stringify({ ...event, seq }), FIRST_PROJECT_ID, sessionId)
-    } finally {
-      db.close()
-    }
-    await assert.rejects(log.appendEvent({ type: "turn/end", turn: 1, reason: "error" }), expected)
-  }
-}
-
-/**
- * 验证单条追加只检查尾部，批量与全量读取仍报告旧记录损坏。
- * @param root 当前测试使用的隔离临时目录。
- * @returns 各写入和读取路径的校验边界断言完成。
- * @throws Error 断言或临时存储操作失败时传播。
- */
-async function testAppendValidationScope(root: string): Promise<void> {
-  const options = await fixture(root, "append-validation-scope")
-  const log = createFileSessionEventLog(options)
-  await log.appendTurnStartAndUserMessage(turnBatch(1))
-  const db = new DatabaseSync(options.databasePath)
-  try {
-    const corrupt = db.prepare(`UPDATE session_events SET event_json = 'not-json'
-      WHERE project_group_id = ? AND session_id = ? AND seq = ?`)
-    corrupt.run(options.projectGroupId, options.sessionId, 1)
-    const end = await log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" })
-    assert.equal(end.seq, 3)
-
-    const remove: McpToolChangeInput = {
-      type: "mcp/tools_removed", turn: 1, step: 1, toolCallEventId: "call-1", toolNames: ["old-tool"],
-    }
-    await assert.rejects(log.appendMcpToolChanges([remove]), /第 1 条不是有效 JSON/)
-    await assert.rejects(log.appendTurnStartAndUserMessage(turnBatch(2)), /第 1 条不是有效 JSON/)
-    await assert.rejects(log.readEvents(), /第 1 条不是有效 JSON/)
-
-    corrupt.run(options.projectGroupId, options.sessionId, end.seq)
-    await assert.rejects(log.appendEvent({ type: "turn/end", turn: 1, reason: "error" }), /末尾事件不是有效 JSON/)
-  } finally {
-    db.close()
-  }
-}
-
-/**
- * 验证 MCP 增量保留提交顺序，后一条写入失败时整批回滚。
- * @param root 当前测试使用的隔离临时目录。
- * @returns MCP 批次的顺序、原子性和回滚后续写断言完成。
- * @throws Error 断言或临时存储操作失败时传播。
- */
 async function testMcpBatch(root: string): Promise<void> {
   const options = await fixture(root, "mcp-batch")
   const ids = ["turn", "user", "remove-rolled-back", "user", "remove", "add"]
@@ -408,7 +182,7 @@ async function testMcpBatch(root: string): Promise<void> {
       definition: { name: "new-tool", inputSchema: { type: "object" } },
     }] },
   ]
-  await assert.rejects(log.appendMcpToolChanges(changes), /无法追加/)
+  await assert.rejects(log.appendMcpToolChanges(changes), /Duplicate event ID/)
   assert.deepEqual(await log.readEvents(), first)
 
   const committed = await log.appendMcpToolChanges(changes)
@@ -420,9 +194,9 @@ async function testMcpBatch(root: string): Promise<void> {
     ...source, type: "tool/result" as const, toolCallId: "model-call-1", blockId: "1:1:0",
     result: { status: "success" as const, content: [{ type: "text" as const, text: "Loaded 1 tools." }] },
   })
-  await assert.rejects(log.appendToolResult(result, changes), /无法追加/)
+  await assert.rejects(log.appendToolResult(result(), changes), /Duplicate event ID/)
   assert.deepEqual(await log.readEvents(), [...first, ...committed])
-  const atomic = await log.appendToolResult(result, changes)
+  const atomic = await log.appendToolResult(result(), changes)
   assert.deepEqual(atomic.map(({ seq, type }) => [seq, type]), [
     [5, "mcp/tools_removed"], [6, "mcp/tools_added"], [7, "tool/result"],
   ])
@@ -451,72 +225,126 @@ async function testResponseBatch(root: string): Promise<void> {
   assert.deepEqual(await log.readEvents(), [turn, user, step])
   const written = await log.appendAssistantResponse(blocks, message)
   assert.deepEqual(written.map((entry) => [entry.seq, entry.type]), [[4, "assistant/block_end"], [5, "assistant/message"]])
-  const db = new DatabaseSync(options.databasePath, { readOnly: true })
+  const rows = (await log.readEvents()).slice(3)
+  assert.deepEqual(rows, written)
+  assert.equal(rows[1].type, "assistant/message")
+  assert.ok(rows[1].type === "assistant/message" && !("content" in rows[1].message))
+  assert.ok(rows[0].type === "assistant/block_end")
+  assert.deepEqual(rows[0].block, block)
+}
+
+/** Verifies UTF-8 JSONL, torn writes, full vs. tail validation and delivery constraints. */
+async function testJsonlRecovery(root: string): Promise<void> {
+  const options = await fixture(root, "recovery")
+  const file = join(options.sessionDirectory, "events.jsonl")
+  const log = createFileSessionEventLog(options)
+  assert.deepEqual(await log.readEvents(true), [])
+  await assert.rejects(lstat(file), { code: "ENOENT" })
+  await writeFile(file, '{"eventId":"cut"')
+  assert.deepEqual(await log.readEvents(true), [])
+  assert.equal((await lstat(file)).size, 0)
+  await assert.rejects(log.readEvents(false), /Missing or empty/)
+  const first = await log.appendTurnStartAndUserMessage(turnBatch(1))
+  const complete = first.map((event) => JSON.stringify(event)).join("\n") + "\n"
+  assert.equal(await readFile(file, "utf8"), complete)
+  await appendFile(file, '{"eventId":"cut"')
+  assert.deepEqual(await log.readEvents(), first)
+  assert.equal(await readFile(file, "utf8"), complete)
+  const committed = await Promise.all(Array.from({ length: 10 }, async (_, index) => {
+    const event = await log.appendEvent({ type: "step/start", turn: 1, step: index + 1 })
+    const snapshot = await log.readEvents()
+    assert.ok(snapshot.some((entry) => entry.eventId === event.eventId))
+    return event
+  }))
+  assert.deepEqual(committed.map(({ seq }) => seq), Array.from({ length: 10 }, (_, index) => index + 3))
+  const longBlock = await log.appendEvent({
+    type: "assistant/block_end", turn: 1, step: 10, index: 0, blockId: "long", block: { type: "text", text: "汉".repeat(10_000) },
+  })
+  const healthy = await readFile(file, "utf8")
+  const boundary = await log.readBounds()
+  assert.deepEqual(boundary, [first[0], longBlock])
+  for (const line of ["", "bad JSON", JSON.stringify({ ...first[0], seq: 9 }),
+    JSON.stringify({ ...first[0], sessionId: "wrong" }), JSON.stringify({ ...first[1], seq: 1, issueIds: [1], deliveryIds: ["a"] }),
+    JSON.stringify({ ...first[1], seq: 1, origin: "team_issue", issueIds: [1] }),
+    JSON.stringify({ ...first[1], seq: 1, origin: "team_issue", issueIds: [1, 2], deliveryIds: ["a"] }),
+    JSON.stringify({ ...first[1], seq: 1, origin: "team_issue", issueIds: [1, 1], deliveryIds: ["a", "b"] })]) {
+    const corrupt = line + "\n" + healthy.slice(healthy.indexOf("\n") + 1)
+    await writeFile(file, corrupt)
+    await assert.rejects(log.readEvents(), /events\.jsonl:1/)
+    assert.equal(await readFile(file, "utf8"), corrupt)
+  }
+  await writeFile(file, "bad JSON\n" + healthy.slice(healthy.indexOf("\n") + 1))
+  const end = await log.appendEvent({ type: "turn/end", turn: 1, reason: "error" })
+  assert.equal(end.seq, longBlock.seq + 1)
+  await assert.rejects(log.readEvents(), /events\.jsonl:1/)
+}
+
+/** Replays a torn opening batch from disk without consuming the user's message or context. */
+async function testIncompleteTurnStart(root: string): Promise<void> {
+  const options = await fixture(root, "torn-turn-start")
+  const path = join(options.sessionDirectory, "events.jsonl")
+  const log = createFileSessionEventLog(options)
+  const first = await log.appendTurnStartAndUserMessage(turnBatch(1))
+  const opening = JSON.stringify(first[0]) + "\n"
+  await writeFile(path, opening)
+  assert.equal(await log.hasCommittedLines(), false)
+  assert.deepEqual(await log.readEvents(true), [])
+  assert.equal(await readFile(path, "utf8"), "")
+
+  await log.appendTurnStartAndUserMessage(turnBatch(1))
+  await log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" })
+  const before = await readFile(path, "utf8")
+  const context: ContextUpdateEventInput = {
+    type: "context_update", turn: 2, content: "new rules",
+    source: { type: "agents_md", path: join(root, "AGENTS.md"), hash: "hash", fullContent: "new rules" },
+  }
+  const batch = await log.appendTurnStartAndUserMessage(turnBatch(2), [context])
+  const prefix = before + batch.slice(0, 2).map((event) => JSON.stringify(event) + "\n").join("")
+  await writeFile(path, prefix + '{"type":"user/message"')
+  const reopened = createFileSessionEventLog(options)
+  assert.deepEqual((await reopened.readEvents()).map(({ seq }) => seq), [1, 2, 3])
+  assert.equal(await readFile(path, "utf8"), before)
+  const retried = await reopened.appendTurnStartAndUserMessage(turnBatch(2), [context])
+  assert.deepEqual(retried.map(({ seq }) => seq), [4, 5, 6])
+
+  const damaged = prefix + "{}\n"
+  await writeFile(path, damaged)
+  await assert.rejects(reopened.readEvents(), /events\.jsonl:6/)
+  assert.equal(await readFile(path, "utf8"), damaged)
+}
+
+/** Counts durable batch flushes on the actual FileHandle prototype. */
+async function testSync(root: string): Promise<void> {
+  const options = await fixture(root, "sync")
+  const probe = await open(join(root, "probe"), "w")
+  const prototype = Object.getPrototypeOf(probe) as typeof probe
+  const original = prototype.sync
+  let calls = 0
+  prototype.sync = function () {
+    calls++
+    return original.call(this)
+  }
   try {
-    const rows = db.prepare("SELECT event_json FROM session_events WHERE session_id = ? AND seq >= 4 ORDER BY seq").all(options.sessionId)
-    assert.deepEqual(rows.map(({ event_json }) => JSON.parse(String(event_json))), written)
-    assert.equal("content" in JSON.parse(String(rows[1].event_json)).message, false)
-    assert.deepEqual(JSON.parse(String(rows[0].event_json)).block, block)
-  } finally { db.close() }
+    const log = createFileSessionEventLog(options)
+    await log.appendTurnStartAndUserMessage(turnBatch(1))
+    await log.appendEvent({ type: "step/start", turn: 1, step: 1 })
+    assert.equal(calls, 1)
+    await log.appendEvent({ type: "turn/end", turn: 1, reason: "completed" })
+    assert.equal(calls, 2)
+  } finally {
+    prototype.sync = original
+    await probe.close()
+  }
 }
 
 async function main(): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), "minou-session-event-log-"))
+  const root = await mkdtemp(join(tmpdir(), "minou-event-log-"))
   try {
-    await testCreateReadAppend(root)
-    await testStreamWriteGuard(root)
-    await testConcurrentAppend(root)
-    await testIsolation(root)
-    await testTurnBatch(root)
-    await testTeamNotificationTransactions(root)
-    await testReadFailures(root)
-    await testAppendFailures(root)
-    await testSequenceFailures(root)
-    await testAppendValidationScope(root)
-    await testMcpBatch(root)
-    await testResponseBatch(root)
-    await testAppendDoesNotReparseHistory(root)
+    for (const test of [testCreateReadAppend, testStreamWriteGuard, testConcurrentAppend, testIsolation,
+      testTurnBatch, testMcpBatch, testResponseBatch, testJsonlRecovery, testIncompleteTurnStart, testSync]) await test(root)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
-  console.log("event-log.test.ts: Session Event Log SQLite 读写断言通过")
 }
 
-/**
- * 验证单条追加读取量不随历史事件总量增长，且完整读取仍保留全部事件。
- * @param root 当前测试使用的隔离临时目录。
- * @returns 追加成本与完整历史读取断言通过。
- * @throws Error 断言或临时存储操作失败时传播。
- */
-async function testAppendDoesNotReparseHistory(root: string): Promise<void> {
-  const options = await fixture(root, "long-history")
-  const log = createFileSessionEventLog(options)
-  await log.appendTurnStartAndUserMessage(turnBatch(1))
-  const db = new DatabaseSync(options.databasePath)
-  try {
-    const insert = db.prepare("INSERT INTO session_events VALUES (?, ?, ?, ?, ?, ?, ?)")
-    db.exec("BEGIN")
-    for (let seq = 3; seq <= 1002; seq++) {
-      const value = { sessionId: options.sessionId, seq, eventId: `block-${seq}`, type: "assistant/block_end", createdAt: CREATED_AT,
-        turn: 1, step: seq - 2, blockId: `b-${seq}`, index: 0, block: { type: "text", text: "x".repeat(200) } }
-      insert.run(options.projectGroupId, options.sessionId, seq, value.eventId, value.type, CREATED_AT, JSON.stringify(value))
-    }
-    db.exec("COMMIT")
-  } finally { db.close() }
-  let parsedBytes = 0
-  const parse = JSON.parse
-  JSON.parse = (text, reviver) => { parsedBytes += Buffer.byteLength(text); return parse(text, reviver) }
-  try {
-    for (let index = 0; index < 10; index++) {
-      const event = await log.appendEvent({ type: "step/start", turn: 1, step: 1001 + index })
-      assert.equal(event.seq, 1003 + index)
-    }
-  } finally { JSON.parse = parse }
-  assert.ok(parsedBytes < 10000, `十次追加不应重新解析整个历史，实际解析 ${parsedBytes} 字节`)
-  assert.equal((await log.readEvents()).length, 1012)
-}
-
-main().catch((error: unknown) => {
-  console.error(error)
-  process.exitCode = 1
-})
+main().catch((error: unknown) => { console.error(error); process.exitCode = 1 })

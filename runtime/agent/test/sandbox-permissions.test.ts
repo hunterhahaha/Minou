@@ -66,7 +66,7 @@ async function main(): Promise<void> {
   const sessionId = "permission-session"
   const createRuntime = () => new SessionRuntime({
     sessionId, projectGroupId: "default", sessionDirectory: join(paths.rootDir, "sessions", "default", sessionId),
-    databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath,
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath,
     global, systemPrompt: "test",
   })
   const runtime = createRuntime()

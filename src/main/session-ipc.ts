@@ -8,6 +8,7 @@ import type { AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import type { AssistantBlockStreamEvent, SessionEvent, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { indexAssistantBlocks, stepKey } from "../../runtime/session/src/events.ts"
 import { DEFAULT_SESSION_SANDBOX_MODE, SANDBOX_MODES, type SandboxMode, type SessionSettingsPatch } from "../../runtime/session/src/session-state.ts"
+import { SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
 import { listRunnableQueues, SessionMessageQueue } from "../../runtime/session/src/message-queue.ts"
 import { insertTeamWorkspace, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
 import type { TeamMode } from "./team-mode.ts"
@@ -76,7 +77,7 @@ export interface SessionDispatch {
   /** 使用临时 Runtime 修复指定会话，不启动 Turn。 */
   repairTeamSession(identity: TeamIdentity, signal: AbortSignal): Promise<void>
   /** 恢复应用关闭前未暂停的队列。 */
-  restore(): void
+  restore(): Promise<void>
   /** 停止接收新任务、取消活动 Turn，并等待日志收尾。 */
   shutdown(): Promise<void>
 }
@@ -93,6 +94,12 @@ export interface SessionEventForwardingPort {
 interface SessionIpcState {
   tail: Promise<void>
   revision: number
+}
+
+/** Control snapshots are held until their committed events have been forwarded. */
+interface ActiveSessionDelivery {
+  throughSeq: number
+  pendingState?: Extract<SessionUpdate, { kind: "state" }>
 }
 
 /** 一个活动对话尚未发送的片段及其一次性定时器。 */
@@ -129,9 +136,10 @@ export function registerSessionIpcHandlers(
   const activeSessions = new Map<string, SessionRuntime>()
   const teamStopReasons = new WeakMap<SessionRuntime, string | undefined>()
   const sessionIpcStates = new Map<string, SessionIpcState>()
+  const activeDeliveries = new WeakMap<SessionRuntime, ActiveSessionDelivery>()
   const pendingStreams = new Map<string, PendingSessionStream>()
   const processing = new Set<Promise<void>>()
-  const eventsPath = paths && join(paths.rootDir, "events.sqlite")
+  const runtimeDatabasePath = paths && join(paths.rootDir, SESSION_RUNTIME_DATABASE_FILE)
   let exiting = false
 
   /**
@@ -260,7 +268,7 @@ export function registerSessionIpcHandlers(
    */
   async function index(projectId: string, runtime: SessionRuntime): Promise<void> {
     if (!paths) return
-    try { reconcileWorkspaceSessions(paths, projectId) }
+    try { await reconcileWorkspaceSessions(paths, projectId) }
     catch (error) { await report(projectId, runtime, "index", error) }
   }
   /**
@@ -286,7 +294,26 @@ export function registerSessionIpcHandlers(
     const snapshot = await runtime.readSnapshot()
     if (snapshot.phase === "idle" && activeSessions.get(key) === runtime) return
     const control = controlOf(key, snapshot)
-    await send({ kind: "state", projectId, sessionId: runtime.sessionId, control })
+    await sendState(runtime, { kind: "state", projectId, sessionId: runtime.sessionId, control })
+  }
+
+  /**
+   * Holds a control snapshot while the event stream is still forwarding the records it references.
+   * @param runtime Source of the snapshot.
+   * @param update Snapshot and optional sidebar summary.
+   */
+  async function sendState(runtime: SessionRuntime, update: Extract<SessionUpdate, { kind: "state" }>): Promise<void> {
+    const delivery = activeDeliveries.get(runtime)
+    if (delivery && (delivery.pendingState || update.control.throughSeq > delivery.throughSeq)) {
+      const summary = update.summary ?? delivery.pendingState?.summary
+      update = { ...update, ...(summary && { summary }) }
+      if (update.control.throughSeq > delivery.throughSeq) {
+        delivery.pendingState = update
+        return
+      }
+      delivery.pendingState = undefined
+    }
+    await send(update)
   }
   /**
    * @param projectId 分组。
@@ -320,8 +347,11 @@ export function registerSessionIpcHandlers(
     const { sessionId } = runtime
     const key = keyOf(projectId, sessionId)
     const sessionKind = identity?.role ?? "ordinary"
+    const delivery: ActiveSessionDelivery = { throughSeq: 0 }
+    activeDeliveries.set(runtime, delivery)
     let turn: number | undefined
     let interruption: string | undefined
+    let indexing = Promise.resolve()
     /**
      * @returns 当前待发批次的发送结果；关键更新已结批时为 undefined。
      */
@@ -344,8 +374,16 @@ export function registerSessionIpcHandlers(
           interruption ??= event.reason === "stopped" ? "Team 会话已停止" : "Team 会话运行失败"
         }
         await send({ kind: "event", projectId, sessionId, event, ...(event.seq === 1 && { sessionKind }) }, sessionKind)
+        delivery.throughSeq = event.seq
+        const pending = delivery.pendingState
+        if (pending && pending.control.throughSeq <= delivery.throughSeq) {
+          delivery.pendingState = undefined
+          await send(pending, sessionKind)
+        }
         if (sessionKind !== "member" && (event.type === "user/message" || event.type === "turn/end")) {
-          await index(projectId, runtime)
+          /** Directory I/O cannot delay upcoming events behind a snapshot that already references them. */
+          indexing = indexing.then(() => index(projectId, runtime))
+          void indexing.catch(() => {})
         }
       }
     })().catch((error: unknown) => {
@@ -361,6 +399,8 @@ export function registerSessionIpcHandlers(
         await consuming
         const finalBatch = flushStream()
         if (finalBatch) await finalBatch
+        await indexing
+        activeDeliveries.delete(runtime)
         await serial(key, async () => {
           const active = activeSessions.get(key)
           if (active && active !== runtime) return
@@ -390,7 +430,7 @@ export function registerSessionIpcHandlers(
    * @throws Error 会话已归档或数据库不可读取时抛出。
    */
   function requireNormalSession(projectId: ProjectId, sessionId: string): void {
-    if (eventsPath && isSessionArchived(eventsPath, projectId, sessionId)) throw new Error("请先在设置中恢复已归档的对话")
+    if (runtimeDatabasePath && isSessionArchived(runtimeDatabasePath, projectId, sessionId)) throw new Error("请先在设置中恢复已归档的对话")
   }
 
   /**
@@ -399,10 +439,10 @@ export function registerSessionIpcHandlers(
    * @param sessionId 目标 Session。
    */
   function kick(projectId: ProjectId, sessionId: string): void {
-    if (exiting || eventsPath === undefined) return
+    if (exiting || runtimeDatabasePath === undefined) return
     const key = keyOf(projectId, sessionId)
     void serial(key, async () => {
-      if (exiting || activeSessions.has(key) || isSessionArchived(eventsPath, projectId, sessionId) || new SessionMessageQueue(eventsPath, projectId, sessionId).read(true).length === 0) return
+      if (exiting || activeSessions.has(key) || isSessionArchived(runtimeDatabasePath, projectId, sessionId) || new SessionMessageQueue(runtimeDatabasePath, projectId, sessionId).read(true).length === 0) return
       const identity = team?.store.identity(projectId, sessionId)
       if (identity?.role === "member" || (identity && !team?.acquire(identity))) return
       let runtime: SessionRuntime | undefined
@@ -517,10 +557,11 @@ export function registerSessionIpcHandlers(
           try {
             await serial(key, async () => {
               if (stopSignal.aborted || !updateSessionMetaNameIfDefault(paths.metaDatabasePath, projectId, sessionId, title)) return
-              reconcileWorkspaceSessions(paths, projectId)
-              const snapshot = await (activeSessions.get(key) ?? runtime).readSnapshot()
+              await reconcileWorkspaceSessions(paths, projectId)
+              const source = activeSessions.get(key) ?? runtime
+              const snapshot = await source.readSnapshot()
               const summary = { sessionId, name: snapshot.settings.name, updatedAt: snapshot.events.at(-1)?.createdAt ?? new Date().toISOString() }
-              await send({ kind: "state", projectId, sessionId, control: controlOf(key, snapshot), summary })
+              await sendState(source, { kind: "state", projectId, sessionId, control: controlOf(key, snapshot), summary })
             })
           } catch (error) {
             onCompletionFailure({ sessionId, turn: 1, error })
@@ -534,11 +575,15 @@ export function registerSessionIpcHandlers(
         activeSessions.delete(key)
         runtime.close()
         if (identity && committed) mode?.settled(identity, { reason: normalizeError(error, "runtime", "TEAM_START_FAILED").message, turn: 1 })
+        if (identity && !committed) {
+          try { await mode?.cleanupOrphanWorkspace(identity) }
+          catch (cleanupError) { onCompletionFailure({ sessionId, turn: 1, error: cleanupError }) }
+        }
         throw error
       }
     })
   }
-  if (eventsPath && paths) {
+  if (runtimeDatabasePath && paths) {
     for (const [channel, status] of [
       [SESSION_IPC_CHANNELS.archiveSession, "archived"],
       [SESSION_IPC_CHANNELS.restoreSession, "normal"],
@@ -548,7 +593,8 @@ export function registerSessionIpcHandlers(
         const key = keyOf(projectId, sessionId)
         return serial(key, async () => {
           if (status === "archived" && activeSessions.has(key)) throw new Error("请先等待对话运行结束")
-          updateSessionStatus(eventsPath, projectId, sessionId, status)
+          await reconcileWorkspaceSessions(paths, projectId)
+          updateSessionStatus(runtimeDatabasePath, projectId, sessionId, status)
           if (status === "normal") {
             kick(projectId, sessionId)
             team?.resumeArchivedTeam(projectId, sessionId)
@@ -556,16 +602,17 @@ export function registerSessionIpcHandlers(
         })
       })
     }
-    ipcMain.handle(SESSION_IPC_CHANNELS.listArchivedSessions, () => {
-      return [...listArchivedSessionIds(eventsPath)].flatMap(([projectId, ids]) => {
-        reconcileWorkspaceSessions(paths, projectId)
+    ipcMain.handle(SESSION_IPC_CHANNELS.listArchivedSessions, async () => {
+      const groups = await Promise.all([...listArchivedSessionIds(runtimeDatabasePath)].map(async ([projectId, ids]) => {
+        await reconcileWorkspaceSessions(paths, projectId)
         const workspace = projectId === "default" ? readDefaultWorkspace(paths.workspaceDatabasePath)
           : readProjectWorkspace(paths.workspaceDatabasePath, projectId)
         return workspace.sessions.filter((session) => ids.has(session.id)).map((session) => ({
           projectId, sessionId: session.id, name: session.name, updatedAt: session.updatedAt,
           kind: team?.store.identity(projectId, session.id)?.role === "router" ? "router" : "ordinary",
         }))
-      })
+      }))
+      return groups.flat()
     })
   }
 
@@ -687,8 +734,8 @@ export function registerSessionIpcHandlers(
         }
         try { await publishState(projectId, runtime) }
         catch (error) { await report(projectId, runtime, "runtime", error) }
-      } else if (eventsPath) {
-        const queue = new SessionMessageQueue(eventsPath, projectId, sessionId)
+      } else if (runtimeDatabasePath) {
+        const queue = new SessionMessageQueue(runtimeDatabasePath, projectId, sessionId)
         if (queue.read(true).length > 0) queue.pause()
       }
       return { sessionId }
@@ -713,9 +760,9 @@ export function registerSessionIpcHandlers(
     return serial(key, () => withRuntime(projectId, sessionId, async (runtime) => {
       await runtime.updateSettings({ name: name.trim() })
       const snapshot = await runtime.readSnapshot()
-      if (paths) reconcileWorkspaceSessions(paths, projectId)
+      if (paths) await reconcileWorkspaceSessions(paths, projectId)
       const summary = { sessionId, name: snapshot.settings.name, updatedAt: snapshot.events.at(-1)?.createdAt ?? new Date().toISOString() }
-      await send({ kind: "state", projectId, sessionId, control: controlOf(key, snapshot), summary })
+      await sendState(runtime, { kind: "state", projectId, sessionId, control: controlOf(key, snapshot), summary })
       return summary
     }))
   })
@@ -751,7 +798,7 @@ export function registerSessionIpcHandlers(
     return serial(keyOf(projectId, sessionId), () => withRuntime(projectId, sessionId, async (runtime) => {
       await runtime.updateSettings(patch)
       const control = controlOf(keyOf(projectId, sessionId), await runtime.readSnapshot())
-      await send({ kind: "state", projectId, sessionId, control })
+      await sendState(runtime, { kind: "state", projectId, sessionId, control })
       return control
     }))
   })
@@ -776,10 +823,10 @@ export function registerSessionIpcHandlers(
     kick,
     wake,
     repairTeamSession,
-    restore() {
-      if (eventsPath !== undefined) {
-        team?.restore()
-        for (const { projectId, sessionId } of listRunnableQueues(eventsPath)) kick(projectId, sessionId)
+    async restore() {
+      if (runtimeDatabasePath !== undefined) {
+        await team?.restore()
+        for (const { projectId, sessionId } of listRunnableQueues(runtimeDatabasePath)) kick(projectId, sessionId)
       }
     },
     async shutdown() {

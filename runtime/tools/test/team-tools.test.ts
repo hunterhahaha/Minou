@@ -243,6 +243,9 @@ async function main(): Promise<void> {
     ["issue_manage_task", { action: "set_status", taskId: 0, status: "in_progress" }],
     ["issue_manage_task", { action: "set_status", taskId: 0, status: "todo", assignee: null }],
     ["team_member_manage", { ...member, name: " Router " }],
+    ...["router", "ROUTER", "a/b", "a\\b", "a:b", "a*b", "a?b", 'a"b', "a<b",
+      "a>b", "a|b", ".", "..", "dev. ", "a\u0000b", "a\u007fb"].map<[TeamToolName, unknown]>((name) =>
+      ["team_member_manage", { ...member, name }]),
     ["team_member_manage", { ...member, description: "\t " }],
     ["team_member_manage", { ...member, description: "🙂".repeat(51) }],
     ["team_member_manage", { ...member, identityPrompt: null }],

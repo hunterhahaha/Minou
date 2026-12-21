@@ -1,10 +1,9 @@
 /** 使用真实 Electron、preload 和构建后的 React 页面进行本机交互验证，不访问网络或用户数据。 */
 const assert = require("node:assert/strict")
-const { mkdir, mkdtemp, realpath, rm, writeFile } = require("node:fs/promises")
+const { mkdir, mkdtemp, readFile, realpath, rm, writeFile } = require("node:fs/promises")
 const { tmpdir } = require("node:os")
 const { join, resolve, sep } = require("node:path")
 const { createServer } = require("node:http")
-const { DatabaseSync } = require("node:sqlite")
 const { TagManager } = require("../../dist/src/main/tag-manager.js")
 const { app, BrowserWindow, ipcMain } = require("electron")
 const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js")
@@ -126,7 +125,7 @@ async function main() {
   } }
   registerSessionIpcHandlers(port, (projectId, sessionId, onStateChanged) => new SessionRuntime({
     sessionId, projectGroupId: projectId, sessionDirectory: join(paths.rootDir, "sessions", projectId, sessionId),
-    databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, global, systemPrompt: "test", onStateChanged,
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, global, systemPrompt: "test", onStateChanged,
   }), (failure) => failures.push(failure), { sendSessionUpdateToRenderer: (update) => {
     if (window && !window.isDestroyed()) window.webContents.send(channels.update, update)
   } }, paths)
@@ -233,12 +232,11 @@ async function main() {
   releaseRetry()
   await until(() => evaluate("!document.querySelector('.chat-messages').textContent.includes('discarded-before-retry')"))
   await until(() => evaluate(`Array.from(document.querySelectorAll('.assistant-text')).some(node => node.textContent === '本机流式正文')`))
-  const db = new DatabaseSync(join(paths.rootDir, "events.sqlite"), { readOnly: true })
-  try {
-    const rows = db.prepare("SELECT seq, type, event_json FROM session_events ORDER BY seq").all()
-    assert.deepEqual(rows.map(({ seq }) => seq), [1, 2, 3])
-    assert.deepEqual(rows.map(({ type }) => type), ["turn/start", "user/message", "step/start"])
-  } finally { db.close() }
+  const activeSessionId = await evaluate("document.querySelector('.chat-page').dataset.sessionId")
+  const rows = (await readFile(join(paths.rootDir, "sessions", "default", activeSessionId, "events.jsonl"), "utf8"))
+    .trimEnd().split("\n").map((line) => JSON.parse(line))
+  assert.deepEqual(rows.map(({ seq }) => seq), [1, 2, 3])
+  assert.deepEqual(rows.map(({ type }) => type), ["turn/start", "user/message", "step/start"])
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.thinking-detail code')].map(node => node.textContent)"), ["本机思考过程"], "运行中只显示带文字的思考")
   assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), 0, "运行中的正文不显示 AI 复制入口")
   assert.equal(await evaluate("document.querySelectorAll('.message-label, .assistant-avatar').length"), 0, "运行中不再渲染 Minou 协作伙伴标题与图标")

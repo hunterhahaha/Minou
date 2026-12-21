@@ -3,7 +3,7 @@ import type { UserMessageContent } from "../../runtime/session/src/events.ts"
 import type { QueuedMessage } from "../../runtime/session/src/message-queue.ts"
 
 /**
- * 模拟与测试内存日志一起提交的队列。真实 SQLite 事务由持久化测试验证。
+ * 模拟持久队列及已提交消息的清理。
  * @returns 可替换 Runtime 队列的夹具，以及日志写入时的出队入口。
  */
 export function fakeSessionQueue() {
@@ -20,10 +20,11 @@ export function fakeSessionQueue() {
       return structuredClone(headOnly ? paused ? [] : pending.slice(0, 1) : pending)
     },
     pause(): void { paused = true },
-    consume(id: string | undefined): void {
-      if (id === undefined) return
-      if (pending[0]?.messageId !== id) throw new Error("测试队首身份不一致")
-      pending.shift()
+    removeCommitted(ids: readonly string[]): void {
+      const committed = new Set(ids)
+      for (let index = pending.length - 1; index >= 0; index--) {
+        if (committed.has(pending[index].messageId)) pending.splice(index, 1)
+      }
     },
   }
 }

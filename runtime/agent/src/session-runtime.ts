@@ -58,11 +58,12 @@ import type {
   UserMessageContent,
   UserMessageEventInput,
 } from "../../session/src/events.ts"
-import { indexAssistantBlocks, stepKey } from "../../session/src/events.ts"
+import { hasValidTeamDelivery, indexAssistantBlocks, stepKey } from "../../session/src/events.ts"
 import { createFileSessionEventLog } from "../../session/src/event-log.ts"
 import type { FileSessionEventLog } from "../../session/src/event-log.ts"
-import { SessionMessageQueue, type QueuedMessage } from "../../session/src/message-queue.ts"
-import type { TeamIdentity } from "../../session/src/team-store.ts"
+import { sessionTransaction, SessionMessageQueue, withSessionDatabase, type QueuedMessage } from "../../session/src/message-queue.ts"
+import type { TeamIdentity, UnreadIssue } from "../../session/src/team-store.ts"
+import { ensureSessionStatus } from "../../session/src/session-status.ts"
 import { skillSourceKey } from "../../skill/src/context.ts"
 import { createFileSessionState, isLoadedMCPTools, isUnifiedToolDefinition, validateCurrentBaseline } from "../../session/src/session-state.ts"
 import { TurnFileChangeTracker } from "../../session/src/file-changes.ts"
@@ -84,7 +85,6 @@ import { foldHistoryTools, historyMessages } from "../../model/src/shared.ts"
 import { mcpToolChanges, modelHistory } from "./model-history.ts"
 import { runAgentLoop, toolResultEvent } from "./loop.ts"
 import { renderTeamResult } from "../../tools/src/team/index.ts"
-import type { TeamToolOutput } from "../../tools/src/team/types.ts"
 import { toolRecoveryEffect } from "../../tools/src/tool-registry.ts"
 import type { AgentLoopOptions, AgentLoopResult } from "./loop.ts"
 import type { SessionRuntimeGlobal } from "../../../src/main/session-runtime-global.ts"
@@ -99,7 +99,7 @@ export interface SessionRuntimeOptions {
   sessionDirectory: string
   /** 所属 Project UUID 或 default。 */
   projectGroupId: string
-  /** Session Event Log 数据库路径。 */
+  /** 桌面队列、归档和 Team 所用的运行期数据库路径。 */
   databasePath: string
   /** Session Meta 数据库路径。 */
   metaDatabasePath: string
@@ -132,13 +132,14 @@ export interface TeamRuntimeOptions {
    */
   tools(readSettings: FileSessionState["readSettings"]): NonNullable<ToolCallContext["teamRuntime"]>
   /**
-   * 在事件日志的写入事务中同步消费并渲染当前会话的未读通知。
-   * @param db 事件日志正在写入的数据库连接；宿主不得另开事务。
-   * @param limit 本 Step 允许消费的最大未读条数。
-   * @returns 本批通知原文；没有可读项时返回 undefined。
-   * @throws Error 消费或渲染出错时传播，由事件日志回滚。
+   * Reads pending deliveries in FIFO order.
+   * @param limit Remaining notification budget.
    */
-  readNotifications(db: DatabaseSync, limit: number): string | undefined
+  peekUnread(limit: number): readonly UnreadIssue[]
+  /** Removes durably handled deliveries. @param items Exact deliveries to acknowledge. */
+  ackUnread(items: readonly Pick<UnreadIssue, "id" | "deliveryId">[]): void
+  /** Renders the selected unread deliveries. @param items New deliveries included in the message. */
+  formatNotifications(items: readonly UnreadIssue[]): string | undefined
   /**
    * 在真实用户消息开轮后、首个 Step 前等待宿主完成成员恢复。
    * @param signal 本活动期的停止信号。
@@ -445,6 +446,7 @@ export class SessionRuntime implements SessionRepairPorts {
   private readonly eventStream = new SessionEventStream()
   /** 尚未提交新 Turn 的持久 FIFO 队列。 */
   private readonly messageQueue: SessionMessageQueue
+  private readonly runtimeDatabasePath: string
   /** 正在准备 Turn、尚未出队的队首 ID，用于快照。 */
   private startingMessageId: string | undefined
   /** 宿主退出或成员永久关闭时的取消无需另设队列暂停。 */
@@ -500,6 +502,7 @@ export class SessionRuntime implements SessionRepairPorts {
     this.global = options.global
     this.onStateChanged = options.onStateChanged
     this.team = options.team
+    this.runtimeDatabasePath = options.databasePath
     this.messageQueue = new SessionMessageQueue(options.databasePath, this.projectGroupId, this.sessionId)
     this.projectContext = this.global.resolveProjectContext(options.projectGroupId)
     this.events = this.eventStream
@@ -507,9 +510,6 @@ export class SessionRuntime implements SessionRepairPorts {
       sessionId: this.sessionId,
       sessionDirectory: this.sessionDirectory,
       projectGroupId: this.projectGroupId,
-      databasePath: options.databasePath,
-      team: this.team?.identity.role === "member",
-      desktop: true,
       now: options.now,
       createEventId: options.createEventId,
     })
@@ -517,10 +517,9 @@ export class SessionRuntime implements SessionRepairPorts {
       projectId: this.projectGroupId,
       sessionId: this.sessionId,
       sessionDirectory: this.sessionDirectory,
-      databasePath: options.databasePath,
       metaDatabasePath: options.metaDatabasePath,
       team: this.team?.identity,
-      readEvents: () => this.eventLog.readEvents(),
+      readEvents: () => this.eventLog.readEvents(this.team?.identity.role === "member"),
       resolveCurrentBaseline: () => this.resolveTurnBaseline(),
       estimateSkillTokens: (description) => this.global.estimateSkillTokens(description),
     })
@@ -549,7 +548,7 @@ export class SessionRuntime implements SessionRepairPorts {
    */
   async createSessionDirectory(): Promise<void> {
     this.assertOpen()
-    await mkdir(this.sessionDirectory, { recursive: false }).catch((error: unknown) => {
+    await mkdir(this.sessionDirectory, { recursive: this.team?.identity.role === "member" }).catch((error: unknown) => {
       throw new Error("无法创建 Session 目录：" + this.sessionDirectory, { cause: error })
     })
   }
@@ -557,18 +556,24 @@ export class SessionRuntime implements SessionRepairPorts {
   /**
    * 原子提交新 Turn 的首批事件，并在成功后依次发布。
    * @param events 顺序固定的 turn/start 与 user/message。
-   * @param queuedMessageId 在同一事务移除的持久队首 ID。
-   * @param onCommit 提交前执行的 Team 初始化。
+   * @param queuedMessageId 开轮持久化后从队列移除的消息 ID。
    * @returns 已持久化的两条事件。
    * @throws Error 持久化失败或实例已关闭。
    */
   async appendTurnStartAndUserMessage(
     events: readonly [TurnStartEventInput, UserMessageEventInput],
     queuedMessageId?: string,
-    onCommit?: (db: DatabaseSync) => void,
   ): Promise<readonly [TurnStartEvent, UserMessageEvent]> {
     this.assertOpen()
-    const written = await this.eventLog.appendTurnStartAndUserMessage(events, queuedMessageId, onCommit)
+    if (queuedMessageId !== undefined && (events[1].message.id !== queuedMessageId ||
+      this.messageQueue.read(true)[0]?.messageId !== queuedMessageId)) {
+      throw new Error("队首消息已变更或队列已暂停")
+    }
+    const written = await this.eventLog.appendTurnStartAndUserMessage(events)
+    if (this.team === undefined && events[0].turn === 1) {
+      ensureSessionStatus(this.runtimeDatabasePath, this.projectGroupId, this.sessionId)
+    }
+    if (queuedMessageId !== undefined) this.messageQueue.removeCommitted([queuedMessageId])
     this.activeTurn = written[0].turn
     this.publishPersistedEvent(written[0], "turn/start")
     this.publishPersistedEvent(written[1], "user/message")
@@ -584,8 +589,7 @@ export class SessionRuntime implements SessionRepairPorts {
    */
   async readEvents(): Promise<readonly unknown[]> {
     this.assertOpen()
-    if (this.team?.identity.role === "member") await mkdir(this.sessionDirectory, { recursive: true })
-    return this.eventLog.readEvents()
+    return this.eventLog.readEvents(this.team?.identity.role === "member")
   }
 
   /**
@@ -593,8 +597,9 @@ export class SessionRuntime implements SessionRepairPorts {
    * @returns 初始化完成时解析。
    * @throws Error 派生状态初始化失败或实例已关闭。
    */
-  initializeSession(): Promise<void> {
+  async initializeSession(): Promise<void> {
     this.assertOpen()
+    if (this.team?.identity.role === "member") await mkdir(this.sessionDirectory, { recursive: true })
     return this.sessionState.initializeSession()
   }
 
@@ -662,7 +667,7 @@ export class SessionRuntime implements SessionRepairPorts {
   private async buildHistory(turn: number): Promise<ModelHistory> {
     this.assertOpen()
     const baseline = await this.resolveTurnBaseline()
-    const events = validateEventLog(this.sessionId, await this.eventLog.readEvents(), this.team?.identity.role === "member")
+    const events = validateEventLog(this.sessionId, await this.eventLog.readEvents(this.team?.identity.role === "member"), this.team?.identity.role === "member")
     const lifecycle = validateLifecycle(this.sessionId, events)
     validateBlockEnds(this.sessionId, events)
     validateSummaries(this.sessionId, events)
@@ -728,7 +733,7 @@ export class SessionRuntime implements SessionRepairPorts {
     const settings = await this.sessionState.readSettings()
     /** 先截取片段前缀，保证其中的排序锚点已出现在后续读取的数据库历史中。 */
     const streamEvents = this.streamEvents.slice()
-    const events = validateEventLog(this.sessionId, await this.eventLog.readEvents(), this.team?.identity.role === "member")
+    const events = validateEventLog(this.sessionId, await this.eventLog.readEvents(this.team?.identity.role === "member"), this.team?.identity.role === "member")
     const lastStream = streamEvents.at(-1)
     if (lastStream && (this.closed || events.some((event) => event.type === "step/end" &&
         event.turn === lastStream.turn && event.step === lastStream.step))) {
@@ -741,7 +746,7 @@ export class SessionRuntime implements SessionRepairPorts {
       currentTurn: this.closed ? undefined : this.activeTurn,
       ...(this.pendingQuestion && { pendingAskUser: structuredClone(this.pendingQuestion.request) }),
       throughSeq: Math.max(this.lastCommittedSeq, events.at(-1)?.seq ?? 0),
-      pendingMessages: this.messageQueue.read().map((message) => ({
+      pendingMessages: this.reconcileQueue(events).map((message) => ({
         ...message, status: message.messageId === this.startingMessageId ? "starting" : "queued",
       })),
       discardedMessages: [],
@@ -807,16 +812,10 @@ export class SessionRuntime implements SessionRepairPorts {
           ...(name === "ask_user" && { askUser: (input, signal) => this.waitForUserAnswer(input, signal) }),
           ...(team && { teamRuntime: {
             ...team,
-            execute: (input, signal) => team.execute(input, signal, async (write) => {
-              let output!: TeamToolOutput
-              const events = await this.eventLog.appendToolResult((db) => {
-                output = write(db)
-                return toolResultEvent(context, renderTeamResult(output))
-              })
-              const event = events[0] as ToolResultEvent
+            execute: (input, signal) => team.execute(input, signal, async (output) => {
+              const event = await this.eventLog.appendEvent(toolResultEvent(context, renderTeamResult(output))) as ToolResultEvent
               context.onResultCommitted?.(event.result)
               this.publishPersistedEvent(event, event.type)
-              return output
             }),
           } }),
           mcpRuntime: {
@@ -827,10 +826,8 @@ export class SessionRuntime implements SessionRepairPorts {
             readLoadedTools: () => this.sessionState.readLoadedMCPTools(),
             writeLoadedTools: async (tools, batch) => {
               const inputs = batch ? mcpToolChanges(batch.change, context.turn, context.step, context.toolCallEventId) : []
-              const committed = batch ? await this.eventLog.appendToolResult(() => {
-                context.signal.throwIfAborted()
-                return toolResultEvent(context, batch.result)
-              }, inputs) : []
+              if (batch) context.signal.throwIfAborted()
+              const committed = batch ? await this.eventLog.appendToolResult(toolResultEvent(context, batch.result), inputs) : []
               if (batch) context.onResultCommitted?.(batch.result)
               try {
                 await this.sessionState.writeLoadedMCPTools(tools, inputs.length ? committed[inputs.length - 1].seq : undefined)
@@ -1060,7 +1057,7 @@ export class SessionRuntime implements SessionRepairPorts {
       if (permission?.scope !== "unrestricted" && (teamMember || sandboxMode === "auto")) {
         return await reviewToolCall(adapter, model, context,
           { toolName, arguments: context.validatedArguments, reason, permission }, this.projectContext.cwd,
-          async () => validateEventLog(this.sessionId, await this.eventLog.readEvents(), teamMember), teamMember)
+          async () => validateEventLog(this.sessionId, await this.eventLog.readEvents(teamMember), teamMember), teamMember)
       }
       const approvalId = randomUUID()
       let settle!: (value: ApprovalDecision) => void
@@ -1236,8 +1233,12 @@ export class SessionRuntime implements SessionRepairPorts {
     try {
       while (true) {
         if (current === undefined) {
+          if (this.messageQueue.read(true).length) this.reconcileQueue(await this.eventLog.readEvents(true))
           const input = this.messageQueue.read(true)[0]
-          if (input === undefined) return
+          if (input === undefined) {
+            rejectStarted?.(new Error("Session 消息队列没有待执行消息"))
+            return
+          }
           this.startingMessageId = input.messageId
           this.onStateChanged?.()
           current = await this.continueQueuedSession(input)
@@ -1258,6 +1259,19 @@ export class SessionRuntime implements SessionRepairPorts {
       if (this.abortController.signal.aborted && current === undefined) return
       throw error
     }
+  }
+
+  /**
+   * Removes queued messages that have already been committed.
+   * @param events Current committed log.
+   * @returns Remaining queued messages in order.
+   */
+  private reconcileQueue(events: readonly SessionEvent[]): QueuedMessage[] {
+    const queued = this.messageQueue.read()
+    if (!queued.length) return queued
+    const ids = new Set(events.flatMap((event) => event.type === "user/message" ? [event.message.id] : []))
+    this.messageQueue.removeCommitted(queued.filter(({ messageId }) => ids.has(messageId)).map(({ messageId }) => messageId))
+    return queued.filter(({ messageId }) => !ids.has(messageId))
   }
 
   /**
@@ -1307,19 +1321,20 @@ export class SessionRuntime implements SessionRepairPorts {
    * 首次提交并启动本 Session 的首个 Turn。
    * @param input 首个用户消息和模型选择。
    * @param onGeneratedTitle 宿主接收有效标题及活动期停止信号的回调；缺省时跳过标题请求。
-   * @param onCommit 与首轮事件共同提交的 Team 身份初始化。
+   * @param beforeLog 在创建 Router 日志前提交 Team 身份。
    * @returns 已提交的 Turn 身份、事件流与后台运行任务。
    * @throws Error 目录创建或首批事件提交失败。
    */
   async startNewSession(
     input: StartNewSessionInput,
     onGeneratedTitle?: (title: string, stopSignal: AbortSignal) => Promise<void>,
-    onCommit?: (db: DatabaseSync) => void,
+    beforeLog?: (db: DatabaseSync) => void,
   ): Promise<StartedSessionTurn> {
     const turn = 1
+    if (beforeLog) withSessionDatabase(this.runtimeDatabasePath, (db) => sessionTransaction(db, () => beforeLog(db)), 2000)
     await this.createSessionDirectory()
     if (this.abortController.signal.aborted) throw createAbortError()
-    await this.appendTurnStartAndUserMessage(turnEvents(turn, input.model, input), undefined, onCommit)
+    await this.appendTurnStartAndUserMessage(turnEvents(turn, input.model, input))
     const completion = this.runCommittedTurn(turn, async () => {
       this.initialization = (async () => {
         await this.initializeSession()
@@ -1365,7 +1380,7 @@ export class SessionRuntime implements SessionRepairPorts {
   }
 
   /**
-   * 恢复会话并原子提交通知首轮；通知在事务中仍存在时才创建 Turn。
+   * 恢复会话，持久化通知首轮，再确认对应投递。
    * @param team 绑定当前会话身份的 Team 端口。
    * @returns 已提交的首轮，或没有可消费通知时的 undefined。
    * @throws Error 恢复、准备或写入失败，或在消费前已停止。
@@ -1377,10 +1392,9 @@ export class SessionRuntime implements SessionRepairPorts {
     if (state.lastTurn > 0) await this.prepareExistingTurn()
     const model = await this.readCurrentModel()
     const turn = state.lastTurn + 1
-    const events = await this.eventLog.appendTeamNotificationTurn(
-      { type: "turn/start", turn, model }, (db) => this.readTeamNotification(team, db, turn),
-    )
-    if (events === undefined) return undefined
+    const notify = await this.readTeamNotification(team, turn)
+    if (notify === undefined) return undefined
+    const events = await this.eventLog.appendTurnStartAndUserMessage([{ type: "turn/start", turn, model }, notify])
     this.activeTurn = turn
     this.publishPersistedEvent(events[0], "turn/start")
     this.publishPersistedEvent(events[1], "user/message")
@@ -1388,6 +1402,7 @@ export class SessionRuntime implements SessionRepairPorts {
     return {
       sessionId: this.sessionId, turn, events: this.events,
       completion: this.runCommittedTurn(turn, async () => {
+        this.ackTeamNotification(team, notify)
         if (this.stopped) return { stopped: true, steps: 0 }
         const loopOptions = await this.createLoopOptions(model)
         return this.startLoop(turn, model, loopOptions, "team_issue")
@@ -1396,17 +1411,33 @@ export class SessionRuntime implements SessionRepairPorts {
   }
 
   /**
-   * 在事件日志的写入事务内检查取消并构造下一批通知事件。
-   * @param team 绑定当前会话身份的 Team 端口。
-   * @param db 未读消费与通知写入共用的数据库连接。
-   * @param turn 接收本批通知的 Turn。
-   * @returns 带协作来源的消息；没有未读时返回 undefined。
-   * @throws Error 消费失败或活动期已停止，由事件日志回滚。
+   * Removes stale acknowledgements and prepares at most one Step's worth of notifications.
+   * @param team Runtime ports for the recipient.
+   * @param turn Turn receiving notifications.
+   * @returns A notification or undefined when no new deliveries remain.
    */
-  private readTeamNotification(team: TeamRuntimeOptions, db: DatabaseSync, turn: number): UserMessageEventInput | undefined {
+  private async readTeamNotification(team: TeamRuntimeOptions, turn: number): Promise<UserMessageEventInput | undefined> {
     if (this.stopped) throw createAbortError()
-    const content = team.readNotifications(db, TEAM_NOTIFICATIONS_PER_STEP)
-    return content === undefined ? undefined : teamContextMessage(turn, content)
+    let items = team.peekUnread(TEAM_NOTIFICATIONS_PER_STEP)
+    if (!items.length) return undefined
+    const events = await this.eventLog.readEvents(team.identity.role === "member")
+    const seen = new Set(events.flatMap((event) => event.type === "user/message" ? event.deliveryIds ?? [] : []))
+    for (;;) {
+      if (this.stopped) throw createAbortError()
+      const stale = items.filter((item) => seen.has(item.deliveryId))
+      if (!stale.length) break
+      team.ackUnread(stale)
+      items = team.peekUnread(TEAM_NOTIFICATIONS_PER_STEP)
+    }
+    const content = team.formatNotifications(items)
+    return content === undefined ? undefined : {
+      ...teamContextMessage(turn, content), issueIds: items.map((item) => item.id), deliveryIds: items.map((item) => item.deliveryId),
+    }
+  }
+
+  /** Acknowledges a committed notification. @param team Recipient ports. @param input Committed notification input. */
+  private ackTeamNotification(team: TeamRuntimeOptions, input: UserMessageEventInput): void {
+    team.ackUnread(input.issueIds!.map((id, index) => ({ id, deliveryId: input.deliveryIds![index] })))
   }
 
   /**
@@ -1620,8 +1651,12 @@ export class SessionRuntime implements SessionRepairPorts {
         const team = this.team
         /** 唤醒的首批已消费本 Step 的通知额度。 */
         if (team !== undefined && !(teamFirstStep && source === "team_issue")) {
-          const event = await this.eventLog.appendTeamNotification(turn, (db) => this.readTeamNotification(team, db, turn))
-          if (event !== undefined) this.publishPersistedEvent(event, "user/message")
+          const notification = await this.readTeamNotification(team, turn)
+          if (notification !== undefined) {
+            const event = await this.eventLog.appendTeamNotification(notification)
+            this.publishPersistedEvent(event, "user/message")
+            this.ackTeamNotification(team, notification)
+          }
         }
       },
     })
@@ -2026,7 +2061,7 @@ function validateSessionEvent(sessionId: string, value: unknown, index: number):
     case "user/message":
       requireTurn(sessionId, event, index)
       requireUserMessage(sessionId, event.message, index)
-      if (event.origin !== undefined && event.origin !== "team_issue") {
+      if (!hasValidTeamDelivery(event)) {
         corrupted(sessionId, `第 ${index + 1} 条事件的用户消息来源无效`)
       }
       break

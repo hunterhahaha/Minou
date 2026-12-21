@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     } }
     global.createTurnModelAdapter = async () => adapter
     const model: ModelRef = { providerId: "fake", modelId: "fake", protocol: "chat_completions", name: "fake", reasoningLevel: "low" }
-    session = new SessionRuntime({ projectGroupId: "default", sessionId: "fetch-session", sessionDirectory: join(paths.rootDir, "sessions", "default", "fetch-session"), databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "offline", global })
+    session = new SessionRuntime({ projectGroupId: "default", sessionId: "fetch-session", sessionDirectory: join(paths.rootDir, "sessions", "default", "fetch-session"), databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "offline", global })
     const started = await session.startNewSession({ model, sandboxMode: "sandbox-read-only", content: [{ type: "text", text: "Fetch" }] })
     await started.completion
     assert.equal(requests, 2)

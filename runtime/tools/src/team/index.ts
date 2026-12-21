@@ -1,4 +1,5 @@
 import type { AppError } from "../../../error/src/types.ts"
+import { isTeamMemberName } from "../../../session/src/team-issue-types.ts"
 import { INVALID_TOOL_ARGUMENTS, renderCommonError } from "../tool-executor.ts"
 import { isPlainRecord, registerTool } from "../tool-registry.ts"
 import type { RenderRegistry, ToolArgumentValidation, ToolRegistry } from "../tool-registry.ts"
@@ -19,7 +20,7 @@ const DESCRIPTION_CODE_POINTS = 50
 const DETAIL_LIMIT = 5
 
 const NONBLANK = { type: "string", pattern: "\\S" }
-const MEMBER_NAME = { ...NONBLANK, not: { pattern: "^\\s*Router\\s*$" } }
+const MEMBER_NAME = { ...NONBLANK, not: { pattern: "^\\s*[Rr][Oo][Uu][Tt][Ee][Rr]\\s*$" } }
 const ASSIGNEE = { oneOf: [MEMBER_NAME, { type: "null" }] }
 const MENTIONS = { type: "array", items: NONBLANK }
 const ISSUE_ID = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
@@ -221,7 +222,7 @@ function validateIssueCreate(input: unknown): ToolArgumentValidation<TeamToolInp
   }
   const text = { title: input.title, content: input.content }
   if (input.type === "task" && hasOnly(input, Object.keys(TASK_PUBLICATION)) &&
-      (input.assignee === undefined || input.assignee === null || memberName(input.assignee)) &&
+      (input.assignee === undefined || input.assignee === null || isTeamMemberName(input.assignee)) &&
       (input.priority === undefined || isChoice(input.priority, TASK_PRIORITIES))) {
     return { success: true, data: {
       tool: "issue_create", type: "task", ...text, assignee: input.assignee?.trim() ?? null, priority: input.priority ?? "normal",
@@ -265,7 +266,7 @@ function validateUpdate(input: unknown): ToolArgumentValidation<TeamToolInput> {
 function validateManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
   if (isPlainRecord(input) && safeId(input.taskId)) {
     if (input.action === "reassign" && hasOnly(input, Object.keys(REASSIGN)) &&
-        (input.assignee === null || memberName(input.assignee))) {
+        (input.assignee === null || isTeamMemberName(input.assignee))) {
       return { success: true, data: {
         tool: "issue_manage_task", action: input.action, taskId: input.taskId, assignee: input.assignee?.trim() ?? null,
       } }
@@ -285,7 +286,7 @@ function validateManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
  * @returns 已检查的管理请求或参数错误。
  */
 function validateMemberManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
-  if (!isPlainRecord(input) || !memberName(input.name)) {
+  if (!isPlainRecord(input) || !isTeamMemberName(input.name)) {
     return invalid("team_member_manage 需要有效的成员 name")
   }
   if (input.action === "close" && hasOnly(input, Object.keys(MEMBER_CLOSE))) {
@@ -387,15 +388,6 @@ function hasOnly(input: unknown, allowed: string[]): input is Record<string, unk
  */
 function nonblank(input: unknown): input is string {
   return typeof input === "string" && input.trim() !== ""
-}
-
-/**
- * 检查目标名称能否命名一个成员。Router 是保留名。
- * @param input 待验证的名称。
- * @returns 是否为非空白的非保留名称。
- */
-function memberName(input: unknown): input is string {
-  return nonblank(input) && input.trim() !== "Router"
 }
 
 /**

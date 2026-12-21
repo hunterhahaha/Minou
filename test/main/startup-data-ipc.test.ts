@@ -61,8 +61,8 @@ async function main(): Promise<void> {
     const ipc = new FakeIpcMain()
     registerStartupDataIpcHandlers(ipc, { workspaceDatabasePath, providerDatabasePath })
     assert.deepEqual([...ipc.handlers.keys()], Object.values(STARTUP_DATA_IPC_CHANNELS))
-    assert.deepEqual(ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listProjects), [])
-    assert.deepEqual(ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions), [])
+    assert.deepEqual(await ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listProjects), [])
+    assert.deepEqual(await ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions), [])
     assert.deepEqual(ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listProviders), [])
 
     const firstSession = {
@@ -93,7 +93,7 @@ async function main(): Promise<void> {
     })
     setProviderApiKey(providerDatabasePath, "provider-1", "private-api-key")
 
-    assert.deepEqual(ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listProjects), [{
+    assert.deepEqual(await ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listProjects), [{
       projectId: "00000000-0000-4000-8000-000000000007", name: "Project", updatedAt: "2026-09-04T00:00:00Z",
       directories: ["G:\\code\\Minou", "D:\\other"],
       sessions: [
@@ -101,7 +101,7 @@ async function main(): Promise<void> {
         { sessionId: "session-1", name: "First", updatedAt: "2026-09-02T00:00:00Z" },
       ],
     }])
-    assert.deepEqual(ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions), [
+    assert.deepEqual(await ipc.invoke(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions), [
       { sessionId: "session-1", name: "First", updatedAt: "2026-09-02T00:00:00Z" },
       { sessionId: "session-2", name: "Second", updatedAt: "2026-09-03T00:00:00Z" },
     ])
@@ -129,8 +129,8 @@ async function main(): Promise<void> {
       workspaceDatabasePath: join(directory, "missing-workspace.sqlite"),
       providerDatabasePath: join(directory, "missing-providers.sqlite"),
     })
-    assert.throws(() => missing.invoke(STARTUP_DATA_IPC_CHANNELS.listProjects), /missing-workspace.sqlite/)
-    assert.throws(() => missing.invoke(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions), /missing-workspace.sqlite/)
+    await assert.rejects(async () => missing.invoke(STARTUP_DATA_IPC_CHANNELS.listProjects), /missing-workspace.sqlite/)
+    await assert.rejects(async () => missing.invoke(STARTUP_DATA_IPC_CHANNELS.listDefaultSessions), /missing-workspace.sqlite/)
     assert.throws(() => missing.invoke(STARTUP_DATA_IPC_CHANNELS.listProviders), /missing-providers.sqlite/)
   } finally {
     assert.ok(resolve(directory).startsWith(`${resolve(tmpdir())}${sep}`))

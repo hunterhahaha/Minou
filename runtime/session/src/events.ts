@@ -96,6 +96,10 @@ export interface UserMessageEvent extends EventBase {
   turn: number
   /** 宿主持久化的协作通知来源，用户输入省略此字段。 */
   origin?: "team_issue"
+  /** Issue IDs paired with the durable unread deliveries consumed by this message. */
+  issueIds?: number[]
+  /** Stable unread delivery IDs in the same order as issueIds. */
+  deliveryIds?: string[]
   message: UserMessageContent & {
     id: string
     role: "user"
@@ -548,6 +552,22 @@ export type SessionEventInput =
  * @throws Error 校验或持久化失败时拒绝，调用方应停止依赖该事件的后续写入。
  */
 export type AppendSessionEvent = (event: SessionEventInput) => Promise<SessionEvent>
+
+/**
+ * Validates the optional, paired unread delivery fields of a user event.
+ * @param event Decoded user event.
+ * @returns Whether the origin and both delivery fields satisfy the wire contract.
+ */
+export function hasValidTeamDelivery(event: Record<string, unknown>): boolean {
+  const { origin, issueIds, deliveryIds } = event
+  if (origin !== undefined && origin !== "team_issue") return false
+  if (issueIds === undefined && deliveryIds === undefined) return true
+  return origin === "team_issue" && Array.isArray(issueIds) && Array.isArray(deliveryIds) &&
+    issueIds.length > 0 && issueIds.length === deliveryIds.length &&
+    issueIds.every((id) => Number.isSafeInteger(id) && id >= 0) &&
+    deliveryIds.every((id) => typeof id === "string" && id.trim().length > 0) &&
+    new Set(issueIds).size === issueIds.length && new Set(deliveryIds).size === deliveryIds.length
+}
 
 /**
  * 构造会话内的 Step 索引键。

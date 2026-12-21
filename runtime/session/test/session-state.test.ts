@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite"
 
 import type { ModelRef } from "../../model/src/types.ts"
 import type { SessionEvent } from "../src/events.ts"
-import { createFileSessionEventLog, initializeSessionEventDatabase } from "../src/event-log.ts"
+import { createFileSessionEventLog, initializeSessionRuntimeDatabase } from "../src/event-log.ts"
 import {
   initializeSessionMetaDatabase, readSessionMeta, updateSessionMetaName,
 } from "../src/meta-store.ts"
@@ -54,9 +54,8 @@ function baseline(root: string): CurrentSessionBaseline {
 async function session(root: string, projectId: string, sessionId: string) {
   const sessionDirectory = join(root, ".minou", "sessions", projectId, sessionId)
   await mkdir(sessionDirectory, { recursive: true })
-  const databasePath = join(root, ".minou", "events.sqlite")
   const metaDatabasePath = join(root, ".minou", "meta.sqlite")
-  const log = createFileSessionEventLog({ projectGroupId: projectId, sessionId, sessionDirectory, databasePath })
+  const log = createFileSessionEventLog({ projectGroupId: projectId, sessionId, sessionDirectory })
   await log.appendTurnStartAndUserMessage([
     { type: "turn/start", turn: 1, model: MODEL },
     { type: "user/message", turn: 1, message: {
@@ -64,7 +63,7 @@ async function session(root: string, projectId: string, sessionId: string) {
     } },
   ])
   const state = createFileSessionState({
-    projectId, sessionId, sessionDirectory, databasePath, metaDatabasePath,
+    projectId, sessionId, sessionDirectory, metaDatabasePath,
     readEvents: log.readEvents,
     resolveCurrentBaseline: async () => baseline(root),
     estimateSkillTokens: (description) => description.length,
@@ -255,7 +254,7 @@ async function main(): Promise<void> {
   try {
     const configRoot = join(root, ".minou")
     await mkdir(configRoot)
-    await initializeSessionEventDatabase(join(configRoot, "events.sqlite"))
+    await initializeSessionRuntimeDatabase(join(configRoot, "session-runtime.sqlite"))
     const metaDatabasePath = join(configRoot, "meta.sqlite")
     initializeSessionMetaDatabase(metaDatabasePath)
     initializeSessionMetaDatabase(metaDatabasePath)

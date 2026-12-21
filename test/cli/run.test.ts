@@ -7,7 +7,6 @@ import type { ServerResponse } from "node:http"
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { initializeConfigFilesSnapshot, writeMcpServers, writeShellSettings } from "../../src/main/config-files.ts"
 import { resolveShell } from "../../runtime/tools/src/process/pwsh.ts"
@@ -46,6 +45,14 @@ function reply(response: ServerResponse, calls: Array<{ name: string; args: obje
 }
 
 /** @returns 所有集成场景完成。 @throws AssertionError 命令协议或既有 Runtime 行为不符。 */
+/** Reads the CLI output log. @param path JSONL path reported by the CLI. */
+async function readEventFile(path: string) {
+  const text = await readFile(path, "utf8")
+  if (!text) return []
+  assert.ok(text.endsWith("\n"))
+  return text.slice(0, -1).split("\n").map((line) => JSON.parse(line))
+}
+
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-cli-run-"))
   const profile = join(root, "profile")
@@ -124,11 +131,7 @@ async function main(): Promise<void> {
     if (events.some((event) => event.type === "turn/start")) assert.equal(await readFile(output, "utf8"), result.answer)
     else await assert.rejects(readFile(output, "utf8"), /ENOENT/)
     if (result.event_log_path) {
-      const db = new DatabaseSync(result.event_log_path, { readOnly: true })
-      try {
-        const recorded = db.prepare("SELECT event_json FROM session_events ORDER BY seq").all()
-        assert.deepEqual(events, recorded.map((row) => JSON.parse(row.event_json as string)))
-      } finally { db.close() }
+      assert.deepEqual(events, await readEventFile(result.event_log_path))
     } else assert.deepEqual(events, [])
     return { code, result, events, stdout, stderr, requests: [...requests] }
   }
@@ -168,7 +171,8 @@ async function main(): Promise<void> {
     assert.match(normal.requests[0].messages[0].content, /Workspace rule from CLI fixture/)
     assert.equal(normal.requests[0].tools.some((tool) => ["skill_load", "tool_search", "memory_list", "memory_read", "memory_write"].includes(tool.function.name)), false)
     assert.ok(normal.result.record_directory?.endsWith(normal.result.session_id))
-    assert.equal(normal.result.event_log_path, join(normal.result.record_directory!, "events.sqlite"))
+    assert.equal(normal.result.event_log_path, join(normal.result.record_directory!, "events.jsonl"))
+    assert.ok(!(await readdir(normal.result.record_directory!)).includes("events.sqlite"))
     const messages = normal.events.filter((event) => event.type === "assistant/message")
     assert.equal(messages.length, 1)
     assert.equal(messages[0].contextWindow, 128000)
@@ -295,9 +299,7 @@ async function main(): Promise<void> {
       assert.equal(outcome.result.metrics.usage?.inputTokens, 14)
       assert.equal(outcome.result.metrics.usage?.totalTokens, 24)
       assert.ok(outcome.stdout.includes("private-tool-payload"))
-      const db = new DatabaseSync(outcome.result.event_log_path!, { readOnly: true })
-      const events = db.prepare("SELECT event_json FROM session_events ORDER BY seq").all().map((row) => JSON.parse(row.event_json as string))
-      db.close()
+      const events = await readEventFile(outcome.result.event_log_path!)
       assert.ok(events.every((event) => event.type !== "assistant/block_start" && event.type !== "assistant/block_delta"))
       assert.deepEqual(events.map((event) => event.seq), events.map((_event, index) => index + 1))
       const block = events.find((event) => event.type === "assistant/block_end" && event.block.type === "tool_call")
@@ -396,10 +398,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     assert.equal(retriedAfterTool.events.filter((event) => event.type === "tool/result").length, 1)
     assert.equal(retriedAfterTool.result.metrics.steps, 2)
     assert.doesNotMatch(retriedAfterTool.stdout, /discarded-attempt/)
-    const retriedLog = new DatabaseSync(retriedAfterTool.result.event_log_path!, { readOnly: true })
-    try {
-      assert.doesNotMatch(JSON.stringify(retriedLog.prepare("SELECT * FROM session_events").all()), /discarded-attempt/)
-    } finally { retriedLog.close() }
+    assert.doesNotMatch(await readFile(retriedAfterTool.result.event_log_path!, "utf8"), /discarded-attempt/)
     await rm(inside, { force: true })
     const failedAfterWrite = await run([], (_body, attempt, response) => {
       if (attempt === 1) reply(response, [{ name: "write", args: { path: inside, content: "persist-before-model-error" } }], "")
@@ -407,9 +406,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     })
     assert.equal(failedAfterWrite.code, 1)
     assert.equal(failedAfterWrite.result.metrics.usage?.totalTokens, 12, "后续请求失败时仍返回已保存的会话用量")
-    const failedLog = new DatabaseSync(join(failedAfterWrite.result.record_directory!, "events.sqlite"), { readOnly: true })
-    const recordedTypes = failedLog.prepare("SELECT type FROM session_events ORDER BY seq").all().map((row) => row.type)
-    failedLog.close()
+    const recordedTypes = (await readEventFile(failedAfterWrite.result.event_log_path!)).map((event) => event.type)
     assert.ok(recordedTypes.includes("turn/file_changes"), "模型失败也必须保存已执行的文件变化记录")
     const mixedUsage = await run([], (_body, attempt, response) => attempt === 1
       ? reply(response, [{ name: "read", args: { path: inside } }], "", "tool_calls", false) : reply(response))
@@ -434,6 +431,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     assert.deepEqual(noChanges.events.slice(0, 2).map((event) => event.type), ["turn/start", "user/message"])
     assert.equal(noChanges.events[0].seq, enabled.events.at(-1)!.seq + 1)
     assert.ok(noChanges.events.every((event) => event.turn === 2))
+    assert.deepEqual(await readEventFile(enabled.result.event_log_path!), [...enabled.events, ...noChanges.events])
     assert.equal(noChanges.requests[0].reasoning_effort, "high")
     assert.ok(noChanges.requests[0].messages.some((message) => message.content === "fixture task"))
     assert.ok(noChanges.requests[0].messages.some((message) => message.content === "First follow-up."))

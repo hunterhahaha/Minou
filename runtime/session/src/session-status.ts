@@ -1,4 +1,4 @@
-/** 桌面会话归档状态，与 Team 身份共用事件数据库。 */
+/** 桌面会话归档状态，与 Team 身份共用运行期数据库。 */
 import type { DatabaseSync } from "node:sqlite"
 import { sessionTransaction, withSessionDatabase } from "./message-queue.ts"
 
@@ -23,6 +23,11 @@ export const SESSION_STATUS_SCHEMA = `CREATE TABLE IF NOT EXISTS session_status 
 export function registerSessionStatus(db: DatabaseSync, projectId: string, sessionId: string): void {
   db.prepare("INSERT INTO session_status (project_id, session_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
     .run(projectId, sessionId)
+}
+
+/** Records a default status. @param path Runtime database. @param projectId Project. @param sessionId Session. */
+export function ensureSessionStatus(path: string, projectId: string, sessionId: string): void {
+  withSessionDatabase(path, (db) => registerSessionStatus(db, projectId, sessionId), 2000)
 }
 
 /**

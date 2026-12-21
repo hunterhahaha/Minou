@@ -1,13 +1,16 @@
 /** V1 工作区数据库的 UUID Project 与 default 读写测试。 */
 
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { createFileSessionEventLog, initializeSessionRuntimeDatabase } from "../../runtime/session/src/event-log.ts"
+import { initializeSessionMetaDatabase } from "../../runtime/session/src/meta-store.ts"
+import { isSessionArchived, updateSessionStatus } from "../../runtime/session/src/session-status.ts"
 
 import {
-  initializeWorkspaceDatabase, listProjectWorkspaces, readDefaultWorkspace,
+  initializeWorkspaceDatabase, listProjectWorkspaces, readDefaultWorkspace, reconcileWorkspaceSessions,
   readProjectWorkspace, saveDefaultWorkspace, saveProjectWorkspace, insertProjectWorkspace,
 } from "../../src/main/workspace-store.ts"
 
@@ -81,6 +84,35 @@ async function main(): Promise<void> {
     assert.throws(() => saveProjectWorkspace(path, { ...first, id: "default" }), /不能是 default/)
     assert.throws(() => saveProjectWorkspace(path, { ...first, id: "17" }), /projectId 无效/)
     assert.throws(() => readProjectWorkspace(path, "../other"), /projectId 无效/)
+
+    const runtimePath = join(directory, "session-runtime.sqlite")
+    const metaPath = join(directory, "meta.sqlite")
+    await initializeSessionRuntimeDatabase(runtimePath)
+    initializeSessionMetaDatabase(metaPath)
+    const projectRoot = join(directory, "sessions", SECOND_ID)
+    const model = { providerId: "p", modelId: "m", name: "Test", protocol: "responses", reasoningLevel: "medium" } as const
+    const seed = async (sessionId: string, folder: string) => {
+      await mkdir(folder, { recursive: true })
+      const log = createFileSessionEventLog({ projectGroupId: SECOND_ID, sessionId, sessionDirectory: folder })
+      await log.appendTurnStartAndUserMessage([
+        { type: "turn/start", turn: 1, model },
+        { type: "user/message", turn: 1, message: { role: "user", id: "first", content: [{ type: "text", text: "test" }] } },
+      ])
+      return log
+    }
+    await seed("chat", join(projectRoot, "chat"))
+    await seed("router", join(projectRoot, "router"))
+    await seed("member", join(projectRoot, "router", "members", "member_A"))
+    const badPath = join(projectRoot, "broken")
+    const bad = await seed("broken", badPath)
+    await writeFile(join(badPath, "events.jsonl"), "{\n")
+    await reconcileWorkspaceSessions({ rootDir: directory, workspaceDatabasePath: path, metaDatabasePath: metaPath }, SECOND_ID)
+    assert.deepEqual(readProjectWorkspace(path, SECOND_ID).sessions.map(({ id }) => id).sort(), ["chat", "router"])
+    await assert.rejects(bad.readEvents(), /events\.jsonl:1/)
+    updateSessionStatus(runtimePath, SECOND_ID, "chat", "archived")
+    assert.equal(isSessionArchived(runtimePath, SECOND_ID, "chat"), true)
+    updateSessionStatus(runtimePath, SECOND_ID, "chat", "normal")
+    assert.equal(isSessionArchived(runtimePath, SECOND_ID, "chat"), false)
 
     const db = new DatabaseSync(path, { readOnly: true })
     try {

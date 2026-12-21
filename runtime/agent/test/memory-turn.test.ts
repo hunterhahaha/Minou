@@ -150,7 +150,7 @@ async function scenario(profile: string, projectId: string): Promise<void> {
     projectGroupId: projectId,
     sessionId,
     sessionDirectory: join(paths.rootDir, "sessions", projectId, sessionId),
-    databasePath: join(paths.rootDir, "events.sqlite"),
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"),
     metaDatabasePath: paths.metaDatabasePath,
     systemPrompt: "离线测试",
     global,
@@ -281,7 +281,7 @@ async function testTeamMemberReadOnly(root: string): Promise<void> {
   await writeFile(join(memDir, "team-shared.md"), leafDoc("Shared", "Shared rule", "project", "Shared content."))
   await writeFile(join(memDir, "MEMORY.md"), "# Memory\n- [team-shared.md](team-shared.md) - shared: rule\n")
 
-  const dbPath = join(paths.rootDir, "events.sqlite")
+  const dbPath = join(paths.rootDir, "session-runtime.sqlite")
   const router: TeamIdentity = {
     projectId: "default", sessionId: "router-id", routerId: "router-id", workspaceId: "ws-id",
     role: "router", sandboxMode: "sandbox-full-access",
@@ -320,7 +320,9 @@ async function testTeamMemberReadOnly(root: string): Promise<void> {
     team: {
       identity: memberIdentity,
       tools: () => ({ role: "member", estimateTokens: () => 0, execute: async () => ({ data: { id: 0 } }) }),
-      readNotifications: () => undefined,
+      peekUnread: () => [],
+      ackUnread: () => {},
+      formatNotifications: () => undefined,
     },
   })
   try {

@@ -5,6 +5,8 @@
  */
 
 import { join } from "node:path"
+import { SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
+import { teamSessionDirectory } from "../../runtime/session/src/team-store.ts"
 
 import { SessionRuntime } from "../../runtime/agent/src/session-runtime.ts"
 import { ASK_USER_PROMPT, UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
@@ -119,8 +121,8 @@ export interface ElectronStartupOptions {
  */
 export async function startElectronApp(options: ElectronStartupOptions): Promise<void> {
   const sessionsDirectory = join(options.configPaths.rootDir, "sessions")
-  const eventsPath = join(options.configPaths.rootDir, "events.sqlite")
-  const team = new TeamMode(eventsPath, options.configPaths.configPath, options.teamWakeup, options.onSessionCompletionFailure,
+  const runtimeDatabasePath = join(options.configPaths.rootDir, SESSION_RUNTIME_DATABASE_FILE)
+  const team = new TeamMode(runtimeDatabasePath, options.configPaths.configPath, options.teamWakeup, options.onSessionCompletionFailure,
     (projectId, sessionId) => options.sessionRuntime.global.closeSessionTerminals(projectId, sessionId))
   let processesDisposed = false
   let disposingProcesses = false
@@ -137,10 +139,10 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
     const identity = pendingTeam ?? team.store.identity(projectId, sessionId)
     return new SessionRuntime({
       sessionId,
-      sessionDirectory: join(sessionsDirectory, String(projectId), sessionId),
+      sessionDirectory: identity ? teamSessionDirectory(sessionsDirectory, identity) : join(sessionsDirectory, String(projectId), sessionId),
       projectGroupId: String(projectId),
-      databasePath: eventsPath,
-      metaDatabasePath: identity?.role === "member" ? eventsPath : options.configPaths.metaDatabasePath,
+      databasePath: runtimeDatabasePath,
+      metaDatabasePath: identity?.role === "member" ? runtimeDatabasePath : options.configPaths.metaDatabasePath,
       systemPrompt: identity?.role === "router" ? ROUTER_PROMPT
         : identity?.role === "member" ? [MEMBER_PROMPT, identity.identityPrompt].filter(Boolean).join("\n\n")
         : [options.sessionRuntime.systemPrompt, UPDATE_PLAN_PROMPT, ASK_USER_PROMPT].join("\n\n"),
@@ -206,7 +208,7 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
   }
   await options.app.whenReady()
   if (disposingProcesses) return
-  sessionDispatch.restore()
+  await sessionDispatch.restore()
   options.tray?.start()
   options.windows.createMainWindow()
   started = true

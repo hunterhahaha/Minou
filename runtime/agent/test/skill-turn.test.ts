@@ -84,7 +84,7 @@ async function main(): Promise<void> {
      * @returns 绑定测试 Session 目录和数据库的新 Runtime。
      * @throws Error Runtime 构造失败时抛出，调用方负责释放场景资源。
      */
-    const createRuntime = () => new SessionRuntime({ projectGroupId: PROJECT, sessionId: "session", sessionDirectory: directory, databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "system", global })
+    const createRuntime = () => new SessionRuntime({ projectGroupId: PROJECT, sessionId: "session", sessionDirectory: directory, databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "system", global })
     let runtime = createRuntime()
     /**
      * 从 Meta 数据库读取当前 Session 的设置和 Skill 比较状态。
@@ -174,7 +174,7 @@ async function main(): Promise<void> {
       assert.match(reloaded.content, /edited-description/)
       assert.match(reloaded.content, /changed-after-event/)
       assert.equal(meta().skills.entries.some((item) => item.scope === "project"), false, "完整重载重建当前来源基线")
-      const other = new SessionRuntime({ projectGroupId: PROJECT, sessionId: "other", sessionDirectory: join(paths.rootDir, "sessions", PROJECT, "other"), databasePath: join(paths.rootDir, "events.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "system", global })
+      const other = new SessionRuntime({ projectGroupId: PROJECT, sessionId: "other", sessionDirectory: join(paths.rootDir, "sessions", PROJECT, "other"), databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath, systemPrompt: "system", global })
       const another = await other.startNewSession({ model: MODEL, content: MESSAGE }); await another.completion
       assert.equal((await other.readEvents() as readonly SessionEvent[]).some((item) => item.type === "context_update"), false)
       other.close()
