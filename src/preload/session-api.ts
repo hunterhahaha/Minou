@@ -114,6 +114,9 @@ export const SESSION_IPC_CHANNELS = {
   stopSession: "minou:session:stop",
   getSessionData: "minou:session:get-data",
   update: "minou:session:update",
+  archiveSession: "minou:session:archive",
+  restoreSession: "minou:session:restore",
+  listArchivedSessions: "minou:session:list-archived",
   renameSession: "minou:session:rename",
   exportSessionMarkdown: "minou:session:export-markdown",
   updateSessionSettings: "minou:session:update-settings",
@@ -308,6 +311,13 @@ export type ProjectGitSwitchResult =
   }
 
 /** 页面列表中的对话索引摘要。 */
+export interface ArchivedSessionSummary extends SessionSummary {
+  /** 用于恢复操作的所属项目身份。 */
+  projectId: string
+  /** 设置页支持的对话类型。 */
+  kind: "ordinary" | "router"
+}
+
 export interface SessionSummary {
   /** 对话目录使用的身份。 */
   sessionId: string
@@ -646,6 +656,9 @@ export interface MinouPreloadApi {
    * @returns 已提交的对话摘要。
    * @throws Error 保存失败或摘要无效。
    */
+  archiveSession(projectId: string, sessionId: string): Promise<void>
+  restoreSession(projectId: string, sessionId: string): Promise<void>
+  listArchivedSessions(): Promise<ArchivedSessionSummary[]>
   renameSession(projectId: string, sessionId: string, name: string): Promise<SessionSummary>
   /**
    * 读取已提交的对话正文并生成 Markdown。
@@ -1045,6 +1058,22 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
      * @returns 后端确认的控制状态。
      * @throws Error 当更新或存储无效时抛出。
      */
+    async archiveSession(projectId: string, sessionId: string) {
+      await ipcRenderer.invoke(SESSION_IPC_CHANNELS.archiveSession, projectId, sessionId)
+    },
+    async restoreSession(projectId: string, sessionId: string) {
+      await ipcRenderer.invoke(SESSION_IPC_CHANNELS.restoreSession, projectId, sessionId)
+    },
+    async listArchivedSessions() {
+      const rows = requireSessionSummaries(await ipcRenderer.invoke(SESSION_IPC_CHANNELS.listArchivedSessions))
+      return rows.map((row) => {
+        const { projectId, kind } = row as Partial<ArchivedSessionSummary>
+        if (typeof projectId !== "string" || (kind !== "ordinary" && kind !== "router")) {
+          throw new TypeError("归档会话摘要无效")
+        }
+        return { ...row, projectId, kind }
+      })
+    },
     async renameSession(projectId: string, sessionId: string, name: string): Promise<SessionSummary> {
       const [summary] = requireSessionSummaries([await ipcRenderer.invoke(SESSION_IPC_CHANNELS.renameSession, projectId, sessionId, name)])
       if (summary.sessionId !== sessionId) throw new TypeError("对话摘要身份无效")

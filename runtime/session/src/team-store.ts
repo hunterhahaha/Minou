@@ -1,4 +1,5 @@
 /** Team 身份、Issue 和未读，与会话事件共用 SQLite。 */
+import { registerSessionStatus } from "./session-status.ts"
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import type { ModelRef } from "../../model/src/types.ts"
@@ -190,6 +191,7 @@ export function insertTeamWorkspace(db: DatabaseSync, identity: TeamIdentity, st
   }
   db.prepare(`INSERT INTO team_workspaces (workspace_id, project_id, router_id, sandbox_mode, status)
     VALUES (?, ?, ?, ?, ?)`).run(identity.workspaceId, identity.projectId, identity.routerId, identity.sandboxMode, status)
+  registerSessionStatus(db, identity.projectId, identity.sessionId)
 }
 
 /** 所有 Team 会话共享的持久化入口。 */
@@ -276,6 +278,9 @@ export class TeamStore {
     return this.transaction((db) => {
       const row = requireIdentity(db, identity)
       if (row.status !== expected) return false
+      if (change.status === "running" && db.prepare(
+        "SELECT 1 FROM session_status WHERE project_id = ? AND session_id = ? AND status = 'archived'",
+      ).get(identity.projectId, identity.sessionId)) return false
       const allowed = change.status === "running" ? expected === "idle"
         : change.status === "idle" ? expected === "running" || expected === "interrupted"
         : change.status === "interrupted" && (expected === "running" || expected === "idle")
@@ -355,6 +360,7 @@ export class TeamStore {
           (i.type = 'task' AND (i.assignee_id IS NULL OR i.assignee_id = ?)) OR
           (i.type = 'notification' AND (json_array_length(i.mentions) = 0 OR EXISTS (SELECT 1 FROM json_each(i.mentions) WHERE value = ?)))
         )`).run(id, id, id, this.now(), router.workspace_id, id, id)
+      registerSessionStatus(db, router.project_id, id)
       return id
     }, undefined, db)
   }

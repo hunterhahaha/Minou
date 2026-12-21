@@ -223,6 +223,18 @@ export class WorkspaceSessionState {
     if (view && view.activeTurnElapsedMs !== undefined) view.activeTurnElapsedMs = undefined
   }
   /**
+   * 移除已归档对话的历史、待合并事件和视图缓存，保留草稿。
+   * @param key 对话联合身份。
+   */
+  forget(key: SessionKey): void {
+    this.clearTimer(key)
+    delete this.sessionEventsByKey[key]
+    delete this.sessionViewsByKey[key]
+    this.pendingEventsRef.delete(key)
+    this.sessionLoadsRef.delete(key)
+    this.changed(key)
+  }
+  /**
    * 清理当前工作区维护的所有对话计时器；在工作区卸载时调用。
    */
   dispose(): void {
@@ -266,12 +278,14 @@ export class WorkspaceSessionState {
     this.setView(key, { loading: true, loadError: undefined })
     let succeeded = false
     const request = Promise.resolve().then(() => this.api.getSessionData(projectId, sessionId)).then((data) => {
+      if (this.sessionLoadsRef.get(key) !== request) return
       this.applyData(data)
       succeeded = true
     }).catch((error: unknown) => {
-      this.setView(key, { loadError: errorMessage(error) })
+      if (this.sessionLoadsRef.get(key) === request) this.setView(key, { loadError: errorMessage(error) })
       throw error
     }).finally(() => {
+      if (this.sessionLoadsRef.get(key) !== request) return
       this.sessionLoadsRef.delete(key)
       this.setView(key, { loading: false })
       if (succeeded && this.needsRepair(key)) void this.load(projectId, sessionId, true).catch(() => {})

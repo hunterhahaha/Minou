@@ -1,4 +1,5 @@
 /** 桌面 Team 工具宿主与进程级会话调度。 */
+import { isSessionArchived } from "../../runtime/session/src/session-status.ts"
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import type { TeamRuntimeOptions } from "../../runtime/agent/src/session-runtime.ts"
@@ -61,6 +62,7 @@ export class TeamMode {
   private readonly timers = new Map<string, { identity: TeamIdentity; timer: NodeJS.Timeout }>()
   private readonly recoveries = new Map<string, Recovery>()
   private readonly pending = new Map<string, { identity: TeamIdentity; diagnostic: Interruption }>()
+  private readonly databasePath: string
   private readonly configPath: string
   private config: TeamWakeupConfig
   private readonly reportFailure: HandleSessionCompletionFailure
@@ -78,6 +80,7 @@ export class TeamMode {
    */
   constructor(databasePath: string, configPath: string, config: TeamWakeupConfig, reportFailure: HandleSessionCompletionFailure,
     closeTerminals?: (projectId: ProjectId, sessionId: string) => Promise<void>) {
+    this.databasePath = databasePath
     this.store = new TeamStore(databasePath)
     this.configPath = configPath
     this.config = { ...config }
@@ -227,6 +230,15 @@ export class TeamMode {
       this.startupSettled = true
     }
     for (const identity of this.store.identities()) this.refresh(identity)
+  }
+
+  /** 恢复 Router 及成员的未读轮询。 */
+  resumeArchivedTeam(projectId: TeamIdentity["projectId"], sessionId: string): void {
+    const router = this.store.identity(projectId, sessionId)
+    if (router?.role !== "router") return
+    for (const identity of this.store.identities()) {
+      if (identity.workspaceId === router.workspaceId) this.refresh(identity)
+    }
   }
 
   /** @returns 当前轮询配置的副本。 */
@@ -419,7 +431,7 @@ export class TeamMode {
     const key = sessionKey(identity)
     if (this.exiting || this.pending.has(key)) return
     try {
-      if (this.store.status(identity) !== "idle") return
+      if (isSessionArchived(this.databasePath, identity.projectId, identity.sessionId) || this.store.status(identity) !== "idle") return
       if (!this.timers.has(key)) this.arm(identity, this.config.pollingInterval)
       if (immediate && this.dispatch && this.store.hasUnread(identity)) this.dispatch.wake(identity)
     } catch (error) { this.fail(identity, "Team 未读检查或唤醒失败", error) }

@@ -280,6 +280,8 @@ Project 的更新时间由写入方提供，列表按更新时间倒序排列；
 
 ## events.sqlite 与 meta.sqlite
 
+桌面会话的归档状态保存在 `events.sqlite` 的 `session_status` 表，由项目与会话联合标识。普通对话、Router 和 Member 创建时写入 `normal`。Router 归档和恢复时，在同一个 SQLite 事务中更新 Router 及其 Workspace 内的所有 Member。该字段独立于团队运行状态。
+
 ### 已提交事件
 
 [event-log.ts](../runtime/session/src/event-log.ts) 的 `session_events` 列为：

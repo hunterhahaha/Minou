@@ -1,0 +1,53 @@
+import { useEffect, useState } from "react"
+import type { ArchivedSessionSummary } from "../preload/session-api.ts"
+
+/** 列出已归档的普通对话和 Router，并将已恢复的分组通知工作区。 */
+export function ArchivedSessionsSettings({ onRestored }: { onRestored: (projectId: string) => Promise<void> }) {
+  const [sessions, setSessions] = useState<ArchivedSessionSummary[]>()
+  const [attempt, setAttempt] = useState(0)
+  const [restoring, setRestoring] = useState(false)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    let current = true
+    void window.minou.listArchivedSessions().then(
+      (rows) => { if (current) setSessions(rows) },
+      (failure: unknown) => { if (current) setError(String(failure)) },
+    )
+    return () => { current = false }
+  }, [attempt])
+
+  /** 恢复指定会话，IPC 提交成功后更新两处列表。 */
+  async function restore(session: ArchivedSessionSummary): Promise<void> {
+    setRestoring(true)
+    setError("")
+    try {
+      await window.minou.restoreSession(session.projectId, session.sessionId)
+      setSessions((rows) => rows?.filter((row) => row.projectId !== session.projectId || row.sessionId !== session.sessionId))
+      await onRestored(session.projectId)
+    } catch (failure) {
+      setError(String(failure))
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  return <section className="settings-dialog-content settings-form-page" aria-label="归档对话">
+    <div className="settings-page-heading"><h2>归档对话</h2></div>
+    {error && <div className="settings-state settings-state-error" role="alert">
+      {error}
+      {sessions === undefined && <button type="button" className="settings-secondary-button" onClick={() => {
+        setError("")
+        setAttempt((value) => value + 1)
+      }}>重试</button>}
+    </div>}
+    {!error && sessions === undefined && <p className="settings-state" role="status">正在读取归档对话…</p>}
+    {sessions?.length === 0 && <p className="settings-state">暂无归档对话</p>}
+    {sessions && sessions.length > 0 && <div className="settings-card">
+      {sessions.map((session) => <div className="settings-row settings-row-inline" key={JSON.stringify([session.projectId, session.sessionId])}>
+        <span className="settings-row-copy">{session.name} · {session.kind === "router" ? "团队对话" : "普通对话"}</span>
+        <button type="button" className="settings-secondary-button" disabled={restoring} onClick={() => void restore(session)}>恢复</button>
+      </div>)}
+    </div>}
+  </section>
+}

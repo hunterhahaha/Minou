@@ -678,6 +678,26 @@ function Workspace() {
     }
   }
 
+  /** 从侧栏归档目标，并在提交成功后退出已归档的对话页面。 */
+  async function archiveSidebarConversation(): Promise<void> {
+    if (!sidebarMenu || sidebarMenu.target.sessionId === undefined) return
+    const { projectId, sessionId } = sidebarMenu.target
+    sidebarMenu.anchor.focus()
+    setSidebarMenu(null)
+    setCopyStatus(null)
+    try {
+      await window.minou.archiveSession(projectId, sessionId)
+      sessionsState.forget(sessionKey(projectId, sessionId))
+      const active = window.location.hash.split("?")[0]
+      if (active === `#/sessions/${encodeURIComponent(projectId)}/${encodeURIComponent(sessionId)}`) {
+        navigateToNewChat(projectId === "default" ? undefined : projectId)
+      }
+      await refreshSessionSummaries(projectId)
+    } catch (error) {
+      setCopyStatus({ text: `归档对话失败：${errorMessage(error)}`, error: true })
+    }
+  }
+
   useEffect(() => window.minou.onSessionUpdate((update) => {
     try { sessionsState.receive(update) }
     catch (error) { sessionsState.setView(sessionKey(update.projectId, update.sessionId), { operationError: errorMessage(error) }) }
@@ -1551,6 +1571,7 @@ function Workspace() {
         {sidebarMenu.target.sessionId === undefined && <button type="button" role="menuitem" onClick={() => { const projectId = sidebarMenu.target.projectId; setSidebarMenu(null); focusNewChatComposer(projectId, "work") }}>新建团队会话</button>}
         <button type="button" role="menuitem" onClick={() => openSidebarDialog("rename")}>重命名</button>
         {sidebarMenu.target.sessionId !== undefined && <button type="button" role="menuitem" onClick={() => void copySidebarConversation()}>复制对话</button>}
+        {sidebarMenu.target.sessionId !== undefined && <button type="button" role="menuitem" onClick={() => void archiveSidebarConversation()}>归档</button>}
       </div>
     </>, document.body)}
     {sidebarDialog && <div className="project-dialog-backdrop" role="presentation" onMouseDown={(event) => {
@@ -1671,6 +1692,12 @@ function Workspace() {
       initialSection={settingsSection}
       titlebarTarget={settingsCompact ? settingsTitlebar.current : null}
       onClose={closeSettingsDialog}
+      onSessionRestored={async (projectId) => {
+        if (projectId === groupId && workspaceRoute.page === "session") {
+          void sessionsState.load(projectId, workspaceRoute.sessionId).catch(() => {})
+        }
+        await refreshSessionSummaries(projectId)
+      }}
       onProvidersChange={(value) => setProviders({ status: "ready", value })}
       appearance={appearance}
       effectiveTheme={theme}

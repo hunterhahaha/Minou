@@ -1,5 +1,7 @@
 /** 启动页面的 Project、default 对话与 Provider 只读 IPC。 */
 
+import { join } from "node:path"
+import { listArchivedSessionIds } from "../../runtime/session/src/session-status.ts"
 import type { ConfigFilePaths } from "./config-files.ts"
 import { listProviders, readDefaultModel } from "./provider-store.ts"
 import { listProjectWorkspaces, readDefaultWorkspace, reconcileWorkspaceSessions } from "./workspace-store.ts"
@@ -26,12 +28,13 @@ export function registerStartupDataIpcHandlers(
     if (paths.rootDir && paths.metaDatabasePath) for (const project of projects) {
       reconcileWorkspaceSessions({ ...paths, rootDir: paths.rootDir, metaDatabasePath: paths.metaDatabasePath }, project.id)
     }
+    const archived = paths.rootDir ? listArchivedSessionIds(join(paths.rootDir, "events.sqlite")) : undefined
     return listProjectWorkspaces(paths.workspaceDatabasePath).map((project) => ({
       projectId: project.id,
       name: project.name,
       updatedAt: project.updatedAt,
       directories: project.directories,
-      sessions: project.sessions.map((session) => ({
+      sessions: project.sessions.filter((session) => !archived?.get(project.id)?.has(session.id)).map((session) => ({
         sessionId: session.id,
         name: session.name,
         updatedAt: session.updatedAt,
@@ -43,7 +46,8 @@ export function registerStartupDataIpcHandlers(
     if (paths.rootDir && paths.metaDatabasePath) {
       reconcileWorkspaceSessions({ ...paths, rootDir: paths.rootDir, metaDatabasePath: paths.metaDatabasePath }, "default")
     }
-    return readDefaultWorkspace(paths.workspaceDatabasePath).sessions.map((session) => ({
+    const archived = paths.rootDir ? listArchivedSessionIds(join(paths.rootDir, "events.sqlite")).get("default") : undefined
+    return readDefaultWorkspace(paths.workspaceDatabasePath).sessions.filter((session) => !archived?.has(session.id)).map((session) => ({
       sessionId: session.id,
       name: session.name,
       updatedAt: session.updatedAt,

@@ -435,6 +435,28 @@ async function assertWorkspacePalette(expectedColor, contentSelectors, expectHea
   await assertPaletteContrast("workspace")
 }
 /** @returns 工作台展示与新增交互的回归验证完成。 */
+/** 使用真实 Renderer 与 preload 验证归档菜单、设置页和恢复后的侧栏。 */
+async function verifyArchiveFlow() {
+  const size = window.getContentSize()
+  await click(".project-sessions .session-name")
+  await until(() => evaluate("location.hash.endsWith('/project-session')"))
+  await click(".project-sessions .sidebar-more")
+  await click(".sidebar-action-menu button:last-child")
+  await until(() => evaluate("location.hash.endsWith('/new-chat') && !document.querySelector('.project-sessions .session-name')"))
+  window.setContentSize(1000, 760)
+  await until(() => evaluate("innerWidth === 1000"))
+  await click(".sidebar-settings")
+  await until(() => evaluate("[...document.querySelectorAll('.settings-nav-option')].some(node => node.textContent === '归档对话')"))
+  await evaluate("[...document.querySelectorAll('.settings-nav-option')].find(node => node.textContent === '归档对话').click()")
+  await until(() => evaluate("Boolean(document.querySelector('[aria-label=归档对话] .settings-secondary-button'))"))
+  await click("[aria-label=归档对话] .settings-secondary-button")
+  await until(() => evaluate("document.querySelector('[aria-label=归档对话]')?.textContent.includes('暂无归档对话') && Boolean(document.querySelector('.project-sessions .session-name'))"))
+  await click(".settings-back-button")
+  await until(() => evaluate("!document.querySelector('[aria-label=归档对话]')"))
+  window.setContentSize(...size)
+  await until(() => evaluate(`innerWidth === ${size[0]}`))
+}
+
 async function main() {
   /** @param token 当前主题的颜色 Token。 @returns 浏览器解析后的颜色。 */
   const tokenColor = (token) => evaluate(`(() => { const probe = document.createElement('span'); probe.style.color = 'var(' + ${JSON.stringify(token)} + ')'; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color })()`)
@@ -511,6 +533,20 @@ async function main() {
     assert.equal(sessionId, "design")
     return transcript
   })
+  let archivedSession
+  ipcMain.handle(session.archiveSession, (_event, projectId, sessionId) => {
+    assert.equal(projectId, PROJECT)
+    assert.equal(sessionId, "project-session")
+    archivedSession = { ...projects[0].sessions.shift(), projectId, kind: "ordinary" }
+  })
+  ipcMain.handle(session.listArchivedSessions, () => archivedSession ? [archivedSession] : [])
+  ipcMain.handle(session.restoreSession, (_event, projectId, sessionId) => {
+    assert.equal(projectId, archivedSession.projectId)
+    assert.equal(sessionId, archivedSession.sessionId)
+    const { projectId: _project, kind: _kind, ...summary } = archivedSession
+    projects[0].sessions.unshift(summary)
+    archivedSession = undefined
+  })
   let summaryReads = 0
   ipcMain.handle(startup.listProjects, () => { summaryReads++; return projects })
   ipcMain.handle(startup.listDefaultSessions, () => { summaryReads++; return sessions })
@@ -569,6 +605,11 @@ async function main() {
   manager.createMainWindow()
   window.webContents.on("console-message", (details) => { if (details.level === "error") errors.push(details.message) })
   await until(() => evaluate("document.querySelectorAll('.session-name').length === 4 && Boolean(document.querySelector('.model-trigger'))"))
+  if (process.argv.includes("--archive-only")) {
+    await verifyArchiveFlow()
+    console.log("Electron 归档菜单、退出当前对话、设置页恢复与侧栏刷新验证通过")
+    return
+  }
   assert.equal(historyReads, 0, "摘要首页不加载任何历史")
   assert.equal(skillReads + mcpReads, 0, "启动不读取技能或 MCP")
   await fits()
@@ -1264,17 +1305,17 @@ async function main() {
   await until(() => evaluate("Boolean(document.querySelector('.sidebar-action-menu'))"))
   assert.equal(await evaluate("(() => { const r = document.querySelector('.sidebar-action-menu').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight })()"), true)
   await screenshot("workspace-sidebar-menu-narrow")
-  assert.equal(await evaluate("document.querySelectorAll('.sidebar-action-menu [role=menuitem]').length"), 2)
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.sidebar-action-menu [role=menuitem]')].map(node => node.textContent)"), ["重命名", "复制对话", "归档"])
   await key("Escape")
   window.setContentSize(...originalSize)
   await evaluate("Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.copiedSidebarText = text } })")
   await click(defaultMore)
-  await click(menu + " button:last-child")
+  await click(menu + " button:nth-child(2)")
   await until(() => evaluate("document.querySelector('.sidebar-copy-status')?.textContent === '已复制对话'"))
   assert.equal(await evaluate("window.copiedSidebarText"), transcript)
   await evaluate("Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async () => { throw new Error('剪贴板不可用') } })")
   await click(defaultMore)
-  await click(menu + " button:last-child")
+  await click(menu + " button:nth-child(2)")
   await until(() => evaluate("document.querySelector('.sidebar-copy-status[role=alert]')?.textContent.includes('剪贴板不可用')"))
   await evaluate("delete navigator.clipboard.writeText; document.querySelector('.sidebar-copy-status').getAnimations().forEach(animation => animation.finish())")
   assert.equal(await evaluate("location.hash"), originalRoute)
@@ -1305,6 +1346,8 @@ async function main() {
   await click('.breadcrumb-project')
   await until(() => evaluate("location.hash.includes('/projects/') && location.hash.endsWith('/new-chat') && Boolean(document.querySelector('.project-row-active')) && document.activeElement?.matches('.composer-editor')"))
   assert.equal(await evaluate("document.querySelector('.project-name').getAttribute('aria-current')"), "page", "项目新聊天页面仍标记当前项目入口")
+
+  await verifyArchiveFlow()
 
   const sidebarFixture = [4, 1, 12, 3, 9, 6, 10, 2, 8, 11, 5, 7].map((number) => ({
     sessionId: `sidebar-${number}`, name: `侧栏摘要 ${number}`,

@@ -25,6 +25,7 @@ import { AppearanceSettings } from "./appearance-settings.tsx"
 import type { AppearanceConfig } from "./appearance.ts"
 import { TeamSettings } from "./team-settings.tsx"
 import { ShellSettings } from "./shell-settings.tsx"
+import { ArchivedSessionsSettings } from "./archived-sessions-settings.tsx"
 import { MxcSettings } from "./mxc-settings.tsx"
 
 /** 设置导航的分组标题与分区顺序、标签和图标。 */
@@ -35,6 +36,7 @@ const settingsNavGroups = [
       { id: "general", label: "通用", Icon: IconDeviceDesktop },
       { id: "appearance", label: "外观", Icon: IconPalette },
       { id: "team", label: "团队协作", Icon: IconUsers },
+      { id: "archives", label: "归档对话", Icon: IconDeviceDesktop },
     ],
   },
   {
@@ -66,6 +68,8 @@ interface SettingsDialogProps extends Omit<SkillSettingsProps, "onBusyChange"> {
   titlebarTarget: HTMLDivElement | null
   /** 关闭设置弹窗。 */
   onClose: () => void
+  /** 刷新已恢复会话所属分组的索引。 */
+  onSessionRestored: (projectId: string) => Promise<void>
   /** 将完整 Provider 列表同步到工作区模型选择器。 */
   onProvidersChange: (providers: ProviderSummary[]) => void
   /** 当前工作区外观配置。 */
@@ -312,7 +316,7 @@ function isHttpURL(value: string): boolean {
  * @param props 返回对话及同步回调，以及工作区持有的项目摘要和技能缓存。
  * @returns 设置页面。
  */
-export function SettingsDialog({ initialSection = "models", titlebarTarget, onClose, onProvidersChange, appearance, effectiveTheme, onAppearanceChange, projects, onReloadProjects, skillsByScope, onSkillsChange }: SettingsDialogProps) {
+export function SettingsDialog({ initialSection = "models", titlebarTarget, onClose, onProvidersChange, appearance, effectiveTheme, onAppearanceChange, projects, onReloadProjects, skillsByScope, onSkillsChange, onSessionRestored }: SettingsDialogProps) {
   const [section, setSection] = useState(initialSection)
   const dialogRef = useRef<HTMLElement>(null)
   const [navigationOpen, setNavigationOpen] = useState(false)
@@ -645,6 +649,7 @@ export function SettingsDialog({ initialSection = "models", titlebarTarget, onCl
         {section === "mxc" && <MxcSettings onBusyChange={handleCreatingChange} onNotify={notify} />}
         {section === "search" && <section className="settings-dialog-content" aria-label="搜索服务设置"><WebSearchSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
         {section === "mcp" && <section className="settings-dialog-content" aria-label="MCP 设置"><McpSettings onBusyChange={handleCreatingChange} onNotify={notify} /></section>}
+        {section === "archives" && <ArchivedSessionsSettings onRestored={onSessionRestored} />}
         {section === "skills" && <section className="settings-dialog-content" aria-label="技能设置"><SkillSettings projects={projects} onReloadProjects={onReloadProjects} skillsByScope={skillsByScope} onSkillsChange={onSkillsChange} onBusyChange={handleCreatingChange} /></section>}
         {toast && <div key={toast.id} className="settings-toast" data-tone={toast.tone} role={toast.tone === "error" ? "alert" : "status"} aria-live={toast.tone === "error" ? "assertive" : "polite"}>
           {toast.tone === "error" ? <IconAlertCircle size={15} stroke={2} aria-hidden="true" /> : <IconCheck size={15} stroke={2} aria-hidden="true" />}

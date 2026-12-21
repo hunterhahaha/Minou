@@ -269,6 +269,9 @@ async function testRegistersIpcAndWindowLifecycle(): Promise<void> {
     assert.equal(adapterFactoryCalls, 0)
     assert.equal(skillReads, 0, "注册 Skill IPC 不主动读取列表")
     assert.deepEqual([...fixture.ipcMain.handlers.keys()], [
+      SESSION_IPC_CHANNELS.archiveSession,
+      SESSION_IPC_CHANNELS.restoreSession,
+      SESSION_IPC_CHANNELS.listArchivedSessions,
       SESSION_IPC_CHANNELS.startNewSession,
       START_TEAM_SESSION_CHANNEL,
       TEAM_SESSION_CHANNELS.list,
@@ -430,6 +433,20 @@ async function testCreatesProjectSessionRuntime(): Promise<void> {
     assert.equal(forwarded.some((event) => event.type === "turn/start"), true)
     assert.equal(forwarded.some((event) => event.type === "turn/end"), true)
     assert.deepEqual(failures, [])
+
+    const sessionArgs = [PROJECT_ID, response.sessionId] as const
+    const history = await fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.getSessionData, ...sessionArgs)
+    await fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.archiveSession, ...sessionArgs)
+    await assert.rejects(fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.getSessionData, ...sessionArgs), /恢复已归档/)
+    await assert.rejects(fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.exportSessionMarkdown, ...sessionArgs), /恢复已归档/)
+    const archived = await fixture.ipcMain.invoke<{ sessionId: string }[]>(SESSION_IPC_CHANNELS.listArchivedSessions)
+    assert.deepEqual(archived.map((session) => session.sessionId), [response.sessionId])
+    await fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.restoreSession, ...sessionArgs)
+    assert.deepEqual(await fixture.ipcMain.invoke(SESSION_IPC_CHANNELS.listArchivedSessions), [])
+    assert.deepEqual(
+      (await fixture.ipcMain.invoke<{ events: unknown }>(SESSION_IPC_CHANNELS.getSessionData, ...sessionArgs)).events,
+      (history as { events: unknown }).events,
+    )
   })
 }
 

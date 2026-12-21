@@ -18,7 +18,8 @@ import { INITIAL_SESSION_NAME, updateSessionMetaNameIfDefault } from "../../runt
 import { SESSION_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS, TEAM_WAKEUP_CHANNELS } from "../preload/session-api.ts"
 import type { SessionControl, SessionData, SessionKind, SessionSummary, SessionUpdate } from "../preload/session-api.ts"
 import type { ConfigFilePaths } from "./config-files.ts"
-import { reconcileWorkspaceSessions } from "./workspace-store.ts"
+import { isSessionArchived, listArchivedSessionIds, updateSessionStatus } from "../../runtime/session/src/session-status.ts"
+import { readDefaultWorkspace, readProjectWorkspace, reconcileWorkspaceSessions } from "./workspace-store.ts"
 import { validateMessageFileReferences } from "./file-explorer-ipc.ts"
 
 /** 首个待发片段开始的桌面推送窗口，单位为毫秒。 */
@@ -383,6 +384,16 @@ export function registerSessionIpcHandlers(
   }
 
   /**
+   * 拒绝访问已归档的会话。
+   * @param projectId 所属项目。
+   * @param sessionId 会话身份。
+   * @throws Error 会话已归档或数据库不可读取时抛出。
+   */
+  function requireNormalSession(projectId: ProjectId, sessionId: string): void {
+    if (eventsPath && isSessionArchived(eventsPath, projectId, sessionId)) throw new Error("请先在设置中恢复已归档的对话")
+  }
+
+  /**
    * 激活已持久化的可消费队列，等待现有实例收尾时由其回调再次检查。
    * @param projectId 所属 Project。
    * @param sessionId 目标 Session。
@@ -391,7 +402,7 @@ export function registerSessionIpcHandlers(
     if (exiting || eventsPath === undefined) return
     const key = keyOf(projectId, sessionId)
     void serial(key, async () => {
-      if (exiting || activeSessions.has(key) || new SessionMessageQueue(eventsPath, projectId, sessionId).read(true).length === 0) return
+      if (exiting || activeSessions.has(key) || isSessionArchived(eventsPath, projectId, sessionId) || new SessionMessageQueue(eventsPath, projectId, sessionId).read(true).length === 0) return
       const identity = team?.store.identity(projectId, sessionId)
       if (identity?.role === "member" || (identity && !team?.acquire(identity))) return
       let runtime: SessionRuntime | undefined
@@ -435,6 +446,7 @@ export function registerSessionIpcHandlers(
    * @returns 操作结果；临时实例始终关闭。
    */
   async function withRuntime<T>(projectId: ProjectId, sessionId: string, action: (runtime: SessionRuntime) => Promise<T>): Promise<T> {
+    requireNormalSession(projectId, sessionId)
     const active = activeSessions.get(keyOf(projectId, sessionId))
     if (active) return action(active)
     const runtime = createRuntime(projectId, sessionId)
@@ -526,6 +538,37 @@ export function registerSessionIpcHandlers(
       }
     })
   }
+  if (eventsPath && paths) {
+    for (const [channel, status] of [
+      [SESSION_IPC_CHANNELS.archiveSession, "archived"],
+      [SESSION_IPC_CHANNELS.restoreSession, "normal"],
+    ] as const) {
+      ipcMain.handle(channel, (_event, rawProjectId, rawSessionId) => {
+        const projectId = requireProjectId(rawProjectId), sessionId = requireSessionId(rawSessionId)
+        const key = keyOf(projectId, sessionId)
+        return serial(key, async () => {
+          if (status === "archived" && activeSessions.has(key)) throw new Error("请先等待对话运行结束")
+          updateSessionStatus(eventsPath, projectId, sessionId, status)
+          if (status === "normal") {
+            kick(projectId, sessionId)
+            team?.resumeArchivedTeam(projectId, sessionId)
+          }
+        })
+      })
+    }
+    ipcMain.handle(SESSION_IPC_CHANNELS.listArchivedSessions, () => {
+      return [...listArchivedSessionIds(eventsPath)].flatMap(([projectId, ids]) => {
+        reconcileWorkspaceSessions(paths, projectId)
+        const workspace = projectId === "default" ? readDefaultWorkspace(paths.workspaceDatabasePath)
+          : readProjectWorkspace(paths.workspaceDatabasePath, projectId)
+        return workspace.sessions.filter((session) => ids.has(session.id)).map((session) => ({
+          projectId, sessionId: session.id, name: session.name, updatedAt: session.updatedAt,
+          kind: team?.store.identity(projectId, session.id)?.role === "router" ? "router" : "ordinary",
+        }))
+      })
+    })
+  }
+
   ipcMain.handle(SESSION_IPC_CHANNELS.startNewSession, (_event, projectId, input) => start(projectId, input))
   if (team) {
     ipcMain.handle(START_TEAM_SESSION_CHANNEL, (_event, projectId, input) => start(projectId, input, team))
@@ -536,6 +579,7 @@ export function registerSessionIpcHandlers(
      * @throws Error 当会话不是 Router 时。
      */
     const requireRouter = (projectId: ProjectId, routerId: unknown): TeamIdentity => {
+      requireNormalSession(projectId, requireSessionId(routerId))
       const identity = team.store.identity(projectId, requireSessionId(routerId))
       if (identity?.role !== "router") throw new Error("团队 Router 不存在")
       return identity
@@ -582,6 +626,7 @@ export function registerSessionIpcHandlers(
     const rawMessage = requireContinueSessionInput(rawInput)
     const key = keyOf(projectId, sessionId)
     return serial(key, async () => {
+      requireNormalSession(projectId, sessionId)
       const identity = team?.store.identity(projectId, sessionId)
       if (identity?.role === "member") throw new Error("Team Session 任务由所属 Router 派发")
       if (identity?.role === "router") requireRouterPage(event, identity)
@@ -678,6 +723,7 @@ export function registerSessionIpcHandlers(
     const projectId = requireProjectId(rawProjectId), sessionId = requireSessionId(rawSessionId)
     const key = keyOf(projectId, sessionId)
     return serial(key, async () => {
+      requireNormalSession(projectId, sessionId)
       const active = activeSessions.get(key)
       const runtime = active ?? createRuntime(projectId, sessionId)
       try {

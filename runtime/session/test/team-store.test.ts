@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
+import { isSessionArchived, listArchivedSessionIds, updateSessionStatus } from "../src/session-status.ts"
 import { Worker } from "node:worker_threads"
 import { createFileSessionEventLog, initializeSessionEventDatabase } from "../src/event-log.ts"
 import type { ToolResultEventInput, UserMessageContent, UserMessageEventInput } from "../src/events.ts"
@@ -132,6 +133,39 @@ async function main(): Promise<void> {
     function member(parent: TeamIdentity, name: string, description = "核对协作结果"): TeamIdentity {
       const id = store.createMember(parent, { name, description, identityPrompt: `你负责 ${name}` }, SETTINGS)
       return store.identity(parent.projectId, id)!
+    }
+
+    const archiveRouter = router("archive")
+    const archiveMember = member(archiveRouter, "归档成员")
+    const secondMember = member(archiveRouter, "第二成员")
+    const { projectId, sessionId } = archiveRouter
+    assert.equal(withSessionDatabase(path, (db) => db.prepare(
+      "SELECT count(*) AS count FROM session_status WHERE status = 'normal'",
+    ).get()?.count), 3)
+    assert.throws(() => updateSessionStatus(path, projectId, archiveMember.sessionId, "archived"), /所属 Router/)
+    assert.equal(store.transitionStatus(archiveMember, "idle", { status: "running" }), true)
+    assert.throws(() => updateSessionStatus(path, projectId, sessionId, "archived"), /正在运行/)
+    store.transitionStatus(archiveMember, "running", { status: "idle" })
+
+    withSessionDatabase(path, (db) => db.exec(`CREATE TRIGGER archive_test_failure
+      BEFORE UPDATE ON session_status WHEN NEW.session_id = '${secondMember.sessionId}'
+      BEGIN SELECT RAISE(ABORT, 'simulated archive failure'); END`))
+    assert.throws(() => updateSessionStatus(path, projectId, sessionId, "archived"), /simulated archive failure/)
+    for (const identity of [archiveRouter, archiveMember, secondMember]) {
+      assert.equal(isSessionArchived(path, projectId, identity.sessionId), false)
+    }
+    withSessionDatabase(path, (db) => db.exec("DROP TRIGGER archive_test_failure"))
+
+    updateSessionStatus(path, projectId, sessionId, "archived")
+    assert.deepEqual([...listArchivedSessionIds(path).get(projectId)!], [sessionId])
+    for (const identity of [archiveRouter, archiveMember, secondMember]) {
+      assert.equal(isSessionArchived(path, projectId, identity.sessionId), true)
+      assert.equal(store.transitionStatus(identity, "idle", { status: "running" }), false)
+    }
+    updateSessionStatus(path, projectId, sessionId, "normal")
+    assert.equal(listArchivedSessionIds(path).size, 0)
+    for (const identity of [archiveRouter, archiveMember, secondMember]) {
+      assert.equal(isSessionArchived(path, projectId, identity.sessionId), false)
     }
 
     /** 读取指定会话的行身份，不提前消费未读。 */

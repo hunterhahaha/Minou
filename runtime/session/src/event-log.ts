@@ -11,6 +11,7 @@ import { isAbsolute, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { MESSAGE_QUEUE_SCHEMA, sessionTransaction } from "./message-queue.ts"
 import { TEAM_SCHEMA } from "./team-store.ts"
+import { registerSessionStatus, SESSION_STATUS_SCHEMA } from "./session-status.ts"
 import { TEAM_META_SCHEMA } from "./meta-store.ts"
 import { requireProjectId } from "./project-id.ts"
 
@@ -163,7 +164,7 @@ export async function initializeSessionEventDatabase(databasePath: string, deskt
   try {
     withDatabase(path, (db) => {
       db.exec(CREATE_EVENTS_TABLE)
-      if (desktop) db.exec(CREATE_TEAM_EVENTS_TABLE + ";" + MESSAGE_QUEUE_SCHEMA + TEAM_SCHEMA + TEAM_META_SCHEMA)
+      if (desktop) db.exec(CREATE_TEAM_EVENTS_TABLE + ";" + MESSAGE_QUEUE_SCHEMA + TEAM_SCHEMA + TEAM_META_SCHEMA + ";" + SESSION_STATUS_SCHEMA)
     })
   } catch (error) {
     throw new Error(`无法初始化 Session Event Log 数据库：${path}`, { cause: error })
@@ -294,7 +295,10 @@ export function createFileSessionEventLog(options: FileSessionEventLogOptions): 
       }
       return withDatabase(databasePath, (db) => sessionTransaction(db, () => {
         db.exec(options.team ? CREATE_TEAM_EVENTS_TABLE : CREATE_EVENTS_TABLE)
-        if (options.desktop) db.exec(MESSAGE_QUEUE_SCHEMA)
+        if (options.desktop) {
+          db.exec(MESSAGE_QUEUE_SCHEMA + SESSION_STATUS_SCHEMA)
+          registerSessionStatus(db, options.projectGroupId, options.sessionId)
+        }
         const written = writeTurnBatch(db, inputs, context, queuedMessageId)
         onCommit?.(db)
         return written
