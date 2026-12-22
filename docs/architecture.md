@@ -220,6 +220,8 @@ flowchart TD
   Refresh --> UI
 ```
 
+桌面与 CLI 共用工具执行入口。内置工具校验拒绝调用后，执行入口根据公开输入 Schema 补充英文错误路径和约束说明，包括未知字段、必填字段、类型和范围。无法由 Schema 表达的组合约束由工具校验器返回英文原因。动态 MCP 工具使用 MCP 管理器现有的 Schema 检查，在审批前及实际发送前保留检查器的错误详情。参数错误继续使用 `INVALID_TOOL_ARGUMENTS` 回填模型。
+
 ## CLI 独立调用
 
 [main.ts](../src/cli/main.ts) 直接装配配置、Adapter、工具、MCP、Skill、Memory 和独立事件日志，调用相同的 `runAgentLoop()`。它不创建桌面 SessionRuntime，也不注册 Electron IPC。首次 run 分配内部 UUID，日志位于 `logs/cli/<session-id>/`。

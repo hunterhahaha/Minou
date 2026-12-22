@@ -70,19 +70,19 @@ export function registerFileTools(
   const permissionFields = dependencies.sandbox === undefined ? {} : executionPermissionProperties
   registerTool(tools, renders, {
     kind: "builtin", definition: definition("glob", "Find files matching a glob pattern within an absolute directory.",
-      { ...permissionFields, pattern: { type: "string" }, path: { type: "string" }, limit: { type: "integer" } }, ["pattern", "path"]),
+      { ...permissionFields, pattern: { type: "string", minLength: 1 }, path: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 500 } }, ["pattern", "path"]),
     validateArguments: (value) => validateFileExecution(value, dependencies, validateGlob),
     execute: (input, context) => executeGlob(input, context, dependencies), render: renderGlob,
   })
   registerTool(tools, renders, {
     kind: "builtin", definition: definition("grep", "Search file contents by regex or literal text within an absolute file or directory.",
-      { ...permissionFields, pattern: { type: "string" }, path: { type: "string" }, include: { type: "string" }, literal: { type: "boolean" }, ignoreCase: { type: "boolean" }, context: { type: "integer" }, limit: { type: "integer" } }, ["pattern", "path"]),
+      { ...permissionFields, pattern: { type: "string", minLength: 1 }, path: { type: "string" }, include: { type: "string" }, literal: { type: "boolean" }, ignoreCase: { type: "boolean" }, context: { type: "integer", minimum: 0, maximum: 20 }, limit: { type: "integer", minimum: 1, maximum: 500 } }, ["pattern", "path"]),
     validateArguments: (value) => validateFileExecution(value, dependencies, validateGrep),
     execute: (input, context) => executeGrep(input, context, dependencies), render: renderGrep,
   })
   registerTool(tools, renders, {
     kind: "builtin", definition: definition("read", "Read a known text file by absolute path and line range. Resume a long line with the offset and column returned in the result.",
-      { ...permissionFields, path: { type: "string" }, offset: { type: "integer" }, column: { type: "integer" }, limit: { type: "integer" } }, ["path"]),
+      { ...permissionFields, path: { type: "string" }, offset: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, column: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: "integer", minimum: 1, maximum: 2000 } }, ["path"]),
     validateArguments: (value) => validateFileExecution(value, dependencies, validateRead),
     execute: (input, context) => executeRead(input, context, dependencies), render: renderRead,
   })
@@ -94,7 +94,7 @@ export function registerFileTools(
   })
   registerTool(tools, renders, {
     kind: "builtin", definition: definition("edit", "Read the target file first. Replace one exact, uniquely matching oldText in an existing UTF-8 text file; expand oldText when ambiguous.",
-      { ...permissionFields, path: { type: "string" }, oldText: { type: "string" }, newText: { type: "string" } }, ["path", "oldText", "newText"]),
+      { ...permissionFields, path: { type: "string" }, oldText: { type: "string", minLength: 1 }, newText: { type: "string" } }, ["path", "oldText", "newText"]),
     validateArguments: (value) => validateFileExecution(value, dependencies, validateEdit),
     execute: (input, context) => executeEdit(input, context, dependencies), render: renderEdit,
   })
@@ -134,7 +134,7 @@ function validateFileExecution<T extends object>(
   const checked = validate(value)
   if (!checked.success || deps.sandbox === undefined) return checked
   const execution = isPlainRecord(value) && readExecutionPermission(value)
-  return execution ? { success: true, data: { ...checked.data, execution } } : invalid("执行模式或临时权限无效")
+  return execution ? { success: true, data: { ...checked.data, execution } } : invalid("permissions is required when mode is temporary and is only allowed in that mode.")
 }
 
 /**
@@ -153,7 +153,7 @@ function positiveInt(value: unknown, maximum: number): boolean {
  * @returns glob 业务参数。
  */
 function validateGlob(value: unknown): ToolArgumentValidation<GlobInput> {
-  if (!isPlainRecord(value) || typeof value.pattern !== "string" || value.pattern.length === 0 || typeof value.path !== "string" || (value.limit !== undefined && !positiveInt(value.limit, 500))) return invalid("glob 需要 pattern、目录 path，limit 须为 1–500")
+  if (!isPlainRecord(value) || typeof value.pattern !== "string" || value.pattern.length === 0 || typeof value.path !== "string" || (value.limit !== undefined && !positiveInt(value.limit, 500))) return invalid("pattern and path must be strings, and limit must be an integer from 1 to 500.")
   return { success: true, data: { pattern: value.pattern, path: value.path, ...(value.limit === undefined ? {} : { limit: value.limit as number }) } }
 }
 
@@ -163,7 +163,7 @@ function validateGlob(value: unknown): ToolArgumentValidation<GlobInput> {
  * @returns grep 业务参数。
  */
 function validateGrep(value: unknown): ToolArgumentValidation<GrepInput> {
-  if (!isPlainRecord(value) || typeof value.pattern !== "string" || value.pattern.length === 0 || typeof value.path !== "string" || (value.include !== undefined && typeof value.include !== "string") || (value.literal !== undefined && typeof value.literal !== "boolean") || (value.ignoreCase !== undefined && typeof value.ignoreCase !== "boolean") || (value.context !== undefined && (!Number.isInteger(value.context) || (value.context as number) < 0 || (value.context as number) > 20)) || (value.limit !== undefined && !positiveInt(value.limit, 500))) return invalid("grep 参数无效：context 须为 0–20，limit 须为 1–500")
+  if (!isPlainRecord(value) || typeof value.pattern !== "string" || value.pattern.length === 0 || typeof value.path !== "string" || (value.include !== undefined && typeof value.include !== "string") || (value.literal !== undefined && typeof value.literal !== "boolean") || (value.ignoreCase !== undefined && typeof value.ignoreCase !== "boolean") || (value.context !== undefined && (!Number.isInteger(value.context) || (value.context as number) < 0 || (value.context as number) > 20)) || (value.limit !== undefined && !positiveInt(value.limit, 500))) return invalid("context must be an integer from 0 to 20, and limit must be an integer from 1 to 500.")
   return { success: true, data: value as unknown as GrepInput }
 }
 
@@ -173,7 +173,7 @@ function validateGrep(value: unknown): ToolArgumentValidation<GrepInput> {
  * @returns read 业务参数。
  */
 function validateRead(value: unknown): ToolArgumentValidation<ReadInput> {
-  if (!isPlainRecord(value) || typeof value.path !== "string" || (value.offset !== undefined && !positiveInt(value.offset, Number.MAX_SAFE_INTEGER)) || (value.column !== undefined && !positiveInt(value.column, Number.MAX_SAFE_INTEGER)) || (value.limit !== undefined && !positiveInt(value.limit, 2000))) return invalid("read 需要文件 path，offset 和 column 须为正整数，limit 须为 1–2000")
+  if (!isPlainRecord(value) || typeof value.path !== "string" || (value.offset !== undefined && !positiveInt(value.offset, Number.MAX_SAFE_INTEGER)) || (value.column !== undefined && !positiveInt(value.column, Number.MAX_SAFE_INTEGER)) || (value.limit !== undefined && !positiveInt(value.limit, 2000))) return invalid("path must be a string, offset and column must be positive safe integers, and limit must be an integer from 1 to 2000.")
   return { success: true, data: value as unknown as ReadInput }
 }
 
@@ -183,7 +183,7 @@ function validateRead(value: unknown): ToolArgumentValidation<ReadInput> {
  * @returns write 业务参数。
  */
 function validateWrite(value: unknown): ToolArgumentValidation<WriteInput> {
-  if (!isPlainRecord(value) || typeof value.path !== "string" || typeof value.content !== "string") return invalid("write 需要文件 path 和字符串 content")
+  if (!isPlainRecord(value) || typeof value.path !== "string" || typeof value.content !== "string") return invalid("path and content must be strings.")
   return { success: true, data: { path: value.path, content: value.content } }
 }
 
@@ -193,7 +193,7 @@ function validateWrite(value: unknown): ToolArgumentValidation<WriteInput> {
  * @returns edit 业务参数。
  */
 function validateEdit(value: unknown): ToolArgumentValidation<EditInput> {
-  if (!isPlainRecord(value) || typeof value.path !== "string" || typeof value.oldText !== "string" || value.oldText.length === 0 || typeof value.newText !== "string") return invalid("edit 需要文件 path、非空 oldText 和字符串 newText")
+  if (!isPlainRecord(value) || typeof value.path !== "string" || typeof value.oldText !== "string" || value.oldText.length === 0 || typeof value.newText !== "string") return invalid("path and newText must be strings, and oldText must be a nonempty string.")
   return { success: true, data: { path: value.path, oldText: value.oldText, newText: value.newText } }
 }
 
@@ -223,7 +223,7 @@ async function authorizedPath<T extends object>(
   }
   if (dependencies.sandbox !== undefined) {
     const execution = (context.validatedArguments as { execution?: ExecutionPermission }).execution
-    if (!execution) throw coded("INVALID_TOOL_ARGUMENTS", "文件执行模式无效")
+    if (!execution) throw coded("INVALID_TOOL_ARGUMENTS", "mode: Validated execution mode is missing.")
     const { execution: _mode, ...operation } = context.validatedArguments as { execution?: ExecutionPermission }
     if (execution.mode === "unrestricted") {
       await authorizeUnrestricted(name, { ...operation, path }, context)

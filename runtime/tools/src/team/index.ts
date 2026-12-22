@@ -122,7 +122,7 @@ const TEAM_TOOLS = {
     inputSchema: objectSchema({}),
     validate: (input) => hasOnly(input, [])
       ? { success: true, data: { tool: "team_member_list" } }
-      : invalid("team_member_list 不接受业务参数"),
+      : invalid("This tool accepts no arguments."),
   },
 } satisfies Record<TeamToolName, {
   roles: readonly TeamToolRole[]
@@ -188,7 +188,7 @@ function validateList(input: unknown): ToolArgumentValidation<TeamToolInput> {
       (input.status !== undefined && (!isChoice(input.status, TASK_STATUSES) || input.type === "notification")) ||
       (input.direction !== undefined && !isChoice(input.direction, DIRECTIONS)) ||
       (input.offset !== undefined && !safeId(input.offset))) {
-    return invalid("issue_list 筛选或分页参数无效，仅查 notification 时不能指定 status")
+    return invalid("status cannot be supplied when type is notification.")
   }
   return { success: true, data: {
     tool: "issue_list", type: input.type, publisher: input.publisher?.trim(), related: input.related?.trim(),
@@ -202,12 +202,15 @@ function validateList(input: unknown): ToolArgumentValidation<TeamToolInput> {
  * @returns 已检查的请求或整批参数错误。
  */
 function validateRead(input: unknown): ToolArgumentValidation<TeamToolInput> {
-  const error = "ids 需要一个非负安全整数或含 1 至 5 个非负安全整数的数组"
+  const error = "ids must be a nonnegative safe integer or an array of 1 to 5 nonnegative safe integers."
   if (!hasOnly(input, ["ids"])) return invalid(error)
   if (safeId(input.ids)) return { success: true, data: { tool: "issue_read", ids: [input.ids] } }
   if (!Array.isArray(input.ids) || input.ids.length < 1 || input.ids.length > DETAIL_LIMIT) return invalid(error)
-  const ids: unknown[] = Array.from(input.ids)
-  if (!ids.every(safeId)) return invalid(error)
+  const ids: number[] = []
+  for (const [index, id] of input.ids.entries()) {
+    if (!safeId(id)) return invalid(`ids[${index}] must be a nonnegative safe integer.`)
+    ids.push(id)
+  }
   return { success: true, data: { tool: "issue_read", ids } }
 }
 
@@ -218,7 +221,7 @@ function validateRead(input: unknown): ToolArgumentValidation<TeamToolInput> {
  */
 function validateIssueCreate(input: unknown): ToolArgumentValidation<TeamToolInput> {
   if (!isPlainRecord(input) || !nonblank(input.title) || !nonblank(input.content)) {
-    return invalid("issue_create 需要非空白的 title 和 content")
+    return invalid("title and content must be nonblank strings.")
   }
   const text = { title: input.title, content: input.content }
   if (input.type === "task" && hasOnly(input, Object.keys(TASK_PUBLICATION)) &&
@@ -243,7 +246,7 @@ function validateIssueCreate(input: unknown): ToolArgumentValidation<TeamToolInp
       tool: "issue_create", type: input.type, ...text, taskId: input.taskId, submissionId: input.submissionId,
     } }
   }
-  return invalid("issue_create 参数与类型不匹配。task 可选 assignee/priority，notification 需 mentions，submission 需 taskId，rejection/acceptance 需 taskId 和 submissionId")
+  return invalid("Arguments do not match type. task accepts assignee and priority, notification requires mentions, submission requires taskId, and rejection or acceptance requires taskId and submissionId.")
 }
 
 /**
@@ -255,7 +258,7 @@ function validateUpdate(input: unknown): ToolArgumentValidation<TeamToolInput> {
   if (hasOnly(input, ["taskId", "status"]) && safeId(input.taskId) && isChoice(input.status, MEMBER_TARGETS)) {
     return { success: true, data: { tool: "issue_update_task", taskId: input.taskId, status: input.status } }
   }
-  return invalid("issue_update_task 需要有效的 taskId 和 todo 或 in_progress")
+  return invalid("taskId must be a nonnegative safe integer and status must be todo or in_progress.")
 }
 
 /**
@@ -277,7 +280,7 @@ function validateManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
       } }
     }
   }
-  return invalid("issue_manage_task 需要有效的 taskId，改派须指定 assignee，set_status 仅支持 todo 或 closed")
+  return invalid("taskId must be a nonnegative safe integer. action reassign requires assignee. action set_status requires status todo or closed.")
 }
 
 /**
@@ -287,17 +290,17 @@ function validateManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
  */
 function validateMemberManage(input: unknown): ToolArgumentValidation<TeamToolInput> {
   if (!isPlainRecord(input) || !isTeamMemberName(input.name)) {
-    return invalid("team_member_manage 需要有效的成员 name")
+    return invalid("name must be a valid team member name.")
   }
   if (input.action === "close" && hasOnly(input, Object.keys(MEMBER_CLOSE))) {
     return { success: true, data: { tool: "team_member_manage", action: "close", name: input.name.trim() } }
   }
   if (input.action !== "create" || !hasOnly(input, Object.keys(MEMBER_CREATE)) ||
       !nonblank(input.description) || typeof input.identityPrompt !== "string") {
-    return invalid("team_member_manage 的 close 仅接受 name，create 还需要非空白 description 和字符串 identityPrompt")
+    return invalid("action close accepts name. action create also requires a nonblank description and a string identityPrompt.")
   }
   if (Array.from(input.description).length > DESCRIPTION_CODE_POINTS) {
-    return invalid("description 不能超过 " + DESCRIPTION_CODE_POINTS + " 个 Unicode 码点")
+    return invalid("description must not exceed " + DESCRIPTION_CODE_POINTS + " Unicode code points.")
   }
   return { success: true, data: {
     tool: "team_member_manage", action: "create", name: input.name.trim(), description: input.description, identityPrompt: input.identityPrompt,
@@ -324,7 +327,7 @@ async function execute(input: TeamToolInput, context: ToolCallContext): Promise<
     budgets.push(["identityPrompt", input.identityPrompt, IDENTITY_TOKENS])
   }
   for (const [field, text, limit] of budgets) {
-    if (port.estimateTokens(text) > limit) return invalid(field + " 不能超过 " + limit + " token").error
+    if (port.estimateTokens(text) > limit) return invalid(field + " must not exceed " + limit + " tokens.").error
   }
   return port.execute(input, context.signal)
 }

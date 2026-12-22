@@ -12,19 +12,20 @@ export function validateAskUser(input: Record<string, unknown>): ToolArgumentVal
     success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message },
   })
   const { question, options, multiple } = input
-  if (typeof question !== "string" || !question.trim()) return invalid("question 必须是非空文本")
-  if (multiple !== undefined && typeof multiple !== "boolean") return invalid("multiple 必须是布尔值")
+  if (typeof question !== "string" || !question.trim()) return invalid("question must be a nonblank string.")
+  if (multiple !== undefined && typeof multiple !== "boolean") return invalid("multiple must be a boolean.")
   const data: AskUserParams = { question: question.trim(), multiple: multiple ?? false }
   if (options !== undefined) {
-    if (!Array.isArray(options) || options.length < 2 || options.length > 4) return invalid("options 必须包含 2～4 个选项")
+    if (!Array.isArray(options) || options.length < 2 || options.length > 4) return invalid("options must contain 2 to 4 items.")
     data.options = []
-    for (const option of options) {
-      if (!isPlainRecord(option) || typeof option.label !== "string" || !option.label.trim() ||
-          (option.description !== undefined && typeof option.description !== "string")) {
-        return invalid("选项须有非空 label，且 description 须为文本")
+    for (const [index, option] of options.entries()) {
+      if (!isPlainRecord(option)) return invalid(`options[${index}] must be an object.`)
+      if (typeof option.label !== "string" || !option.label.trim()) return invalid(`options[${index}].label must be a nonblank string.`)
+      if (option.description !== undefined && typeof option.description !== "string") {
+        return invalid(`options[${index}].description must be a string.`)
       }
       const label = option.label.trim()
-      if (data.options.some((item) => item.label === label)) return invalid("选项标签必须唯一")
+      if (data.options.some((item) => item.label === label)) return invalid(`options[${index}].label must be unique.`)
       data.options.push({ label, ...(option.description !== undefined && { description: option.description }) })
     }
   }

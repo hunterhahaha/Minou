@@ -39,7 +39,7 @@ export function registerWebSearchTool(tools: ToolRegistry, renders: RenderRegist
  */
 function validateInput(input: unknown): ToolArgumentValidation<WebSearchInput> {
   if (!isPlainRecord(input) || Object.keys(input).some((key) => key !== "query") || typeof input.query !== "string" || input.query.trim() === "") {
-    return { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "web_search 只接受非空白字符串 query。" } }
+    return { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "query must be a nonblank string." } }
   }
   return { success: true, data: { query: input.query } }
 }

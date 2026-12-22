@@ -40,5 +40,5 @@ function validateInput(input: unknown): ToolArgumentValidation<WebFetchInput> {
       if (url.protocol === "http:" || url.protocol === "https:") return { success: true, data: { url: input.url } }
     } catch { /* 无效 URL 统一作为工具参数错误返回。 */ }
   }
-  return { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "web_fetch 只接受一个有效的绝对 HTTP/HTTPS URL 字符串 url。" } }
+  return { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "url must be a valid absolute HTTP or HTTPS URL." } }
 }

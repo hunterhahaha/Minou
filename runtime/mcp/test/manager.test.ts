@@ -89,6 +89,13 @@ async function testHTTP(): Promise<void> {
     assert.equal(approvals, 4)
     mode = "full-access"
     const before = fixture.state.calls.length
+    const invalidArgs = await execute(names[0], { value: 42 }, context)
+    assert.equal(invalidArgs.status, "error")
+    if (invalidArgs.status === "error") {
+      assert.equal(invalidArgs.error.code, "INVALID_TOOL_ARGUMENTS")
+      assert.match(invalidArgs.error.message, /value must be string/)
+    }
+    assert.equal(fixture.state.calls.length, before)
     const cancelled = new AbortController(); cancelled.abort()
     assert.equal((await execute(names[0], { value: "ok" }, { ...context, signal: cancelled.signal })).status, "error")
     assert.equal(fixture.state.calls.length, before)

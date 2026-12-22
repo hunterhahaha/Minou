@@ -22,7 +22,7 @@ export function registerUpdatePlanTool(tools: ToolRegistry, renders: RenderRegis
             items: {
               type: "object",
               properties: {
-                step: { type: "string", minLength: 1 },
+                step: { type: "string", pattern: "\\S" },
                 status: { type: "string", enum: [...PLAN_STEP_STATUSES] },
               },
               required: ["step", "status"],
@@ -39,7 +39,7 @@ export function registerUpdatePlanTool(tools: ToolRegistry, renders: RenderRegis
       : { success: false, error: {
         source: "tool",
         code: "INVALID_TOOL_ARGUMENTS",
-        message: "plan 必须是由非空 step 和有效 status 组成的数组，且最多一项可为 in_progress。",
+        message: "plan: At most one step can have status in_progress.",
       } },
     execute: async ({ plan }) => plan.length === 0 ? "Plan cleared." : "Plan updated.",
     render: (result) => typeof result === "string"

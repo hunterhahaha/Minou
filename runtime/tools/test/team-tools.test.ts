@@ -199,6 +199,10 @@ async function main(): Promise<void> {
   ]
   const beforeRejections = calls.length
   const beforeEstimates = estimates.length
+  assert.match(modelText(await run("issue_create", { ...issueText, type: "submission" }, router)),
+    /required property 'taskId'/)
+  assert.match(modelText(await run("issue_create", { ...issueText, type: "submission", taskId: 0, mentions: [] }, router)),
+    /Unknown argument .*mentions/)
   for (const [name, args] of validArgs) {
     for (const context of [ordinary, router, worker]) {
       if (teamAllowsTool(name, context.teamRuntime?.role)) continue

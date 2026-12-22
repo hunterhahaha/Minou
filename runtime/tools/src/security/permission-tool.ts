@@ -26,7 +26,7 @@ export function registerPermissionTool(tools: ToolRegistry, renders: RenderRegis
       inputSchema: permissionRequestSchema,
     },
     validateArguments: (value) => isPermissionRequest(value) ? { success: true, data: value } :
-      { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "需要提供 path.read、path.write 和 network" } },
+      { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "path.read and path.write must be arrays of strings, and network must be a boolean." } },
     execute: async (input, context): Promise<PermissionRequestResult | AppError> => {
       try {
         const { approved, rejected } = await reviewPermissions("request_permissions", input, "persistent", context)

@@ -687,10 +687,15 @@ router.MODEL_ADAPTER_REGISTRY = {
     const pidPath = join(root, "shell-pid.txt")
     const fullAccessPath = join(root, "full-access-shell.txt")
     const fullAccessShell = await run(["--sandbox-mode", "full-access"], (_body, attempt, response) =>
-      attempt === 1 ? reply(response, [{ name: "shell", args: { command: windows
-        ? `Set-Content -LiteralPath '${fullAccessPath.replaceAll("'", "''")}' -Value cli-full-access`
-        : `echo cli-full-access > '${fullAccessPath}'`, yieldTimeMs: 5000 } }], "") : reply(response))
+      attempt === 1 ? reply(response, [
+        { name: "shell", args: { command: "cd /app && python3", yield_time_ms: 30000 } },
+        { name: "shell", args: { command: windows
+          ? `Set-Content -LiteralPath '${fullAccessPath.replaceAll("'", "''")}' -Value cli-full-access`
+          : `echo cli-full-access > '${fullAccessPath}'`, yieldTimeMs: 5000 } },
+      ], "") : reply(response))
     assert.equal(fullAccessShell.code, 0, fullAccessShell.stderr)
+    assert.ok(fullAccessShell.requests[1].messages.some(message =>
+      /INVALID_TOOL_ARGUMENTS: Unknown argument .*yield_time_ms.*Use "yieldTimeMs" instead/.test(message.content)))
     assert.equal((await readFile(fullAccessPath, "utf8")).trim(), "cli-full-access")
     assert.ok(!fullAccessShell.events.some(event => event.type === "approval/request" || event.type === "approval/result"))
     const shellTimeout = await run(["--timeout", "2", "--auto-approve-groups", "shell"], (_body, _attempt, response) =>

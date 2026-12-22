@@ -36,7 +36,7 @@ export function registerSkillTools(tools: ToolRegistry, renders: RenderRegistry,
     },
     validateArguments: (value): ToolArgumentValidation<SkillLoadInput> => isPlainRecord(value) && Object.keys(value).length === 1 && typeof value.name === "string" && value.name.trim() !== ""
       ? { success: true, data: { name: value.name } }
-      : { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "skill_load 需要非空 name，且不接受其他业务参数。" } },
+      : { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "name must be a nonblank string." } },
     execute: async ({ name }, context) => {
       if (!isProjectId(context.projectId)) return { source: "tool", code: "SKILL_PROJECT_INVALID", message: "Skill 调用缺少有效 Project 身份。" }
       try { return await manager.loadSkill(context.projectId, name, context.signal) }

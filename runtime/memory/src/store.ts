@@ -433,7 +433,7 @@ async function writeOrEditIndexFile(params: {
 
   let afterText: string
   if (operation === "write") {
-    if (typeof content !== "string") throw memoryError("INVALID_TOOL_ARGUMENTS", "write 缺少 content 参数")
+    if (typeof content !== "string") throw memoryError("INVALID_TOOL_ARGUMENTS", "content must be a string.")
     afterText = content
   } else {
     if (existing === null) {
@@ -442,7 +442,7 @@ async function writeOrEditIndexFile(params: {
       throw missing
     }
     if (typeof oldText !== "string" || oldText.length === 0 || typeof newText !== "string") {
-      throw memoryError("INVALID_TOOL_ARGUMENTS", "edit 需要非空 oldText 和 newText")
+      throw memoryError("INVALID_TOOL_ARGUMENTS", "oldText must be a nonempty string and newText must be a string.")
     }
     afterText = applyUniqueEdit(existing.text, oldText, newText)
   }
@@ -532,11 +532,11 @@ async function writeOrEditLeafFile(params: {
 
   let afterText: string
   if (operation === "write") {
-    if (typeof content !== "string") throw memoryError("INVALID_TOOL_ARGUMENTS", "write 缺少 content 参数")
+    if (typeof content !== "string") throw memoryError("INVALID_TOOL_ARGUMENTS", "content must be a string.")
     afterText = content
   } else {
     if (typeof oldText !== "string" || oldText.length === 0 || typeof newText !== "string") {
-      throw memoryError("INVALID_TOOL_ARGUMENTS", "edit 需要非空 oldText 和 newText")
+      throw memoryError("INVALID_TOOL_ARGUMENTS", "oldText must be a nonempty string and newText must be a string.")
     }
     afterText = applyUniqueEdit(existing!.text, oldText, newText)
   }

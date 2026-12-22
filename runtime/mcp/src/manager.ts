@@ -10,7 +10,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import type { AppError } from "../../error/src/types.ts"
 import type { UnifiedToolDefinition } from "../../model/src/types.ts"
 import type { MCPToolRuntimeContext, ToolCallContext, ToolExecutionContext } from "../../tools/src/types.ts"
-import { renderCommonError } from "../../tools/src/tool-executor.ts"
+import { renderCommonError, unknownToolArguments } from "../../tools/src/tool-executor.ts"
 import { evaluateMcpPermission } from "../../tools/src/shell/command-permissions.ts"
 import { MCPToolSearch } from "./search.ts"
 import type { MCPCatalogTool, MCPConfig, MCPConnection, MCPToolCallResult, MCPToolNameInfo, SessionLoadedMCPTool } from "./types.ts"
@@ -342,7 +342,12 @@ export class MCPManager {
           mcpError("MCP_TOOL_DEFINITION_CHANGED", "MCP 工具定义已变更并自动重载，请按最新定义重试。"))
       }
       const validated = tool.validate(args)
-      if (!validated.valid || !validated.data) return mcpError("INVALID_TOOL_ARGUMENTS", "MCP 工具参数不符合当前 Schema。")
+      if (!validated.valid || !validated.data) {
+        return mcpError("INVALID_TOOL_ARGUMENTS", [
+          ...unknownToolArguments(tool.definition.inputSchema, args),
+          validated.errorMessage ?? "$: Arguments must match the MCP tool input schema.",
+        ].join(" "))
+      }
       const { serverId, originalToolName, definitionHash } = tool
       /** @returns 当前已核对的工具，或连接／定义在异步操作期间失效的错误。 */
       const currentTool = (): MCPCatalogTool | AppError => {
@@ -388,7 +393,12 @@ export class MCPManager {
       const current = currentTool()
       if ("code" in current) return current
       const finalArgs = current.validate(args)
-      if (!finalArgs.valid || !finalArgs.data) return mcpError("INVALID_TOOL_ARGUMENTS", "MCP 工具参数不符合当前 Schema。")
+      if (!finalArgs.valid || !finalArgs.data) {
+        return mcpError("INVALID_TOOL_ARGUMENTS", [
+          ...unknownToolArguments(current.definition.inputSchema, args),
+          finalArgs.errorMessage ?? "$: Arguments must match the MCP tool input schema.",
+        ].join(" "))
+      }
       const timeout = (connection.config.tool_timeout_sec ?? 60) * 1000
       const result = await connection.client.callTool({ name: originalToolName, arguments: finalArgs.data }, undefined,
         { signal: context.signal, timeout, maxTotalTimeout: timeout, resetTimeoutOnProgress: false })

@@ -41,6 +41,12 @@ async function main() {
     for (const args of [{}, { command: " " }, { command: "x", tty: 1 }, { command: "x", timeout_ms: 5 }, { command: "x", cwd: directory }]) {
       assert.equal(code(await execute("shell", args, context)), "INVALID_TOOL_ARGUMENTS")
     }
+    const typo = await execute("shell", { command: "cd /app && python3", yield_time_ms: 30000 }, context)
+    assert.equal(typo.status, "error")
+    if (typo.status === "error") assert.match(typo.error.message, /Unknown argument .*yield_time_ms.*Use "yieldTimeMs" instead/)
+    const range = await execute("shell", { command: "pwd", yieldTimeMs: 30001 }, context)
+    assert.equal(range.status, "error")
+    if (range.status === "error") assert.match(range.error.message, /yieldTimeMs.*30000/)
     for (const args of [{ sessionId: 999, chars: "" }, { sessionId: 10000, chars: "" }, { sessionId: 1234.5, chars: "" }, { sessionId: 1000 }, { sessionId: 9999, chars: null }]) {
       assert.equal(code(await execute("shell_input", args, context)), "INVALID_TOOL_ARGUMENTS")
     }

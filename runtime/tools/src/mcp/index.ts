@@ -29,7 +29,7 @@ export const MCP_DISCOVERY_GUIDANCE = "Prefer tool_search to find and automatica
 export function registerMCPTools(tools: ToolRegistry, renders: RenderRegistry, manager: MCPManager): () => void {
   registerTool<ToolSearchInput, ToolSearchResult>(tools, renders, {
     kind: "builtin", definition: { name: "tool_search", description: `Search MCP tools by Server name, tool name, title, description and top-level parameter names using BM25, and automatically load up to eight matches. ${MCP_DISCOVERY_GUIDANCE}`, inputSchema: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"], additionalProperties: false } },
-    validateArguments: (input) => isPlainRecord(input) && Object.keys(input).every((key) => key === "query") && typeof input.query === "string" && input.query.trim().length > 0 ? { success: true, data: { query: input.query } } : invalid("query 必须是非空白字符串。"),
+    validateArguments: (input) => isPlainRecord(input) && Object.keys(input).every((key) => key === "query") && typeof input.query === "string" && input.query.trim().length > 0 ? { success: true, data: { query: input.query } } : invalid("query must be a nonblank string."),
     execute: (input, context) => searchAndLoad(manager, input.query, context),
     render: renderSearchResults,
   })
@@ -42,7 +42,7 @@ export function registerMCPTools(tools: ToolRegistry, renders: RenderRegistry, m
       const tool = manager.getTool(name)!
       registerTool<Record<string, unknown>, MCPToolCallResult>(tools, renders, {
         kind: "mcp", mcp: { serverId: tool.serverId, originalToolName: tool.originalToolName }, definition: { ...tool.definition, name: tool.name },
-        validateArguments: (input) => isPlainRecord(input) ? { success: true, data: input } : invalid("MCP 工具参数必须是普通对象。"),
+        validateArguments: (input) => isPlainRecord(input) ? { success: true, data: input } : invalid("$: Tool arguments must be an object."),
         execute: (input, context) => manager.executeMCPTool(name, input, context), render: renderMCPResult,
       })
       registered.add(name)

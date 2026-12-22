@@ -17,6 +17,14 @@ async function main(): Promise<void> {
     calls++
     return { status: "cancelled", selected: [], customInput: "" }
   }
+  for (const [options, message] of [
+    [[{ label: "A" }, { label: "B", description: true }], /options\/1\/description must be string/],
+    [[{ label: "A" }, { label: " A " }], /options\[1\]\.label must be unique/],
+  ] as const) {
+    const result = await execute("ask_user", { question: "Pick one", options }, { ...context, askUser })
+    assert.equal(result.status, "error")
+    if (result.status === "error") assert.match(result.error.message, message)
+  }
   for (const args of [
     { question: " " }, { question: 1 }, { question: "问", multiple: "true" },
     { question: "问", options: [] }, { question: "问", options: [{ label: "A" }] },

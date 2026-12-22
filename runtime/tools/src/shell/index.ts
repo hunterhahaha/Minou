@@ -19,7 +19,13 @@ const windowFields = {
   maxBytes: { type: "integer", minimum: 1024, maximum: 32768, default: 16384 },
   yieldTimeMs: { type: "integer", minimum: 100, maximum: 30000, default: 1000 },
 }
-const invalid = { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message: "Shell 参数无效" } } as const
+/**
+ * @param message The rejected field and its expected value.
+ * @returns A Shell argument error for the tool result.
+ */
+function invalid(message: string) {
+  return { success: false, error: { source: "tool", code: "INVALID_TOOL_ARGUMENTS", message } } as const
+}
 
 /**
  * @param value 原始参数。
@@ -64,12 +70,16 @@ export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry,
     definition: { name: "shell", description: router.description(),
       inputSchema: { type: "object", properties: fields, required: ["command"], additionalProperties: false } },
     validateArguments(value) {
-      if (!isPlainRecord(value) || typeof value.command !== "string" || !value.command.trim()) return invalid
-      if (permissionStore && value.command.includes("\0")) return invalid
+      if (!isPlainRecord(value) || typeof value.command !== "string" || !value.command.trim()) {
+        return invalid("command must be a nonblank string.")
+      }
+      if (permissionStore && value.command.includes("\0")) return invalid("command must not contain NUL characters.")
       const tty = "tty" in value ? value.tty : false
       const window = readWindow(value, fields)
       const execution = readExecutionPermission(value)
-      if (!window || typeof tty !== "boolean" || !execution) return invalid
+      if (typeof tty !== "boolean") return invalid("tty must be a boolean.")
+      if (!execution) return invalid("permissions is required when mode is temporary and is only allowed in that mode.")
+      if (!window) return invalid("Check maxBytes, yieldTimeMs, and any unknown arguments.")
       return { success: true, data: { command: value.command, tty, execution, ...window } }
     },
     async execute(input, context) {
@@ -172,10 +182,14 @@ export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry,
     definition: { name: "shell_input", description: "Read unread output with empty chars, or send exact characters to a running PTY. Include a carriage return to submit a command. Returns only this output.",
       inputSchema: { type: "object", properties: interaction, required: ["sessionId", "chars"], additionalProperties: false } },
     validateArguments(value) {
-      if (!isPlainRecord(value) || typeof value.chars !== "string" || typeof value.sessionId !== "number" ||
-        !Number.isInteger(value.sessionId) || value.sessionId < 1000 || value.sessionId > 9999) return invalid
+      if (!isPlainRecord(value) || typeof value.chars !== "string") return invalid("chars must be a string.")
+      if (typeof value.sessionId !== "number" ||
+        !Number.isInteger(value.sessionId) || value.sessionId < 1000 || value.sessionId > 9999) {
+        return invalid("sessionId must be an integer from 1000 to 9999.")
+      }
       const window = readWindow(value, interaction)
-      return window ? { success: true, data: { sessionId: value.sessionId, chars: value.chars, ...window } } : invalid
+      return window ? { success: true, data: { sessionId: value.sessionId, chars: value.chars, ...window } }
+        : invalid("Check maxBytes, yieldTimeMs, and any unknown arguments.")
     },
     async execute(input, context) {
       try {
