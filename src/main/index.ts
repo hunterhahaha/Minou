@@ -147,7 +147,22 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
         ...(identity?.role === "router" ? [ROUTER_PROMPT]
           : identity?.role === "member" ? [MEMBER_PROMPT, identity.identityPrompt]
           : [options.sessionRuntime.systemPrompt, UPDATE_PLAN_PROMPT, ASK_USER_PROMPT]),
-        "When referencing a local file in your final reply, always use its absolute path, including in Markdown link destinations. Never use a relative file path in a final-reply file reference.",
+        `## File References
+
+When referencing local files in your final response:
+
+- Use Markdown links for clickable file references.
+- Always use absolute filesystem paths as link targets.
+- Never use relative paths as link targets.
+- Each file reference must contain a complete, standalone path.
+- Link labels may be shortened to the filename.
+- Optionally include a 1-based line and column using :line[:column].
+- Do not use URI schemes such as file:// or vscode://.
+- Do not include line ranges.
+
+Examples:
+- [index.html](/home/user/project/index.html)
+- [app.ts](C:/project/src/app.ts:42)`,
       ].filter(Boolean).join("\n\n"),
       global: options.sessionRuntime.global,
       onStateChanged,
