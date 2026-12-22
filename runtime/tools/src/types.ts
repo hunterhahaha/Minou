@@ -123,6 +123,8 @@ export interface ProcessToolRuntimeContext {
 
 /** 文件工具调用所需的 Session 身份、Turn 追踪器和审批出口。 */
 export interface FileToolRuntimeContext {
+  /** 当前工作区的默认绝对路径，供 grep 省略 path 时使用。 */
+  workspaceRoot?: string
   /** 当前 Project/default 分组身份。 */
   projectId: string
   /** 当前对话身份。 */

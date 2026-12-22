@@ -75,8 +75,19 @@ export function registerFileTools(
     execute: (input, context) => executeGlob(input, context, dependencies), render: renderGlob,
   })
   registerTool(tools, renders, {
-    kind: "builtin", definition: definition("grep", "Search file contents by regex or literal text within an absolute file or directory.",
-      { ...permissionFields, pattern: { type: "string", minLength: 1 }, path: { type: "string" }, include: { type: "string" }, literal: { type: "boolean" }, ignoreCase: { type: "boolean" }, context: { type: "integer", minimum: 0, maximum: 20 }, limit: { type: "integer", minimum: 1, maximum: 500 } }, ["pattern", "path"]),
+    kind: "builtin", definition: definition("grep", "Search file contents by regex or literal text.",
+      {
+        ...permissionFields,
+        pattern: { type: "string", minLength: 1 },
+        path: { type: "string", description: "Absolute file or directory to search. Omit or pass an empty string to search the current workspace root." },
+        include: { type: "string" },
+        literal: { type: "boolean" },
+        ignoreCase: { type: "boolean" },
+        multiline: { type: "boolean", default: false, description: "Allow the pattern to match across line boundaries. Defaults to false." },
+        type: { type: "string", description: "Restrict directory searches by ripgrep file type, such as js, py, or rust. Defaults to no type filter. When combined with include, files must satisfy both filters." },
+        context: { type: "integer", minimum: 0, maximum: 20 },
+        limit: { type: "integer", minimum: 1, maximum: 500 },
+      }, ["pattern"]),
     validateArguments: (value) => validateFileExecution(value, dependencies, validateGrep),
     execute: (input, context) => executeGrep(input, context, dependencies), render: renderGrep,
   })
@@ -163,7 +174,15 @@ function validateGlob(value: unknown): ToolArgumentValidation<GlobInput> {
  * @returns grep 业务参数。
  */
 function validateGrep(value: unknown): ToolArgumentValidation<GrepInput> {
-  if (!isPlainRecord(value) || typeof value.pattern !== "string" || value.pattern.length === 0 || typeof value.path !== "string" || (value.include !== undefined && typeof value.include !== "string") || (value.literal !== undefined && typeof value.literal !== "boolean") || (value.ignoreCase !== undefined && typeof value.ignoreCase !== "boolean") || (value.context !== undefined && (!Number.isInteger(value.context) || (value.context as number) < 0 || (value.context as number) > 20)) || (value.limit !== undefined && !positiveInt(value.limit, 500))) return invalid("context must be an integer from 0 to 20, and limit must be an integer from 1 to 500.")
+  if (!isPlainRecord(value) || typeof value.pattern !== "string" || value.pattern.length === 0) return invalid("pattern must be a non-empty string.")
+  if (value.path !== undefined && typeof value.path !== "string") return invalid("path must be a string when supplied.")
+  if (value.multiline !== undefined && typeof value.multiline !== "boolean") return invalid("multiline must be a boolean.")
+  if (value.type !== undefined && typeof value.type !== "string") return invalid("type must be a ripgrep file type string.")
+  if ((value.include !== undefined && typeof value.include !== "string") ||
+      (value.literal !== undefined && typeof value.literal !== "boolean") ||
+      (value.ignoreCase !== undefined && typeof value.ignoreCase !== "boolean") ||
+      (value.context !== undefined && (!Number.isInteger(value.context) || (value.context as number) < 0 || (value.context as number) > 20)) ||
+      (value.limit !== undefined && !positiveInt(value.limit, 500))) return invalid("context must be an integer from 0 to 20, and limit must be an integer from 1 to 500.")
   return { success: true, data: value as unknown as GrepInput }
 }
 
@@ -200,17 +219,19 @@ function validateEdit(value: unknown): ToolArgumentValidation<EditInput> {
 /**
  * 在单次调用内读取最新权限并完成路径审批。
  * @param name 当前工具名称。
- * @param inputPath 模型提供的绝对目标路径。
+ * @param inputPath 模型提供的绝对目标路径。grep 省略路径或传入空字符串时使用当前工作区。
  * @param context 包含调用身份、取消信号及 Session 注入资源的执行上下文。
  * @param dependencies 文件工具的路径设施和最新权限读取端口。
  * @returns 已规范化、完成必要审批并在执行前复查的目标路径。
  * @throws Error 上下文缺失、路径变化、权限读取失败、审批拒绝或取消时抛出，由文件业务边界转换为 AppError。
  */
 async function authorizedPath<T extends object>(
-  name: FileToolName, inputPath: string, context: ToolExecutionContext<T>, dependencies: FileToolDependencies,
+  name: FileToolName, inputPath: string | undefined, context: ToolExecutionContext<T>, dependencies: FileToolDependencies,
 ): Promise<{ path: string; memoryDir?: string }> {
   const runtime = context.fileRuntime
   if (runtime === undefined) throw coded("FILE_RUNTIME_MISSING", "当前 Session 缺少文件工具运行上下文")
+  if (name === "grep" && !inputPath) inputPath = runtime.workspaceRoot
+  if (inputPath === undefined) throw coded("FILE_RUNTIME_MISSING", "当前 Session 缺少文件工具的工作区根目录")
   const path = await canonicalPath(inputPath)
   const memoryDir = runtime.memory ? await canonicalPath(runtime.memory.directory) : undefined
   if (memoryDir !== undefined && isWithinRoot(path, memoryDir)) {
@@ -415,10 +436,24 @@ async function executeGrep(input: GrepInput, context: ToolExecutionContext<GrepI
     if (!kind.isDirectory() && !kind.isFile()) throw coded("INVALID_FILE_TYPE", "grep 目标必须是普通文件或目录")
     const limit = input.limit ?? 100
     const run = async (): Promise<GrepResult> => {
+      const typedPaths = new Set<string>()
+      const intersectFilters = kind.isDirectory() && input.type !== undefined && Boolean(input.include)
+      if (intersectFilters) {
+        /** Glob 可以让 rg 搜索被忽略的文件，因此此处只判定类型归属，可见性由实际搜索决定。 */
+        await runRipgrep(deps.rgPath, [
+          "--no-config", "--no-follow", "--files", "--null", "--no-ignore", "--hidden",
+          "--type", input.type!, "--", path,
+        ], context.signal, (file) => {
+          typedPaths.add(file)
+          return true
+        }, true)
+      }
       const args = [
         "--no-config", "--no-follow", "--json",
         ...(input.literal ? ["--fixed-strings"] : []),
         ...(input.ignoreCase ? ["--ignore-case"] : []),
+        ...(input.multiline ? ["--multiline"] : []),
+        ...(input.type === undefined ? [] : ["--type", input.type]),
         ...(input.include ? ["--glob", input.include] : []),
         ...(memoryDir !== undefined ? ["--glob", `!**/${MEMORY_ARCHIVE_DIR}/**`] : []),
         "--", input.pattern, path,
@@ -427,6 +462,7 @@ async function executeGrep(input: GrepInput, context: ToolExecutionContext<GrepI
       const truncated = await runRipgrep(deps.rgPath, args, context.signal, (line) => {
         const event = JSON.parse(line) as { type?: string; data?: { path?: { text?: string }; line_number?: number; lines?: { text?: string } } }
         if (event.type !== "match" || typeof event.data?.path?.text !== "string" || typeof event.data.line_number !== "number") return true
+        if (intersectFilters && !typedPaths.has(event.data.path.text)) return true
         raw.push({ path: event.data.path.text, line: event.data.line_number, text: event.data.lines?.text?.replace(/\r?\n$/, "") ?? "" })
         return raw.length <= limit
       })
@@ -442,8 +478,9 @@ async function executeGrep(input: GrepInput, context: ToolExecutionContext<GrepI
           const distance = input.context ?? 0
           match.before = lines.slice(Math.max(0, match.line - distance - 1), match.line - 1)
             .map((text, index) => ({ line: Math.max(1, match.line - distance) + index, text }))
-          match.after = lines.slice(match.line, match.line + distance)
-            .map((text, index) => ({ line: match.line + index + 1, text }))
+          const endLine = match.line + match.text.split("\n").length - 1
+          match.after = lines.slice(endLine, endLine + distance)
+            .map((text, index) => ({ line: endLine + index + 1, text }))
         }
         matches.push(match)
       }

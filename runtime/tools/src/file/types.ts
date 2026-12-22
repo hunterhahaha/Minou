@@ -14,18 +14,22 @@ export interface GlobResult {
   /** 达到数量上限且仍有结果时为 true。 */
   truncated: boolean
 }
-/** grep 在指定绝对路径中搜索的业务参数。 */
+/** grep 在指定绝对路径或当前工作区中搜索的业务参数。 */
 export interface GrepInput {
   /** 正则表达式或字面搜索文本。 */
   pattern: string
-  /** 绝对文件或目录路径。 */
-  path: string
+  /** 绝对文件或目录路径，省略或为空字符串时使用当前工作区根目录。 */
+  path?: string
   /** 可选的文件 glob 筛选。 */
   include?: string
   /** 使用字面匹配。 */
   literal?: boolean
   /** 忽略大小写。 */
   ignoreCase?: boolean
+  /** 允许匹配跨越换行符，默认 false。 */
+  multiline?: boolean
+  /** ripgrep 文件类型，省略时不按类型筛选。 */
+  type?: string
   /** 匹配行前后各返回的行数，允许 0–20。 */
   context?: number
   /** 最多返回的匹配数，允许 1–500。 */
@@ -42,9 +46,9 @@ export interface GrepContextLine {
 export interface GrepMatch {
   /** 匹配文件的规范绝对路径。 */
   path: string
-  /** 从 1 开始的匹配行号。 */
+  /** 从 1 开始的匹配起始行号。 */
   line: number
-  /** 匹配行文本。 */
+  /** 匹配所在行的原文，跨行匹配时包含多行。 */
   text: string
   /** 匹配行之前的上下文。 */
   before?: GrepContextLine[]

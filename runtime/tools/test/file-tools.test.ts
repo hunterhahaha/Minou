@@ -71,6 +71,7 @@ async function main(): Promise<void> {
       turn: 1, step: 1, blockId: "block", toolCallId: "call", toolCallEventId: "event",
       signal: new AbortController().signal,
       fileRuntime: {
+        workspaceRoot: workspace,
         projectId: "default", sessionId: "session", tracker,
         requestApproval: async () => { approvalCalls += 1; return approval },
       },
@@ -159,6 +160,41 @@ async function main(): Promise<void> {
     assert.match(content(grep), /sample\.ts/)
     assert.match(content(grep), /Results truncated/)
     assert.equal(content(await execute("grep", { path: workspace, pattern: "no-match" }, context)), "No matches found.")
+
+    const defaultGrep = await execute("grep", { pattern: "alpha", context: 1, limit: 1 }, context)
+    assert.equal(defaultGrep.status, "success", content(defaultGrep))
+    assert.equal(content(defaultGrep), content(grep))
+    const emptyPathGrep = await execute("grep", { path: "", pattern: "alpha", context: 1, limit: 1 }, context)
+    assert.equal(emptyPathGrep.status, "success", content(emptyPathGrep))
+    assert.equal(content(emptyPathGrep), content(grep))
+    const previousRoots = roots
+    roots = [outside]
+    approval = "denied"
+    assert.equal(code(await execute("grep", { pattern: "alpha" }, context)), "APPROVAL_DENIED")
+    roots = previousRoots
+    approval = "approved"
+
+    const multilineGrep = await execute("grep", { pattern: "alpha\\nbeta", multiline: true, context: 1 }, context)
+    assert.equal(multilineGrep.status, "success", content(multilineGrep))
+    assert.match(content(multilineGrep), /> 1 \| alpha\nbeta\r?\n\s*3 \| alpha/)
+    assert.equal(code(await execute("grep", { pattern: "alpha", multiline: "true" }, context)), "INVALID_TOOL_ARGUMENTS")
+    assert.equal(code(await execute("grep", { pattern: "alpha", type: true }, context)), "INVALID_TOOL_ARGUMENTS")
+
+    await writeFile(join(workspace, "fixture.py"), "grep_type_marker\n")
+    await writeFile(join(workspace, "fixture.js"), "grep_type_marker\n")
+    await writeFile(join(workspace, "other.js"), "grep_type_marker\n")
+    const typedGrep = await execute("grep", { pattern: "grep_type_marker", type: "js" }, context)
+    assert.equal(typedGrep.status, "success", content(typedGrep))
+    assert.match(content(typedGrep), /fixture\.js/)
+    assert.doesNotMatch(content(typedGrep), /fixture\.py/)
+    const combinedGrep = await execute("grep", { pattern: "grep_type_marker", type: "js", include: "fixture.*", limit: 1 }, context)
+    assert.equal(combinedGrep.status, "success", content(combinedGrep))
+    assert.match(content(combinedGrep), /fixture\.js/)
+    assert.doesNotMatch(content(combinedGrep), /fixture\.py|other\.js|Results truncated/)
+    const disjointGrep = await execute("grep", { pattern: "grep_type_marker", type: "js", include: "*.py" }, context)
+    assert.equal(disjointGrep.status, "success", content(disjointGrep))
+    assert.equal(content(disjointGrep), "No matches found.")
+    assert.equal((await execute("grep", { pattern: "grep_type_marker", type: "unknown-minou-test-type", include: "*.py" }, context)).status, "error")
 
     const cancelling = new AbortController()
     await assert.rejects(runRipgrep(rgPath, ["--files", "--", workspace], cancelling.signal, () => {

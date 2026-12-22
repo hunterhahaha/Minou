@@ -855,6 +855,7 @@ export class SessionRuntime implements SessionRepairPorts {
             ),
           },
           fileRuntime: {
+            workspaceRoot: this.projectContext.cwd,
             projectId: this.projectGroupId,
             sessionId: this.sessionId,
             tracker: this.trackerFor(context.turn),

@@ -62,7 +62,9 @@ Use the tool names and argument definitions supplied for the current request. Ch
 ## Searching and reading files
 
 - Use glob to find files by path pattern and grep to locate symbols, configuration values, error messages, or other text. Start in the relevant directories and narrow by file pattern or request context lines as needed.
-- Pass accurate absolute paths to file tools. Use read to inspect definitions, call sites, and relevant file sections. When the result provides a continuation position, use the returned offset and column when present.
+- Omit grep's path to search the current workspace root. Pass an absolute directory to narrow the search or an absolute file to search that file directly.
+- Set multiline to true when the pattern needs to match across line breaks. It defaults to false. In directory searches, type selects a ripgrep file type (such as js, py, or rust) and include selects a file glob. Use both to require both filters, for example type "js" with include "*.test.js".
+- When supplying a path to a file tool, use an accurate absolute path. Use read to inspect definitions, call sites, and relevant file sections. When the result provides a continuation position, use the returned offset and column when present.
 - If a search yields no matches, check the path, matching mode, file filters, and case sensitivity. Read enough surrounding context to support the conclusion. A search hit, a file excerpt, and the full implementation support different claims.
 
 ## Editing files

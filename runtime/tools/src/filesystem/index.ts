@@ -71,6 +71,7 @@ export function bundledRipgrepPath(applicationRoot: string): string {
  * @param arguments_ 不经 Shell 的参数数组。
  * @param signal 本次工具调用的取消信号。
  * @param onLine 输出行处理器；返回 false 表示已取得足够结果。
+ * @param nullDelimited 为 true 时按 NUL 分隔文件路径，保留路径内的换行符。
  * @returns 是否由处理器主动截断。
  * @throws Error 进程启动失败、ripgrep 报错或调用取消时抛出。
  */
@@ -79,6 +80,7 @@ export async function runRipgrep(
   arguments_: string[],
   signal: AbortSignal,
   onLine: (line: string) => boolean,
+  nullDelimited = false,
 ): Promise<boolean> {
   if (signal.aborted) throw abortError()
   const child = spawn(rgPath, arguments_, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
@@ -91,9 +93,9 @@ export async function runRipgrep(
   child.on("error", (error) => { failure = error })
   child.stderr.setEncoding("utf8")
   child.stderr.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-8192) })
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  const lines = nullDelimited ? undefined : createInterface({ input: child.stdout, crlfDelay: Infinity })
   try {
-    for await (const line of lines) {
+    for await (const line of lines ?? readNullDelimitedPaths(child.stdout)) {
       if (!onLine(line)) {
         truncated = true
         child.kill()
@@ -109,8 +111,24 @@ export async function runRipgrep(
     return truncated
   } finally {
     signal.removeEventListener("abort", abort)
-    lines.close()
+    lines?.close()
     if (child.exitCode === null) child.kill()
+  }
+}
+
+/**
+ * 增量读取 rg --null 输出，按原样保留路径里的换行和跨数据块的 UTF-8 字符。
+ * @param output ripgrep 的标准输出流。
+ * @returns 按输出顺序产生的完整路径。
+ * @throws Error 标准输出读取失败时交给 ripgrep 调用方处理。
+ */
+async function* readNullDelimitedPaths(output: NodeJS.ReadableStream): AsyncGenerator<string> {
+  output.setEncoding("utf8")
+  let pending = ""
+  for await (const chunk of output) {
+    const paths = (pending + chunk).split("\0")
+    pending = paths.pop()!
+    yield* paths
   }
 }
 

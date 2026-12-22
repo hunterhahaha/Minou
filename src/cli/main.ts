@@ -527,6 +527,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return executeTool(name, args, {
           ...context, projectId: "default",
           fileRuntime: {
+            workspaceRoot: workspace,
             projectId: "default", sessionId, tracker, readFileState, requestApproval: approve,
             ...(memoryDirectory && memoryTracker ? {
               memory: { directory: memoryDirectory, access: "read-write" as const, tracker: memoryTracker },
