@@ -65,7 +65,7 @@ async function main(): Promise<void> {
     await assert.rejects(invoke(channels.readReplyFile, projectId, join(workspace, "icon.PNG")), /仅支持代码/)
     await assert.rejects(invoke(channels.readReplyFile, projectId, join(outside, "secret.txt")), /工作目录或关联目录/)
     await assert.rejects(invoke(channels.readReplyFile, projectId, join(workspace, "escape", "secret.txt")), /链接/)
-    await assert.rejects(invoke(channels.readReplyFile, projectId, join(folder, "missing.html")), /ENOENT/)
+    await assert.rejects(invoke(channels.readReplyFile, projectId, join(folder, "missing.txt")), /ENOENT/)
     const [found] = await invoke(channels.search, projectId, "READ.TXT")
     assert.deepEqual(found, { projectId, directoryPath: workspace, relativePath: "空 格/read.txt", absolutePath: await realpath(join(folder, "read.txt")), name: "read.txt" })
     assert.deepEqual(await invoke(channels.search, projectId, "secret.txt"), [], "搜索不跟随越界链接")

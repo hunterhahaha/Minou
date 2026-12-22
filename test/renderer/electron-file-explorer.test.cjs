@@ -1,10 +1,11 @@
 /** 真实 Electron 页面、preload 与只读目录 IPC 的文件查看器回归。 */
 const assert = require("node:assert/strict")
 const { mkdir, mkdtemp, rm, writeFile } = require("node:fs/promises")
+const { createServer } = require("node:http")
 const { pathToFileURL } = require("node:url")
 const { tmpdir } = require("node:os")
 const { join, resolve, sep } = require("node:path")
-const { app, BrowserWindow, ipcMain, nativeImage, protocol, session } = require("electron")
+const { app, BrowserWindow, ipcMain, nativeImage } = require("electron")
 const { initializeConfigFiles } = require("../../dist/src/main/config-files.js")
 const { registerStartupDataIpcHandlers } = require("../../dist/src/main/startup-data-ipc.js")
 const { insertProjectWorkspace } = require("../../dist/src/main/workspace-store.js")
@@ -12,9 +13,8 @@ const { createTrustedIpcMain } = require("../../dist/src/main/electron-windows.j
 const { registerFileExplorerIpc } = require("../../dist/src/main/file-explorer-ipc.js")
 const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js")
 const { TagManager } = require("../../dist/src/main/tag-manager.js")
-const { FILE_EXPLORER_CHANNELS: channels, HTML_PREVIEW_SCHEME } = require("../../dist/src/preload/browser-api.js")
+const { FILE_EXPLORER_CHANNELS: channels } = require("../../dist/src/preload/browser-api.js")
 const { SESSION_IPC_CHANNELS } = require("../../dist/src/preload/session-api.js")
-protocol.registerSchemesAsPrivileged([{ scheme: HTML_PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 app.on("window-all-closed", () => {})
 
 /** @returns 自包含的两页 PDF，两页分别绘制红色和绿色矩形。 */
@@ -52,6 +52,7 @@ async function main() {
   const directory = join(workspace, "子目录")
   const html = join(process.cwd(), "dist/src/renderer/index.html")
   let window
+  let webServer
   let releaseSlowFile = () => {}
   try {
     app.setPath("userData", join(profile, "electron"))
@@ -68,19 +69,39 @@ async function main() {
     await writeFile(join(second, "另一份.txt"), "另一个项目目录的文件")
     const replyHtml = join(directory, "hello.html")
     const replyText = join(directory, "示例.ts").split(sep).map(encodeURI).join("/")
-    await writeFile(join(workspace, "preview.css"), 'html { background: #12693c }')
-    await writeFile(join(directory, "message.mjs"), 'export const message = "按钮已点击"')
-    await writeFile(join(directory, "preview.js"), `
-      import { message } from "./message.mjs";
-      document.querySelector("button").addEventListener("click", () => {
-        document.querySelector("output").textContent = message + " · " + window.inlineResult;
+    const pageRequests = []
+    webServer = createServer((request, response) => {
+      pageRequests.push([request.method, request.url])
+      response.setHeader("Access-Control-Allow-Origin", "*")
+      switch (request.url) {
+        case "/cdn.css": response.writeHead(200, { "Content-Type": "text/css" }).end("html { background: #12693c }"); break
+        case "/cdn.js": response.writeHead(200, { "Content-Type": "text/javascript" }).end('window.remoteScript = "CDN 脚本"'); break
+        case "/api": response.end("API 返回值"); break
+        case "/popup": response.writeHead(200, { "Content-Type": "text/html" }).end("<title>Popup</title><h1>Popup</h1>"); break
+        case "/submit":
+          request.resume()
+          request.on("end", () => response.writeHead(200, { "Content-Type": "text/html" }).end("<title>Submitted</title><h1>Submitted</h1>"))
+          break
+        default: response.writeHead(404).end()
+      }
+    })
+    await new Promise((resolve) => webServer.listen(0, "127.0.0.1", resolve))
+    const origin = `http://127.0.0.1:${webServer.address().port}`
+    await writeFile(join(directory, "local.css"), 'button { color: rgb(18, 52, 86) }')
+    await writeFile(join(directory, "local.js"), `
+      document.querySelector("button").addEventListener("click", async () => {
+        const result = await fetch("${origin}/api").then(response => response.text());
+        document.querySelector("output").textContent = result + " · " + window.remoteScript;
       });
     `)
-    await writeFile(replyHtml, `<!doctype html><meta charset="utf-8">
-      <link rel="stylesheet" href="../preview.css"><style>button { color: rgb(18, 52, 86) }</style>
+    await writeFile(join(directory, "next.html"), `<!doctype html><meta charset="utf-8">
+      <title>Next</title><form method="post" action="${origin}/submit"><button type="submit">提交</button></form>`)
+    await writeFile(replyHtml, `<!doctype html><meta charset="utf-8"><title>hello.html</title>
+      <link rel="stylesheet" href="${origin}/cdn.css"><link rel="stylesheet" href="./local.css">
       <h1>中文页面</h1><button type="button">试一下</button><output></output>
-      <script>window.inlineResult = "内联脚本已执行"</script>
-      <script type="module" src="./preview.js"></script>`)
+      <a id="popup" target="_blank" href="${origin}/popup">打开弹窗</a>
+      <a id="next" href="./next.html">下一页</a>
+      <script src="${origin}/cdn.js"></script><script src="./local.js"></script>`)
     const replyModel = { providerId: "fixture", protocol: "responses", modelId: "fixture", name: "测试模型", reasoningLevel: "medium" }
     const replyEvents = [
       { type: "turn/start", turn: 1, model: replyModel },
@@ -133,7 +154,7 @@ async function main() {
           return result
         })
       },
-    }, paths.workspaceDatabasePath, undefined, paths.rootDir, () => session.defaultSession.protocol)
+    }, paths.workspaceDatabasePath, undefined, paths.rootDir)
     wc.on("console-message", (details) => { if (details.level === "error") rendererErrors.push(details.message) })
     const remoteRequests = []
     wc.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, ({ url }, callback) => {
@@ -186,20 +207,35 @@ async function main() {
     await until("最终回复的文件链接", () => evaluate("document.querySelectorAll('.final-answer a').length === 3"))
     const replyLink = (index) => `document.querySelectorAll('.final-answer a')[${index}]`
     await click(replyLink(0))
-    const previewFrame = () => wc.mainFrame.frames.find(({ url }) => url.startsWith(HTML_PREVIEW_SCHEME + ":"))
-    await until("HTML 在内置浏览器中加载外部和内联 CSS", async () => {
-      const frame = previewFrame()
-      return frame && await frame.executeJavaScript(`document.querySelector('h1')?.textContent === '中文页面'
+    const browserContents = (url) => window.contentView.children.find((view) => view.webContents?.getURL() === url)?.webContents
+    const fileUrl = pathToFileURL(replyHtml).href
+    await until("HTML 作为顶层网页加载本地和远程 CSS", async () => {
+      const contents = browserContents(fileUrl)
+      return contents && await contents.executeJavaScript(`window.top === window.self
+        && document.querySelector('h1')?.textContent === '中文页面'
         && getComputedStyle(document.documentElement).backgroundColor === 'rgb(18, 105, 60)'
         && getComputedStyle(document.querySelector('button')).color === 'rgb(18, 52, 86)'`)
     })
-    const frame = previewFrame()
-    assert.equal(await frame.executeJavaScript("typeof window.minou + '/' + typeof window.require"), "undefined/undefined")
-    await until("外部 JS 和相对模块执行按钮事件", () => frame.executeJavaScript(`(() => {
-      document.querySelector('button').click()
-      return document.querySelector('output').textContent === '按钮已点击 · 内联脚本已执行'
-    })()`))
-    assert.equal(await frame.executeJavaScript(`fetch('/../../outside.js').then(result => result.status)`), 404)
+    const page = browserContents(fileUrl)
+    assert.equal(await page.executeJavaScript("typeof window.minou + '/' + typeof window.require"), "undefined/undefined")
+    await page.executeJavaScript("document.querySelector('button').click()")
+    await until("本地 JS、远程 JS 和 API 请求执行", () => page.executeJavaScript(
+      "document.querySelector('output').textContent === 'API 返回值 · CDN 脚本'",
+    ))
+    await page.executeJavaScript("document.querySelector('#popup').click()")
+    await until("允许打开弹出标签", async () => {
+      const popup = browserContents(origin + "/popup")
+      return popup && await popup.executeJavaScript("document.querySelector('h1')?.textContent") === "Popup"
+    })
+    const popup = browserContents(origin + "/popup")
+    assert.equal(await popup.executeJavaScript("typeof window.minou + '/' + typeof window.require"), "undefined/undefined")
+    await until("弹出标签已登记", () => evaluate(`Boolean(${button("关闭 Popup")})`))
+    await click(button("关闭 Popup"))
+    await page.executeJavaScript("document.querySelector('#next').click()")
+    await until("允许跳往相邻本地 HTML", () => page.getTitle() === "Next")
+    await page.executeJavaScript("document.querySelector('form').requestSubmit()")
+    await until("允许表单 POST 导航", () => page.getTitle() === "Submitted")
+    assert.ok(pageRequests.some(([method, url]) => method === "POST" && url === "/submit"))
     await click(replyLink(1))
     await until("绝对路径引用按代码预览", () => evaluate(
       "document.querySelector('[aria-label=文件预览] diffs-container')?.shadowRoot?.textContent.includes('export const viewer')",
@@ -208,7 +244,7 @@ async function main() {
     await until("拒绝图片引用并保留当前对话", () => evaluate(
       "document.querySelector('[aria-label=文件预览] [role=alert]')?.textContent.includes('仅支持代码') && !!document.querySelector('.final-answer')",
     ))
-    for (const label of ["关闭 图片.png", "关闭 示例.ts", "关闭 hello.html"]) await click(button(label))
+    for (const label of ["关闭 图片.png", "关闭 示例.ts", "关闭 Submitted"]) await click(button(label))
     if (await evaluate(`Boolean(${button("展开内置浏览器")})`)) await click(button("展开内置浏览器"))
     await click(button("打开项目文件"))
     await until("根目录列表", () => evaluate(`Boolean(${row("说明.md")})`))
@@ -447,6 +483,7 @@ async function main() {
     assert.deepEqual(rendererErrors, [])
     console.log("electron-file-explorer.test.cjs: lazy tree, preview formats, offline PDF, resizing and tab lifecycle passed")
   } finally {
+    webServer?.close()
     releaseSlowFile()
     if (window && !window.isDestroyed()) window.destroy()
     assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep))

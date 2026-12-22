@@ -36,7 +36,7 @@ export type BrowserTag =
   | { kind: "file-explorer"; id: string; projectId: string }
   | { kind: "file-reference"; id: string; file: FileReference }
   | { kind: "reply-file"; id: string; projectId: string; href: string; name: string }
-  | ({ kind: "web"; id: string } & Omit<WebTagState, "ref" | "opened" | "closed">)
+  | ({ kind: "web"; id: string } & Omit<WebTagState, "ref" | "opened" | "closed"> & { localFile?: { projectId: string; name: string } })
 
 /** 一个浏览器工作区的标签顺序、选中项和面板可见状态。 */
 export interface ConversationBrowserState {
@@ -126,7 +126,24 @@ export class TagManager {
     const segment = path.split(/[\\/]/).at(-1) || href
     let name = segment
     try { name = decodeURIComponent(segment) } catch { /* 读取时由主进程报告无效链接。 */ }
-    this.open(sessionId, { kind: "reply-file", id: JSON.stringify(["reply-file", projectId, href]), projectId, href, name })
+    const id = JSON.stringify(["reply-file", projectId, href])
+    if (!/\.html?$/i.test(name)) {
+      this.open(sessionId, { kind: "reply-file", id, projectId, href, name })
+      return
+    }
+    const existing = this.get(sessionId).tags.find((tag) => tag.id === id)
+    if (existing?.kind === "web" && existing.status !== "error") {
+      this.open(sessionId, existing)
+      return
+    }
+    if (existing) this.remove(sessionId, id)
+    this.open(sessionId, { kind: "web", id, url: href, title: name, status: "loading",
+      canGoBack: false, canGoForward: false, localFile: { projectId, name } })
+    const ref = { sessionId, tagId: id }
+    void window.minouBrowser.createLocalHtmlTag(ref, href).catch((cause: unknown) => this.receive({
+      ref, url: href, title: name, status: "error", canGoBack: false, canGoForward: false,
+      error: cause instanceof Error ? cause.message : String(cause),
+    }))
   }
 
   /**
@@ -284,6 +301,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
     if (tag.kind === "team-session") return tag.target.projectId === projectId && tag.target.routerId === sessionId
     if (tag.kind === "file-explorer") return tag.projectId === projectId
     if (tag.kind === "reply-file") return tag.projectId === projectId
+    if (tag.kind === "web" && tag.localFile) return tag.localFile.projectId === projectId
     if (tag.kind === "file-reference") return tag.file.projectId === projectId
     return true
   })
@@ -545,7 +563,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
             <span>聊天</span>
           </button></div>}
             {visibleTags.map((tag) => {
-              const label = tag.kind === "diff" ? tag.file.path : tag.kind === "web" ? tag.title || tag.url
+              const label = tag.kind === "diff" ? tag.file.path : tag.kind === "web" ? tag.title || tag.localFile?.name || tag.url
                 : tag.kind === "team-session" ? tag.target.name
                 : tag.kind === "file-explorer" ? "项目文件" : tag.kind === "file-reference" ? tag.file.name : tag.kind === "reply-file" ? tag.name : "新标签页"
               return <div className="chat-browser-tab chat-browser-tab-item" data-active={!showChatTabContent && active?.id === tag.id} key={tag.id}>

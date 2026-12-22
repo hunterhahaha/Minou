@@ -1,11 +1,16 @@
 import { WebContentsView, session, type BrowserWindow, type IpcMain } from "electron"
 import { randomUUID } from "node:crypto"
+import { stat } from "node:fs/promises"
+import { extname } from "node:path"
+import { pathToFileURL } from "node:url"
+import { replyFilePath } from "./file-explorer-ipc.ts"
 import { BROWSER_COMMAND, BROWSER_STATE, type BrowserCommand, type WebTagRef, type WebTagState } from "../preload/browser-api.ts"
 
 /** 单个宿主拥有的网页实例及上一次布局版本。 */
 interface Host {
   window: BrowserWindow
   views: Map<string, { view: WebContentsView; state: WebTagState; load(url: string): void }>
+  pendingLocalFiles: Map<string, object>
   visible?: WebContentsView
   revision: number
 }
@@ -36,6 +41,7 @@ function isWebUrl(value: unknown): boolean {
 export class TagManager {
   private readonly hosts = new Map<number, Host>()
   private browserSession?: Electron.Session
+  private readonly localFileContents = new WeakSet<Electron.WebContents>()
 
   /** 注册浏览器命令入口。
    * @param ipc Electron 主进程 IPC
@@ -46,7 +52,7 @@ export class TagManager {
       if (!host || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
         throw new Error("无权访问内置浏览器")
       }
-      this.handle(host, command)
+      return this.handle(host, command)
     })
   }
 
@@ -55,10 +61,11 @@ export class TagManager {
    */
   register(window: BrowserWindow): void {
     const id = window.webContents.id
-    const host: Host = { window, views: new Map(), revision: -1 }
+    const host: Host = { window, views: new Map(), pendingLocalFiles: new Map(), revision: -1 }
     this.hosts.set(id, host)
     const clear = () => {
       for (const key of host.views.keys()) this.close(host, key)
+      host.pendingLocalFiles.clear()
       host.revision = -1
     }
     window.webContents.on("did-start-navigation", (details, _url, isSameDocument, isMainFrame) => {
@@ -76,6 +83,7 @@ export class TagManager {
    * @param key 网页索引
    */
   private close(host: Host, key: string): void {
+    host.pendingLocalFiles.delete(key)
     const entry = host.views.get(key)
     if (!entry) return
     host.views.delete(key)
@@ -90,10 +98,11 @@ export class TagManager {
    * @param key 网页索引
    * @param ref 网页标签身份
    * @param url 初始网页地址
+   * @param localFile 使用原生文件网页的导航行为，弹出的标签继承该行为。
    * @param child Chromium 为新窗口提供的视图选项与选中方式
    * @returns 新标签的视图。
    */
-  private create(host: Host, key: string, ref: WebTagRef, url: string, child?: {
+  private create(host: Host, key: string, ref: WebTagRef, url: string, localFile = false, child?: {
     // Electron supplies the Chromium-created contents at runtime; its public callback type omits it.
     options: Electron.BrowserWindowConstructorOptions & { webContents?: Electron.WebContents }
     opened: NonNullable<WebTagState["opened"]>
@@ -104,32 +113,37 @@ export class TagManager {
       this.browserSession = session.fromPartition("persist:minou-browser")
       this.browserSession.setPermissionCheckHandler(() => false)
       this.browserSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
-      this.browserSession.on("will-download", (event) => event.preventDefault())
+      this.browserSession.on("will-download", (event, _item, contents) => {
+        if (!this.localFileContents.has(contents)) event.preventDefault()
+      })
     }
     const view = new WebContentsView(child?.options.webContents ? { webContents: child.options.webContents } : { webPreferences: {
-      session: this.browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      session: this.browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
     } })
     view.setVisible(false)
     const state: WebTagState = { ref, url, title: "", status: "loading", canGoBack: false, canGoForward: false }
     host.window.contentView.addChildView(view)
     const contents = view.webContents
+    if (localFile) this.localFileContents.add(contents)
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      if (!isWebUrl(url) && url !== "about:blank") return { action: "deny" }
+      if (!localFile && !isWebUrl(url) && url !== "about:blank") return { action: "deny" }
       return {
         action: "allow",
         outlivesOpener: true,
         overrideBrowserWindowOptions: { webPreferences: {
-          session: this.browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
+          session: this.browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
         } },
         createWindow: (options) => {
           const childRef = { sessionId: ref.sessionId, tagId: randomUUID() }
           const opened = host.visible === view && disposition !== "background-tab" ? "foreground" : "background"
-          return this.create(host, tagKey(childRef), childRef, url, { options, opened }).webContents
+          return this.create(host, tagKey(childRef), childRef, url, localFile, { options, opened }).webContents
         },
       }
     })
-    contents.on("will-navigate", (details, url) => { if (!isWebUrl(details.url ?? url)) details.preventDefault() })
-    contents.on("will-redirect", (details, url) => { if (!isWebUrl(details.url ?? url)) details.preventDefault() })
+    if (!localFile) {
+      contents.on("will-navigate", (details, url) => { if (!isWebUrl(details.url ?? url)) details.preventDefault() })
+      contents.on("will-redirect", (details, url) => { if (!isWebUrl(details.url ?? url)) details.preventDefault() })
+    }
 
     /** 发布当前实例状态，忽略已销毁的实例。 */
     const publish = () => {
@@ -141,7 +155,7 @@ export class TagManager {
     contents.on("did-start-navigation", (details, url, isSameDocument, isMainFrame) => {
       if (!(details.isMainFrame ?? isMainFrame) || (details.isSameDocument ?? isSameDocument)) return
       const address = details.url ?? url
-      if (!isWebUrl(address)) return
+      if (!localFile && !isWebUrl(address)) return
       state.url = address
       state.title = ""
       state.status = "loading"
@@ -161,7 +175,7 @@ export class TagManager {
     })
     contents.on("did-fail-load", (_event, code, message, address, mainFrame) => {
       if (!mainFrame || code === -3) return
-      if (isWebUrl(address)) state.url = address
+      if (localFile || isWebUrl(address)) state.url = address
       state.status = "error"
       state.error = message
       publish()
@@ -173,7 +187,7 @@ export class TagManager {
     })
     let loadVersion = 0
     /** 启动地址栏导航，并处理 Chromium 尚未提交文档时的失败。
-     * @param address 已校验的 HTTP(S) 地址
+     * @param address 当前标签接受的地址
      */
     const load = (address: string) => {
       const version = ++loadVersion
@@ -206,12 +220,43 @@ export class TagManager {
     return view
   }
 
+  /** 以原始文件地址打开本机 HTML，保留原生 Chromium 的文件和网络行为。
+   * @param host 发起命令的宿主。
+   * @param key 网页索引。
+   * @param ref 网页标签身份。
+   * @param href 回复提供的本地链接。
+   * @returns 加载目标标签的请求结果。
+   * @throws Error 当目标不是可访问的普通 HTML 文件。
+   */
+  private async openLocalHtml(host: Host, key: string, ref: WebTagRef, href: string): Promise<void> {
+    const path = replyFilePath(href)
+    if (![".html", ".htm"].includes(extname(path).toLowerCase())) throw new Error("请选择 HTML 文件")
+    if (host.views.get(key)?.state.status === "error") this.close(host, key)
+    const request = {}
+    host.pendingLocalFiles.set(key, request)
+    try {
+      const file = await stat(path)
+      if (host.pendingLocalFiles.get(key) !== request) return
+      if (!file.isFile()) throw new Error("请选择 HTML 文件")
+      const address = pathToFileURL(path)
+      if (/^file:/i.test(href)) {
+        const link = new URL(href)
+        address.search = link.search
+        address.hash = link.hash
+      }
+      this.create(host, key, ref, address.href, true)
+    } finally {
+      if (host.pendingLocalFiles.get(key) === request) host.pendingLocalFiles.delete(key)
+    }
+  }
+
   /** 校验并执行窗口级浏览器命令。
    * @param host 发起命令的宿主
    * @param command Renderer 请求
+   * @returns 本地文件创建请求的完成结果，其余命令同步处理。
    * @throws Error 当请求、引用或 URL 无效。
    */
-  private handle(host: Host, command: BrowserCommand): void {
+  private handle(host: Host, command: BrowserCommand): void | Promise<void> {
     if (command?.action === "present") {
       const { revision, active } = command.presentation
       if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("无效的浏览器布局版本")
@@ -241,6 +286,7 @@ export class TagManager {
     }
     const key = tagKey(command?.ref)
     if (command.action === "close") { this.close(host, key); return }
+    if (command.action === "createLocalHtml") return this.openLocalHtml(host, key, command.ref, command.href)
     if (command.action === "create" || command.action === "navigate") {
       if (!isWebUrl(command.url)) throw new Error("仅支持 HTTP 或 HTTPS 地址")
       if (command.action === "create") { this.create(host, key, command.ref, command.url); return }

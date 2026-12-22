@@ -23,14 +23,13 @@ export * from "./session-api.ts"
 
 const browserApi: MinouBrowserApi = {
   createWebTag: (ref, url) => browserCommand({ action: "create", ref, url }),
+  createLocalHtmlTag: (ref, href) => browserCommand({ action: "createLocalHtml", ref, href }),
   closeWebTag: (ref) => browserCommand({ action: "close", ref }),
   navigateWebTag: (ref, url) => browserCommand({ action: "navigate", ref, url }),
   goBack: (ref) => browserCommand({ action: "back", ref }),
   goForward: (ref) => browserCommand({ action: "forward", ref }),
   reload: (ref) => browserCommand({ action: "reload", ref }),
   present: (presentation) => browserCommand({ action: "present", presentation }),
-  openHtmlPreview: (projectId, href) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.openHtmlPreview, projectId, href),
-  closeHtmlPreview: (url) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.closeHtmlPreview, url),
   readReplyFile: (projectId, href) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.readReplyFile, projectId, href),
   openFileExplorer: (source) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.open, source),
   listExplorerDirectory: (handle, path) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.list, handle, path),

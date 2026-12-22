@@ -56,58 +56,28 @@ export function ReferencedFilePreview({ reference, theme }: { reference: FileRef
   </section>
 }
 
-/** 从主进程获取 HTML 预览地址，并在卸载时撤销目录授权。
- * @param props 当前项目、链接地址及可访问名称。
- * @returns 加载状态或独立来源的 HTML 预览帧。
- */
-function HtmlPreview({ projectId, href, name }: { projectId: string; href: string; name: string }) {
-  const [result, setResult] = useState<{ url: string } | { error: string }>()
-  useEffect(() => {
-    let active = true
-    let url: string | undefined
-    void window.minouBrowser.openHtmlPreview(projectId, href).then(
-      (address) => {
-        if (active) { url = address; setResult({ url: address }) }
-        else void window.minouBrowser.closeHtmlPreview(address).catch(console.error)
-      },
-      (error: unknown) => { if (active) setResult({ error: error instanceof Error ? error.message : String(error) }) },
-    )
-    return () => {
-      active = false
-      if (url) void window.minouBrowser.closeHtmlPreview(url).catch(console.error)
-    }
-  }, [projectId, href])
-
-  if (!result) return <p className="file-explorer-message" role="status">正在打开页面…</p>
-  if ("error" in result) return <p className="file-explorer-message" role="alert">无法打开页面。{result.error}</p>
-  return <iframe className="file-explorer-html" title={name} sandbox="allow-scripts allow-same-origin" src={result.url} />
-}
-
 /**
- * 读取助手回复引用，并在隔离的文档中渲染 HTML。
+ * 读取助手回复引用的代码或文本。
  * @param props 项目身份、原始链接、文件名称及高亮主题。
  * @returns 文件标签内的读取状态或正文。
  */
 export function ReplyFilePreview({ projectId, href, name, theme }: {
   projectId: string; href: string; name: string; theme: "light" | "dark"
 }) {
-  const html = /\.html?$/i.test(name)
   const [result, setResult] = useState<PreviewResult>()
   useEffect(() => {
-    if (html) return
     let active = true
     void window.minouBrowser.readReplyFile(projectId, href).then(
       (file) => { if (active) setResult({ file }) },
       (error: unknown) => { if (active) setResult({ error: error instanceof Error ? error.message : String(error) }) },
     )
     return () => { active = false }
-  }, [projectId, href, html])
+  }, [projectId, href])
 
   return <section className="file-explorer" aria-label="文件预览">
     <header className="file-explorer-header"><div className="file-explorer-heading"><h2 title={href}>{name}</h2></div></header>
     <div className="file-explorer-preview">
-      {html ? <HtmlPreview projectId={projectId} href={href} name={name} />
-        : !result ? <p className="file-explorer-message" role="status">正在读取文件…</p>
+      {!result ? <p className="file-explorer-message" role="status">正在读取文件…</p>
         : "error" in result ? <p className="file-explorer-message" role="alert">无法读取文件。{result.error}</p>
         : <PreviewContent file={result.file} name={name} path={href} theme={theme} />}
     </div>

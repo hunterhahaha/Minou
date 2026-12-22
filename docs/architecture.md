@@ -65,7 +65,7 @@ Renderer 负责页面、路由与展示缓存，不直接打开数据库、读�
 
 Composer 的 `@` 查询调用 [文件查看器 IPC](../src/main/file-explorer-ipc.ts)，用现有 ripgrep 枚举能力搜索当前项目的关联目录。会话 IPC 在接收结构化引用时校验目录关联、真实文件与正文位置。队列与 `user/message` 事件携带引用，模型历史只读取 `content`。历史和 Composer 的文件标签共用内置浏览器标签管理器及只读预览，打开时再次检查目录授权和目标文件。
 
-助手回复中的绝对文件链接也可以打开只读预览。HTML 使用独立来源的沙箱 iframe，主进程为每个实例签发临时的 `minou-preview:` 地址。页面可以执行内联 JavaScript 并通过相对路径加载项目工作目录或同一关联目录下的受支持资源。协议按请求核对目录授权及真实文件，预览离开或发起窗口主文档失效时撤销授权。预览页面没有 preload 接口，网页资源加载受预览内容安全策略约束。
+助手回复中的代码和文本链接使用只读文件查看器。本地 HTML 作为内置浏览器顶层页面打开，使用原始 `file:` 地址。页面和弹出标签在独立的 Chromium WebContents 中执行，启用 Chromium 沙箱与网络安全校验，没有 Minou 的 preload 接口或 Node.js 集成。资源请求、表单和导航由 Chromium 处理。
 
 模型配置的必填 `supportsReasoning` 从 Provider 数据库快照传入 Adapter。三个协议共用的推理请求片段仅在该字段为 true 时校验等级并拼装字段；普通请求和上下文压缩遵循相同规则。false 时忽略会话中保留的等级，不改变 ModelRef 或 Meta 的结构。CLI 将本次 `--supportreason` 的值传给 Adapter 工厂，默认开启，推理字段路径与可选等级仍来自模型配置。
 

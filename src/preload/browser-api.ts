@@ -38,6 +38,7 @@ export interface WebTagState {
 /** 网页实例操作的 IPC 请求。 */
 export type BrowserCommand =
   | { action: "create" | "navigate"; ref: WebTagRef; url: string }
+  | { action: "createLocalHtml"; ref: WebTagRef; href: string }
   | { action: "close" | "back" | "forward" | "reload"; ref: WebTagRef }
   | { action: "present"; presentation: BrowserPresentation }
 
@@ -69,14 +70,10 @@ export type FileExplorerFile = { size: number } & (
 )
 
 /** 文件资源查看器的固定 IPC 通道。 */
-export const HTML_PREVIEW_SCHEME = "minou-preview"
-
 export const FILE_EXPLORER_CHANNELS = {
   open: "browser:explorer:open",
   list: "browser:explorer:list",
   search: "browser:explorer:search",
-  openHtmlPreview: "browser:explorer:open-html-preview",
-  closeHtmlPreview: "browser:explorer:close-html-preview",
   readReplyFile: "browser:explorer:read-reply-file",
   read: "browser:explorer:read",
   close: "browser:explorer:close",
@@ -88,6 +85,8 @@ export interface MinouBrowserApi {
   searchProjectFiles(projectId: string, query: string): Promise<FileReference[]>
   /** 创建网页实例。 @param ref 标签身份 @param url 初始地址 @returns 实例创建结果。 */
   createWebTag(ref: WebTagRef, url: string): Promise<void>
+  /** 以原始文件地址创建顶层网页。 @param ref 标签身份。 @param href 本地 HTML 链接。 @returns 实例创建结果。 */
+  createLocalHtmlTag(ref: WebTagRef, href: string): Promise<void>
   /** 销毁实例。 @param ref 标签身份 @returns 销毁结果。 */
   closeWebTag(ref: WebTagRef): Promise<void>
   /** 导航至地址。 @param ref 标签身份 @param url 目标地址 @returns 导航命令结果。 */
@@ -108,10 +107,6 @@ export interface MinouBrowserApi {
   listExplorerDirectory(handle: string, relativePath: string): Promise<FileExplorerEntry[]>
   /** 读取有界文件预览。 @param handle 根目录句柄。 @param relativePath 相对文件路径。 @param absolutePath 引用中要核对的绝对路径。 @returns 元数据及可预览内容。 */
   readExplorerFile(handle: string, relativePath: string, absolutePath?: string): Promise<FileExplorerFile>
-  /** 建立 HTML 预览授权。 @param projectId 当前项目。 @param href 文件链接。 @returns 仅用于内置预览帧的地址。 */
-  openHtmlPreview(projectId: string, href: string): Promise<string>
-  /** 撤销本窗口的预览授权。 @param url 预览地址。 @returns 释放结果。 */
-  closeHtmlPreview(url: string): Promise<void>
   /** 读取项目内回复引用的文本文件。 @param projectId 当前项目。 @param href 原始文件链接。 @returns 受限的预览内容。 */
   readReplyFile(projectId: string, href: string): Promise<FileExplorerFile>
   /** 释放目录句柄。 @param handle 根目录句柄。 @returns 释放结果。 */
