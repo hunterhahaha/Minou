@@ -723,6 +723,32 @@ async function main() {
     return Math.round(tool.top - thinking.bottom)
   })()`), 2, "流式思考与工具卡片使用完成态过程组的间距")
   assert.equal(await evaluate("document.querySelector('.tool-detail') === window.originalToolNode && window.originalToolNode.open && document.activeElement === window.originalToolNode.querySelector('summary')"), true, "思考出现时工具保留原节点、展开状态和焦点")
+  const thinkingBody = "document.querySelector('.thinking-detail .process-content')"
+  const addThinking = (text) => pushToolEvents([
+    { type: "assistant/block_delta", turn: 1, step: 1, blockId: "thinking", delta: { type: "thinking", text } },
+  ]).then(() => until(() => evaluate(`${thinkingBody}.textContent.endsWith(${JSON.stringify(text)})`)))
+  await evaluate("document.querySelector('.thinking-detail').open = true")
+  await addThinking("\n读取思考正文".repeat(60))
+  await until(() => evaluate(`${thinkingBody}.scrollHeight > ${thinkingBody}.clientHeight`))
+  const scrollThinking = (top) => evaluate(`(() => {
+    const body = ${thinkingBody}
+    body.scrollTop = ${top}
+    body.dispatchEvent(new Event('scroll'))
+  })()`)
+  const thinkingAtBottom = () => evaluate(`(() => {
+    const body = ${thinkingBody}
+    return body.scrollHeight - body.clientHeight - body.scrollTop <= 1
+  })()`)
+  await scrollThinking("body.scrollHeight")
+  await addThinking("\n跟随追加")
+  assert.equal(await thinkingAtBottom(), true, "思考滚到底部后跟随追加")
+  await scrollThinking("40")
+  await addThinking("\n暂停追加")
+  assert.equal(await evaluate(`${thinkingBody}.scrollTop`), 40, "上滚阅读时保留思考正文的位置")
+  await scrollThinking("body.scrollHeight")
+  await addThinking("\n恢复追加")
+  assert.equal(await thinkingAtBottom(), true, "滚回思考底部后恢复跟随")
+  await evaluate("document.querySelector('.thinking-detail').open = false")
   await pushToolEvents([
     { type: "assistant/block_end", turn: 1, step: 1, blockId: "thinking", index: 0, block: thinking },
     { type: "assistant/block_end", turn: 1, step: 1, blockId: "block-shared", index: 1, block: toolBlock("shared", "first.ts") },

@@ -256,13 +256,36 @@ interface ToolDisplayContext {
   openTurnDiff?: () => void
 }
 /**
+ * 展示思考正文，在读者滚到底部后跟随流式追加。
+ * @param props 当前思考块的完整文本。
+ * @returns 保留原生展开交互的独立滚动区。
+ */
+function ThinkingBlock({ text }: { text: string }) {
+  const content = useRef<HTMLPreElement>(null)
+  const followsBottom = useRef(false)
+
+  useLayoutEffect(() => {
+    const node = content.current
+    if (followsBottom.current && node?.clientHeight) node.scrollTop = node.scrollHeight
+  }, [text])
+
+  return <details className="chat-detail thinking-detail">
+    <summary><IconBrain size={15} />思考过程</summary>
+    <pre ref={content} className="process-content" tabIndex={0} onScroll={(event) => {
+      const node = event.currentTarget
+      if (node.clientHeight) followsBottom.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 1
+    }}><code className="language-text">{text}</code></pre>
+  </details>
+}
+
+/**
  * 渲染正文、思考和工具详情。Shell 与终端交互共用输入原文及输出预览。
  * @param props Assistant 内容块、对应工具结果和审批决定，以及网页打开回调。
  * @returns Markdown 正文或思考/工具展开区域；结果不创建独立展开入口。
  */
 function AssistantBlock({ block, toolResult, approval, remote, loadedTools, openTurnDiff, onOpenWeb, onOpenReplyFile }: ToolDisplayContext & { block: AssistantContentBlock; onOpenWeb: SessionPageProps["onOpenWeb"]; onOpenReplyFile: SessionPageProps["onOpenReplyFile"] }) {
   if (block.type === "text") return <div className="assistant-text"><TranscriptMarkdown text={block.text} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} /></div>
-  if (block.type === "thinking") return <details className="chat-detail thinking-detail"><summary><IconBrain size={15} />思考过程</summary><pre className="process-content"><code className="language-text">{block.text}</code></pre></details>
+  if (block.type === "thinking") return <ThinkingBlock text={block.text} />
   const { action, target, title, status, Icon, terminalInput } = describeTool(block, toolResult, approval, remote)
   const shell = terminalInput !== undefined
   const fields = toolRecord(block.arguments)
