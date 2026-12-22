@@ -35,7 +35,7 @@ export type BrowserTag =
   | { kind: "diff"; id: string; eventId: string; file: FileChange }
   | { kind: "file-explorer"; id: string; projectId: string }
   | { kind: "file-reference"; id: string; file: FileReference }
-  | { kind: "reply-file"; id: string; projectId: string; href: string; name: string }
+  | { kind: "reply-file"; id: string; projectId: string; href: string; name: string; location?: { line: number } }
   | ({ kind: "web"; id: string } & Omit<WebTagState, "ref" | "opened" | "closed"> & { localFile?: { projectId: string; name: string } })
 
 /** 一个浏览器工作区的标签顺序、选中项和面板可见状态。 */
@@ -122,13 +122,22 @@ export class TagManager {
 
   /** 打开助手正文链接对应的文件标签。 @param sessionId 所属对话。 @param projectId 当前项目。 @param href 原始文件链接。 */
   openReplyFile(sessionId: string, projectId: string, href: string): void {
+    const suffix = /^(?:[a-z]:[\\/]|\/)/i.test(href) ? /:([1-9]\d*)(?::[1-9]\d*)?$/.exec(href) : null
+    const line = suffix ? Number(suffix[1]) : undefined
+    const location = line !== undefined && Number.isSafeInteger(line) ? { line } : undefined
+    if (suffix && location) href = href.slice(0, suffix.index)
     const path = /^file:/i.test(href) ? URL.parse(href)?.pathname ?? href : href
     const segment = path.split(/[\\/]/).at(-1) || href
     let name = segment
     try { name = decodeURIComponent(segment) } catch { /* 读取时由主进程报告无效链接。 */ }
     const id = JSON.stringify(["reply-file", projectId, href])
-    if (!/\.html?$/i.test(name)) {
-      this.open(sessionId, { kind: "reply-file", id, projectId, href, name })
+    if (location || !/\.html?$/i.test(name)) {
+      const state = this.get(sessionId)
+      const tag: BrowserTag = { kind: "reply-file", id: JSON.stringify(["reply-source", projectId, href]), projectId, href, name, location }
+      const tags = state.tags.some((item) => item.id === tag.id)
+        ? state.tags.map((item) => item.id === tag.id ? tag : item)
+        : [...state.tags, tag]
+      this.set(sessionId, { tags, activeTagId: tag.id, narrowPanel: "browser" })
       return
     }
     const existing = this.get(sessionId).tags.find((tag) => tag.id === id)
@@ -622,7 +631,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
         </div> : active?.kind === "reply-file" ? <div className="chat-browser-explorer-page" hidden={showChatTabContent}>
           <BrowserPageBoundary key={active.id} message="无法显示此文件的预览。">
             <Suspense fallback={<p className="chat-browser-message" role="status">正在加载文件预览…</p>}>
-              <ReplyFilePreview projectId={active.projectId} href={active.href} name={active.name} theme={theme} />
+              <ReplyFilePreview projectId={active.projectId} href={active.href} name={active.name} theme={theme} location={active.location} />
             </Suspense>
           </BrowserPageBoundary>
         </div> : active?.kind === "file-reference" ? <div className="chat-browser-explorer-page" hidden={showChatTabContent}>

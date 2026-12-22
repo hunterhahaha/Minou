@@ -107,13 +107,13 @@ async function main() {
       { type: "turn/start", turn: 1, model: replyModel },
       { type: "user/message", turn: 1, message: { id: "reply-user", role: "user", content: [{ type: "text", text: "创建页面" }] } },
       { type: "assistant/block_end", turn: 1, step: 1, blockId: "reply", index: 0, block: {
-        type: "text", text: `已创建页面：[hello.html](${pathToFileURL(replyHtml).href}) · [代码](${replyText}) · [图片](${pathToFileURL(join(workspace, "图片.png")).href}) · [**相对页面**](./hello.html) · [上级配置](../config.json) · [相对源码](src/main.ts)`,
+        type: "text", text: `已创建页面：[hello.html](${pathToFileURL(replyHtml).href}) · [代码](${replyText}) · [图片](${pathToFileURL(join(workspace, "图片.png")).href}) · [**相对页面**](./hello.html) · [上级配置](../config.json) · [相对源码](src/main.ts) · [第120行](${replyText}:120) · [第45行](${replyText}:45:3)`,
       } },
       { type: "assistant/message", turn: 1, step: 1, model: replyModel, message: { id: "reply-message", role: "assistant" } },
       { type: "turn/end", turn: 1, reason: "completed" },
     ].map((event, index) => ({ ...event, eventId: `reply-${index}`, sessionId: "shared-session", seq: index + 1, createdAt: new Date().toISOString() }))
     await Promise.all([
-      writeFile(join(directory, "示例.ts"), "export const viewer = true\n"),
+      writeFile(join(directory, "示例.ts"), "export const viewer = true\n" + Array.from({ length: 180 }, (_, index) => `// line ${index + 2}\n`).join("")),
       writeFile(join(directory, "慢文件.txt"), "旧预览结果"),
       writeFile(join(workspace, "笔记.txt"), "Minou 纯文本"),
       writeFile(join(workspace, "说明.md"), "# 本地 Markdown\n\n| 功能 | 状态 |\n| --- | --- |\n| 树 | **可用** |\n\n[链接](https://example.test/)\n"),
@@ -204,7 +204,7 @@ async function main() {
     await until("项目没有关联目录时禁用", () => evaluate(`${button("打开项目文件")}.title === "项目需要先关联文件夹"`))
     await evaluate(`location.hash = ${JSON.stringify(projectRoute)}`)
     await until("项目关联目录可打开", () => evaluate(`!${button("打开项目文件")}.disabled`))
-    await until("最终回复的文件链接", () => evaluate("document.querySelectorAll('.final-answer a').length === 3"))
+    await until("最终回复的文件链接", () => evaluate("document.querySelectorAll('.final-answer a').length === 5"))
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.final-answer span')]
       .filter(node => ['相对页面', '上级配置', '相对源码'].includes(node.textContent))
       .map(node => node.textContent)`), ["相对页面", "上级配置", "相对源码"])
@@ -247,6 +247,19 @@ async function main() {
     await until("绝对路径引用按代码预览", () => evaluate(
       "document.querySelector('[aria-label=文件预览] diffs-container')?.shadowRoot?.textContent.includes('export const viewer')",
     ))
+    const tabCount = await evaluate("document.querySelectorAll('.chat-browser-tab').length")
+    for (const [index, line] of [[3, 120], [4, 45]]) {
+      await click(replyLink(index))
+      await until(`滚动并高亮第 ${line} 行`, () => evaluate(`(() => {
+        const pane = document.querySelector('[aria-label=文件预览] .file-explorer-preview')
+        const row = pane?.querySelector('diffs-container')?.shadowRoot?.querySelector('[data-line="${line}"][data-selected-line]')
+        if (!row) return false
+        const visible = pane.getBoundingClientRect()
+        const target = row.getBoundingClientRect()
+        return pane.scrollTop > 0 && target.top >= visible.top && target.bottom <= visible.bottom
+      })()`))
+      assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab').length"), tabCount)
+    }
     await click(replyLink(2))
     await until("拒绝图片引用并保留当前对话", () => evaluate(
       "document.querySelector('[aria-label=文件预览] [role=alert]')?.textContent.includes('仅支持代码') && !!document.querySelector('.final-answer')",

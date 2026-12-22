@@ -1,5 +1,5 @@
 /** 根据主进程返回的内容显示单个文件的只读预览。 */
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react"
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react"
 import { getFiletypeFromFileName } from "@pierre/diffs"
 import { File } from "@pierre/diffs/react"
 import type { FileExplorerFile } from "../preload/browser-api.ts"
@@ -61,8 +61,8 @@ export function ReferencedFilePreview({ reference, theme }: { reference: FileRef
  * @param props 项目身份、原始链接、文件名称及高亮主题。
  * @returns 文件标签内的读取状态或正文。
  */
-export function ReplyFilePreview({ projectId, href, name, theme }: {
-  projectId: string; href: string; name: string; theme: "light" | "dark"
+export function ReplyFilePreview({ projectId, href, name, theme, location }: {
+  projectId: string; href: string; name: string; theme: "light" | "dark"; location?: { line: number }
 }) {
   const [result, setResult] = useState<PreviewResult>()
   useEffect(() => {
@@ -79,7 +79,7 @@ export function ReplyFilePreview({ projectId, href, name, theme }: {
     <div className="file-explorer-preview">
       {!result ? <p className="file-explorer-message" role="status">正在读取文件…</p>
         : "error" in result ? <p className="file-explorer-message" role="alert">无法读取文件。{result.error}</p>
-        : <PreviewContent file={result.file} name={name} path={href} theme={theme} />}
+        : <PreviewContent file={result.file} name={name} path={href} theme={theme} location={location} />}
     </div>
   </section>
 }
@@ -160,8 +160,8 @@ export function FilePreview({ handle, path, absolutePath, theme }: FilePreviewPr
  * @param props 已读取的文件、显示名称、路径及高亮主题。
  * @returns 文件正文或无法预览的详情。
  */
-function PreviewContent({ file, name, path, theme }: {
-  file: FileExplorerFile; name: string; path: string; theme: "light" | "dark"
+function PreviewContent({ file, name, path, theme, location }: {
+  file: FileExplorerFile; name: string; path: string; theme: "light" | "dark"; location?: { line: number }
 }) {
   switch (file.kind) {
     case "unsupported":
@@ -179,6 +179,7 @@ function PreviewContent({ file, name, path, theme }: {
       </PreviewBoundary>
     case "text": {
       const normalizedName = name.toLowerCase()
+      if (location) return <LocatedSource name={name} text={file.text} theme={theme} location={location} />
       if (/\.(md|markdown|mdown|mkd)$/.test(normalizedName)) {
         return <div className="file-explorer-markdown"><MarkdownContent text={file.text} /></div>
       }
@@ -192,4 +193,44 @@ function PreviewContent({ file, name, path, theme }: {
       return <pre className="file-explorer-text">{file.text}</pre>
     }
   }
+}
+
+/**
+ * 显示文件源码，待代码行渲染后将目标行滚入预览区域。
+ * @param props 文件内容、主题及本次点击的行号。
+ * @returns 带行号高亮的源码；越界时提示并显示文件。
+ */
+function LocatedSource({ name, text, theme, location }: {
+  name: string; text: string; theme: "light" | "dark"; location: { line: number }
+}) {
+  const source = useRef<HTMLDivElement>(null)
+  const exists = location.line <= text.replace(/\r?\n$/, "").split(/\r?\n/).length
+  useEffect(() => {
+    if (!exists) return
+    const root = source.current?.querySelector("diffs-container")?.shadowRoot
+    if (!root) return
+    const preview = source.current?.closest(".file-explorer-preview")
+    if (!preview) return
+    const observer = new MutationObserver(scrollToLine)
+    /** 在源代码完成渲染后只滚动一次，避免干扰用户随后手动滚动。 */
+    function scrollToLine() {
+      const row = root?.querySelector(`[data-line="${location.line}"]`)
+      if (!row || !preview) return
+      observer.disconnect()
+      const top = preview.scrollTop + row.getBoundingClientRect().top - preview.getBoundingClientRect().top
+      preview.scrollTop = top - (preview.clientHeight - row.getBoundingClientRect().height) / 2
+    }
+    observer.observe(root, { childList: true, subtree: true })
+    scrollToLine()
+    return () => observer.disconnect()
+  }, [exists, location, text])
+
+  return <div ref={source}>
+    {!exists && <p className="file-explorer-message" role="status">文件没有第 {location.line} 行。</p>}
+    <PreviewBoundary fallback={<pre className="file-explorer-text">{text}</pre>}>
+      <File file={{ name, contents: text, lang: getFiletypeFromFileName(name.toLowerCase()) }}
+        selectedLines={exists ? { start: location.line, end: location.line } : null}
+        options={{ themeType: theme, disableFileHeader: true }} />
+    </PreviewBoundary>
+  </div>
 }

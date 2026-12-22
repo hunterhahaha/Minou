@@ -13,7 +13,7 @@ import { readProjectWorkspace } from "./workspace-store.ts"
 
 /** 回复链接允许预览的源码、标记和纯文本格式。 */
 const replyTextExtensions = new Set([
-  ".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv",
+  ".html", ".htm", ".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv",
   ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".css", ".scss", ".less",
   ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".xml", ".sql", ".graphql",
   ".py", ".rb", ".php", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h", ".cpp",
