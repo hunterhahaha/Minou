@@ -146,6 +146,8 @@ export interface SessionPageProps {
   onOpenDiff(eventId: string, file: FileChange): void
   /** 在当前对话的浏览器标签中打开网页。 */
   onOpenWeb(url: string): void
+  /** 打开助手正文中的本地文件链接。 */
+  onOpenReplyFile(href: string): void
   /** 在当前对话的浏览器标签中预览项目文件。 */
   onOpenFile(reference: FileReference): void
 }
@@ -258,8 +260,8 @@ interface ToolDisplayContext {
  * @param props Assistant 内容块、对应工具结果和审批决定，以及网页打开回调。
  * @returns Markdown 正文或思考/工具展开区域；结果不创建独立展开入口。
  */
-function AssistantBlock({ block, toolResult, approval, remote, loadedTools, openTurnDiff, onOpenWeb }: ToolDisplayContext & { block: AssistantContentBlock; onOpenWeb: SessionPageProps["onOpenWeb"] }) {
-  if (block.type === "text") return <div className="assistant-text"><TranscriptMarkdown text={block.text} onOpenWeb={onOpenWeb} /></div>
+function AssistantBlock({ block, toolResult, approval, remote, loadedTools, openTurnDiff, onOpenWeb, onOpenReplyFile }: ToolDisplayContext & { block: AssistantContentBlock; onOpenWeb: SessionPageProps["onOpenWeb"]; onOpenReplyFile: SessionPageProps["onOpenReplyFile"] }) {
+  if (block.type === "text") return <div className="assistant-text"><TranscriptMarkdown text={block.text} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} /></div>
   if (block.type === "thinking") return <details className="chat-detail thinking-detail"><summary><IconBrain size={15} />思考过程</summary><pre className="process-content"><code className="language-text">{block.text}</code></pre></details>
   const { action, target, title, status, Icon, terminalInput } = describeTool(block, toolResult, approval, remote)
   const shell = terminalInput !== undefined
@@ -362,7 +364,7 @@ interface SessionTranscriptProps extends Omit<SessionPageProps, "providers"> {
  * @param props 对话缓存、文件和网页回调、可选操作区。
  * @returns 共用的聊天记录页面。
  */
-export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onOpenWeb, onOpenFile, pageRef, onRetry, footer }: SessionTranscriptProps) {
+export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onOpenWeb, onOpenReplyFile, onOpenFile, pageRef, onRetry, footer }: SessionTranscriptProps) {
   const key = sessionKey(projectId, sessionId)
   const history = state.sessionEventsByKey[key]
   const events = history ?? []
@@ -576,7 +578,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
       data-user-message-id={item.kind === "event" && item.event.type === "user/message" ? item.event.eventId : undefined}
       key={JSON.stringify([key, item.id])}>
       {item.kind === "assistant" ? item.blocks.map((content, index) =>
-        <AssistantBlock block={content} key={item.blockPositions[index]} onOpenWeb={onOpenWeb}
+        <AssistantBlock block={content} key={item.blockPositions[index]} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile}
           {...toolContext(content, item.turn, item.step)} />) : eventView(item.event)}
     </div>
   }
@@ -613,7 +615,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
         const id = JSON.stringify([key, item.id, item.blockPositions[index]])
         const context = toolContext(block, item.turn, item.step)
         const node = <div className="chat-entry assistant-entry" key={id}>
-          <AssistantBlock block={block} {...context} onOpenWeb={onOpenWeb} />
+          <AssistantBlock block={block} {...context} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} />
         </div>
         if (block.type === "text") {
           flushRun()
@@ -649,7 +651,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
               {block.durationMs !== undefined && <div className="message-label"><span className="turn-duration" data-turn-duration="completed" title={`工作了 ${formatTurnDuration(block.durationMs)}`}>工作了 {formatTurnDuration(block.durationMs)}</span></div>}
               {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{processView(process)}</details>}
               {block.finalAnswer.length > 0 && <div className="final-answer">
-                {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} />)}
+                {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} />)}
               </div>}
               {fileChanges.map((item) => itemView(item))}
               {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
@@ -674,7 +676,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
  * @param props 联合身份、工作区状态、模型选项与浏览器打开回调。
  * @returns 消息、审批、Queue、权限与固定在底部的输入区。
  */
-export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff, onOpenWeb, onOpenFile }: SessionPageProps) {
+export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff, onOpenWeb, onOpenReplyFile, onOpenFile }: SessionPageProps) {
   const usageTooltipId = useId()
   const key = sessionKey(projectId, sessionId)
   const events = state.sessionEventsByKey[key] ?? []
@@ -820,7 +822,7 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   }
 
   return <SessionTranscript projectId={projectId} sessionId={sessionId} state={state}
-    onOpenDiff={onOpenDiff} onOpenWeb={onOpenWeb} onOpenFile={onOpenFile}
+    onOpenDiff={onOpenDiff} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} onOpenFile={onOpenFile}
     pageRef={pageRef} onRetry={() => void state.load(projectId, sessionId, true).catch(() => {})}
     footer={<>
       {pendingMessages.length > 0 && <section className="queue-list" aria-label="待处理消息">{pendingMessages.map((message) =>

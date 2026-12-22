@@ -284,6 +284,7 @@ function SessionRoute() {
   return <SessionPage projectId={projectId} sessionId={sessionId} state={state} providers={providers}
       onOpenFile={(file) => browserTags.openFileReference(sessionId, file)}
       onOpenWeb={(url) => browserTags.openWeb(sessionId, url)}
+      onOpenReplyFile={(href) => browserTags.openReplyFile(sessionId, projectId, href)}
       onOpenDiff={(eventId, file) => browserTags.open(sessionId, { kind: "diff", id: JSON.stringify([eventId, file.path]), eventId, file })} />
 }
 

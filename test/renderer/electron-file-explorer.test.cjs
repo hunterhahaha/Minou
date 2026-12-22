@@ -1,9 +1,10 @@
 /** 真实 Electron 页面、preload 与只读目录 IPC 的文件查看器回归。 */
 const assert = require("node:assert/strict")
 const { mkdir, mkdtemp, rm, writeFile } = require("node:fs/promises")
+const { pathToFileURL } = require("node:url")
 const { tmpdir } = require("node:os")
 const { join, resolve, sep } = require("node:path")
-const { app, BrowserWindow, ipcMain, nativeImage } = require("electron")
+const { app, BrowserWindow, ipcMain, nativeImage, protocol, session } = require("electron")
 const { initializeConfigFiles } = require("../../dist/src/main/config-files.js")
 const { registerStartupDataIpcHandlers } = require("../../dist/src/main/startup-data-ipc.js")
 const { insertProjectWorkspace } = require("../../dist/src/main/workspace-store.js")
@@ -11,8 +12,9 @@ const { createTrustedIpcMain } = require("../../dist/src/main/electron-windows.j
 const { registerFileExplorerIpc } = require("../../dist/src/main/file-explorer-ipc.js")
 const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js")
 const { TagManager } = require("../../dist/src/main/tag-manager.js")
-const { FILE_EXPLORER_CHANNELS: channels } = require("../../dist/src/preload/browser-api.js")
+const { FILE_EXPLORER_CHANNELS: channels, HTML_PREVIEW_SCHEME } = require("../../dist/src/preload/browser-api.js")
 const { SESSION_IPC_CHANNELS } = require("../../dist/src/preload/session-api.js")
+protocol.registerSchemesAsPrivileged([{ scheme: HTML_PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 app.on("window-all-closed", () => {})
 
 /** @returns 自包含的两页 PDF，两页分别绘制红色和绿色矩形。 */
@@ -64,6 +66,31 @@ async function main() {
     await mkdir(join(directory, "空目录"), { recursive: true })
     await mkdir(second)
     await writeFile(join(second, "另一份.txt"), "另一个项目目录的文件")
+    const replyHtml = join(directory, "hello.html")
+    const replyText = join(directory, "示例.ts").split(sep).map(encodeURI).join("/")
+    await writeFile(join(workspace, "preview.css"), 'html { background: #12693c }')
+    await writeFile(join(directory, "message.mjs"), 'export const message = "按钮已点击"')
+    await writeFile(join(directory, "preview.js"), `
+      import { message } from "./message.mjs";
+      document.querySelector("button").addEventListener("click", () => {
+        document.querySelector("output").textContent = message + " · " + window.inlineResult;
+      });
+    `)
+    await writeFile(replyHtml, `<!doctype html><meta charset="utf-8">
+      <link rel="stylesheet" href="../preview.css"><style>button { color: rgb(18, 52, 86) }</style>
+      <h1>中文页面</h1><button type="button">试一下</button><output></output>
+      <script>window.inlineResult = "内联脚本已执行"</script>
+      <script type="module" src="./preview.js"></script>`)
+    const replyModel = { providerId: "fixture", protocol: "responses", modelId: "fixture", name: "测试模型", reasoningLevel: "medium" }
+    const replyEvents = [
+      { type: "turn/start", turn: 1, model: replyModel },
+      { type: "user/message", turn: 1, message: { id: "reply-user", role: "user", content: [{ type: "text", text: "创建页面" }] } },
+      { type: "assistant/block_end", turn: 1, step: 1, blockId: "reply", index: 0, block: {
+        type: "text", text: `已创建页面：[hello.html](${pathToFileURL(replyHtml).href}) · [代码](${replyText}) · [图片](${pathToFileURL(join(workspace, "图片.png")).href})`,
+      } },
+      { type: "assistant/message", turn: 1, step: 1, model: replyModel, message: { id: "reply-message", role: "assistant" } },
+      { type: "turn/end", turn: 1, reason: "completed" },
+    ].map((event, index) => ({ ...event, eventId: `reply-${index}`, sessionId: "shared-session", seq: index + 1, createdAt: new Date().toISOString() }))
     await Promise.all([
       writeFile(join(directory, "示例.ts"), "export const viewer = true\n"),
       writeFile(join(directory, "慢文件.txt"), "旧预览结果"),
@@ -88,9 +115,9 @@ async function main() {
     registerStartupDataIpcHandlers(trusted, paths)
     registerWindowIpcHandlers(trusted, BrowserWindow)
     trusted.handle(SESSION_IPC_CHANNELS.getSessionData, (_event, projectId, sessionId) => ({
-      projectId, sessionId, kind: "ordinary", events: [], streamEvents: [], latestSeq: 0,
+      projectId, sessionId, kind: "ordinary", events: projectId === emptyProjectId || projectId === "default" ? [] : replyEvents, streamEvents: [], latestSeq: replyEvents.length,
       summary: { sessionId, name: "另一个对话", updatedAt: new Date().toISOString() },
-      control: { revision: 0, throughSeq: 0, sandboxMode: "sandbox-full-access", phase: "idle", currentTurn: 0, pendingMessages: [], discardedMessages: [] },
+      control: { revision: 1, throughSeq: replyEvents.length, currentModel: replyModel, sandboxMode: "sandbox-full-access", phase: "idle", currentTurn: 1, pendingMessages: [], discardedMessages: [] },
     }))
     new TagManager(trusted).register(window)
     registerFileExplorerIpc({
@@ -106,7 +133,7 @@ async function main() {
           return result
         })
       },
-    }, paths.workspaceDatabasePath)
+    }, paths.workspaceDatabasePath, undefined, paths.rootDir, () => session.defaultSession.protocol)
     wc.on("console-message", (details) => { if (details.level === "error") rendererErrors.push(details.message) })
     const remoteRequests = []
     wc.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, ({ url }, callback) => {
@@ -145,7 +172,7 @@ async function main() {
         if (await check()) return
         await new Promise((resolve) => setTimeout(resolve, 30))
       }
-      assert.fail(`${label}\n${await evaluate("document.querySelector('#chat-browser-pane')?.innerText")}\n${rendererErrors.join("\n")}`)
+      assert.fail(`${label}\n${await evaluate("document.body.innerText")}\n${rendererErrors.join("\n")}`)
     }
 
     await evaluate("location.hash = '#/sessions/default/shared-session'")
@@ -156,6 +183,33 @@ async function main() {
     await until("项目没有关联目录时禁用", () => evaluate(`${button("打开项目文件")}.title === "项目需要先关联文件夹"`))
     await evaluate(`location.hash = ${JSON.stringify(projectRoute)}`)
     await until("项目关联目录可打开", () => evaluate(`!${button("打开项目文件")}.disabled`))
+    await until("最终回复的文件链接", () => evaluate("document.querySelectorAll('.final-answer a').length === 3"))
+    const replyLink = (index) => `document.querySelectorAll('.final-answer a')[${index}]`
+    await click(replyLink(0))
+    const previewFrame = () => wc.mainFrame.frames.find(({ url }) => url.startsWith(HTML_PREVIEW_SCHEME + ":"))
+    await until("HTML 在内置浏览器中加载外部和内联 CSS", async () => {
+      const frame = previewFrame()
+      return frame && await frame.executeJavaScript(`document.querySelector('h1')?.textContent === '中文页面'
+        && getComputedStyle(document.documentElement).backgroundColor === 'rgb(18, 105, 60)'
+        && getComputedStyle(document.querySelector('button')).color === 'rgb(18, 52, 86)'`)
+    })
+    const frame = previewFrame()
+    assert.equal(await frame.executeJavaScript("typeof window.minou + '/' + typeof window.require"), "undefined/undefined")
+    await until("外部 JS 和相对模块执行按钮事件", () => frame.executeJavaScript(`(() => {
+      document.querySelector('button').click()
+      return document.querySelector('output').textContent === '按钮已点击 · 内联脚本已执行'
+    })()`))
+    assert.equal(await frame.executeJavaScript(`fetch('/../../outside.js').then(result => result.status)`), 404)
+    await click(replyLink(1))
+    await until("绝对路径引用按代码预览", () => evaluate(
+      "document.querySelector('[aria-label=文件预览] diffs-container')?.shadowRoot?.textContent.includes('export const viewer')",
+    ))
+    await click(replyLink(2))
+    await until("拒绝图片引用并保留当前对话", () => evaluate(
+      "document.querySelector('[aria-label=文件预览] [role=alert]')?.textContent.includes('仅支持代码') && !!document.querySelector('.final-answer')",
+    ))
+    for (const label of ["关闭 图片.png", "关闭 示例.ts", "关闭 hello.html"]) await click(button(label))
+    if (await evaluate(`Boolean(${button("展开内置浏览器")})`)) await click(button("展开内置浏览器"))
     await click(button("打开项目文件"))
     await until("根目录列表", () => evaluate(`Boolean(${row("说明.md")})`))
     assert.deepEqual(lists(), [""])

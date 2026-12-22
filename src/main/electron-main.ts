@@ -9,7 +9,7 @@ import { registerShellSettings } from "./shell-settings.ts"
 import { join } from "node:path"
 import { homedir } from "node:os"
 
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron"
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from "electron"
 
 import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { initNetworkDispatcher } from "../../runtime/network/src/dispatcher.ts"
@@ -34,7 +34,10 @@ import { registerWindowIpcHandlers } from "./window-ipc.ts"
 import { registerFileExplorerIpc } from "./file-explorer-ipc.ts"
 import { DesktopSettings } from "./desktop-settings.ts"
 import { ElectronTray } from "./electron-tray.ts"
+import { HTML_PREVIEW_SCHEME } from "../preload/browser-api.ts"
 import { MXC_ENVIRONMENT_CHANNELS } from "../preload/session-api.ts"
+
+protocol.registerSchemesAsPrivileged([{ scheme: HTML_PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 
 /**
  * 初始化进程级资源，并以真实实现逐字段调用 `startElectronApp`。
@@ -84,7 +87,7 @@ async function main(): Promise<void> {
   })
   const tray = new ElectronTray(windows, desktopSettings)
   registerWindowIpcHandlers(trustedIpcMain, BrowserWindow, tray)
-  registerFileExplorerIpc(trustedIpcMain, paths.workspaceDatabasePath, rgPath)
+  registerFileExplorerIpc(trustedIpcMain, paths.workspaceDatabasePath, rgPath, paths.rootDir, () => session.defaultSession.protocol)
   trustedIpcMain.handle(MXC_ENVIRONMENT_CHANNELS.read, () => sessionRuntimeGlobal.getMxcEnvironmentConfig())
   trustedIpcMain.handle(MXC_ENVIRONMENT_CHANNELS.update, (_event, input) => sessionRuntimeGlobal.setMxcEnvironmentConfig(input))
   await startElectronApp({

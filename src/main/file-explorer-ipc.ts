@@ -3,12 +3,34 @@ import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { lstat, open, readdir, realpath } from "node:fs/promises"
 import { basename, extname, isAbsolute, join, parse, relative, sep } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { IpcMain, WebContents } from "electron"
 import { requireProjectId } from "../../runtime/session/src/project-id.ts"
 import type { FileReference, MessageFileReference } from "../../runtime/session/src/events.ts"
 import { bundledRipgrepPath, runRipgrep } from "../../runtime/tools/src/filesystem/index.ts"
-import { FILE_EXPLORER_CHANNELS, type FileExplorerEntry, type FileExplorerFile, type FileExplorerRoot } from "../preload/browser-api.ts"
+import { FILE_EXPLORER_CHANNELS, HTML_PREVIEW_SCHEME, type FileExplorerEntry, type FileExplorerFile, type FileExplorerRoot } from "../preload/browser-api.ts"
 import { readProjectWorkspace } from "./workspace-store.ts"
+
+/** 回复链接允许预览的源码、标记和纯文本格式。 */
+const replyTextExtensions = new Set([
+  ".html", ".htm", ".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv",
+  ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".css", ".scss", ".less",
+  ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".xml", ".sql", ".graphql",
+  ".py", ".rb", ".php", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h", ".cpp",
+  ".cc", ".hpp", ".swift", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".vue", ".svelte",
+])
+
+/** HTML 预览协议可返回的文本资源及其准确的响应类型。 */
+const previewTextTypes: ReadonlyMap<string, string> = new Map([
+  [".html", "text/html"], [".htm", "text/html"], [".css", "text/css"],
+  [".js", "text/javascript"], [".mjs", "text/javascript"], [".cjs", "text/javascript"],
+  [".json", "application/json"], [".svg", "image/svg+xml"],
+])
+
+const htmlPreviewPolicy = [
+  "default-src 'none'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:", "connect-src 'self'", "base-uri 'none'", "form-action 'none'",
+].join("; ")
 
 const MiB = 1024 * 1024
 const imageTypes: ReadonlyMap<string, string> = new Map([
@@ -183,11 +205,15 @@ async function readPreview(root: DirectoryGrant, value: unknown, absolutePath: u
  * @param ipc 已限制来源的主进程 IPC。
  * @param workspaceDatabasePath 当前工作区数据库。
  * @param rgPath 应用已安装的文件枚举程序路径。
+ * @param rootDir 应用数据根目录，用于定位项目自带工作目录。
+ * @param previewProtocol 首次打开 HTML 时可用的窗口会话协议注册器。
  */
 export function registerFileExplorerIpc(
   ipc: Pick<IpcMain, "handle">,
   workspaceDatabasePath: string,
   rgPath?: string,
+  rootDir?: string,
+  previewProtocol?: () => Pick<Electron.Protocol, "handle">,
 ): void {
   const windows = new WeakMap<WebContents, Map<string, DirectoryGrant>>()
   const registered = new WeakSet<WebContents>()
@@ -255,6 +281,132 @@ export function registerFileExplorerIpc(
     }
     return grant
   }
+
+  /**
+   * 解析回复链接与其当前授权目录。
+   * @param rawProjectId 项目身份。
+   * @param href 原始绝对路径或文件 URL。
+   * @returns 根目录授权、相对路径及文件扩展名。
+   * @throws Error 当文件格式或目录未经允许。
+   */
+  async function resolveReply(rawProjectId: unknown, href: unknown) {
+    const projectId = requireProjectId(rawProjectId)
+    if (typeof href !== "string" || href.length > 4096) throw new Error("无效的文件链接")
+    const target = /^file:/i.test(href) ? fileURLToPath(href) : decodeURIComponent(href)
+    if (!isAbsolute(target) || (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(target))) {
+      throw new Error("文件链接必须指向本机绝对路径")
+    }
+    const extension = extname(target).toLowerCase()
+    if (!replyTextExtensions.has(extension) && !/^(Dockerfile|Makefile|README|LICENSE)$/i.test(basename(target))) {
+      throw new Error("回复链接仅支持代码、文本和 HTML 文件")
+    }
+    const directories = projectId === "default" ? [] : readProjectWorkspace(workspaceDatabasePath, projectId).directories
+    const workspace = rootDir && join(rootDir, "sessions", projectId, "workspace")
+    for (const directory of workspace ? [...directories, workspace] : directories) {
+      if (!contains(directory, target)) continue
+      const root = await directoryGrant(projectId, directory)
+      const path = relative(directory, target).split(sep).join("/")
+      return { root, path, extension }
+    }
+    throw new Error("文件不在当前项目的工作目录或关联目录内")
+  }
+
+  /**
+   * 确认回复引用的根目录仍属于原项目。
+   * @param root 主进程发放的目录授权。
+   * @throws Error 当关联目录已移除。
+   */
+  function checkReplyRoot(root: DirectoryGrant): void {
+    if (rootDir && root.directoryPath === join(rootDir, "sessions", root.projectId, "workspace")) return
+    if (!readProjectWorkspace(workspaceDatabasePath, root.projectId).directories.includes(root.directoryPath)) {
+      throw new Error("此目录已取消项目关联")
+    }
+  }
+
+  ipc.handle(FILE_EXPLORER_CHANNELS.readReplyFile, async (_event, projectId: unknown, href: unknown) => {
+    const { root, path } = await resolveReply(projectId, href)
+    const preview = await readPreview(root, path, undefined)
+    checkReplyRoot(root)
+    return preview
+  })
+
+  /** 单个预览地址的访问范围及发起窗口。 */
+  const previews = new Map<string, { sender: WebContents; root: DirectoryGrant; entry: string }>()
+  const previewDocuments = new WeakMap<WebContents, object>()
+  let protocolInstalled = false
+
+  ipc.handle(FILE_EXPLORER_CHANNELS.openHtmlPreview, async ({ sender }, projectId: unknown, href: unknown) => {
+    if (!previewProtocol) throw new Error("HTML 预览不可用")
+    if (!previewDocuments.has(sender)) {
+      previewDocuments.set(sender, {})
+      const clear = () => {
+        previewDocuments.set(sender, {})
+        for (const [id, grant] of previews) if (grant.sender === sender) previews.delete(id)
+      }
+      sender.on("did-start-navigation", (details, _url, isSameDocument, isMainFrame) => {
+        if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isSameDocument)) clear()
+      })
+      sender.on("render-process-gone", clear)
+      sender.once("destroyed", clear)
+      sender.on("will-frame-navigate", (event) => {
+        if (event.isMainFrame) return
+        const target = URL.parse(event.url)
+        if (target?.protocol === HTML_PREVIEW_SCHEME + ":") {
+          const grant = previews.get(target.hostname)
+          if (grant?.sender === sender && target.pathname === "/" + grant.entry.split("/").map(encodeURIComponent).join("/")) return
+        }
+        event.preventDefault()
+      })
+    }
+    const document = previewDocuments.get(sender)
+    const { root, path, extension } = await resolveReply(projectId, href)
+    if (previewTextTypes.get(extension) !== "text/html") throw new Error("请选择 HTML 文件")
+    const entry = await readPreview(root, path, undefined)
+    if (entry.kind !== "text") throw new Error("HTML 文件太大或编码不受支持")
+    checkReplyRoot(root)
+    if (sender.isDestroyed() || previewDocuments.get(sender) !== document) throw new Error("预览请求已失效")
+
+    if (!protocolInstalled) {
+      previewProtocol().handle(HTML_PREVIEW_SCHEME, async (request) => {
+        const url = new URL(request.url)
+        const grant = previews.get(url.hostname)
+        if (!grant || request.method !== "GET") return new Response(null, { status: 404 })
+        try {
+          const requested = url.pathname.slice(1).split("/").map(decodeURIComponent)
+          if (!requested.every(isEntryName)) return new Response(null, { status: 404 })
+          const local = requested.join("/")
+          const extension = extname(local).toLowerCase()
+          const type = previewTextTypes.get(extension) ?? imageTypes.get(extension)
+          if (!type || (type === "text/html" && local !== grant.entry)) return new Response(null, { status: 404 })
+          checkReplyRoot(grant.root)
+          const file = await readPreview(grant.root, local, undefined)
+          checkReplyRoot(grant.root)
+          if (previews.get(url.hostname) !== grant) return new Response(null, { status: 404 })
+          if (file.kind !== "text" && file.kind !== "image") return new Response(null, { status: 415 })
+          return new Response(file.kind === "text" ? file.text : file.bytes, { headers: {
+            "Content-Type": type + (file.kind === "text" ? "; charset=utf-8" : ""),
+            "Content-Security-Policy": htmlPreviewPolicy,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+          } })
+        } catch {
+          return new Response(null, { status: 404 })
+        }
+      })
+      protocolInstalled = true
+    }
+    const id = randomUUID()
+    previews.set(id, { sender, root, entry: path })
+    return `${HTML_PREVIEW_SCHEME}://${id}/${path.split("/").map(encodeURIComponent).join("/")}`
+  })
+
+  ipc.handle(FILE_EXPLORER_CHANNELS.closeHtmlPreview, ({ sender }, address: unknown) => {
+    const url = typeof address === "string" ? URL.parse(address) : null
+    if (url?.protocol === HTML_PREVIEW_SCHEME + ":" && previews.get(url.hostname)?.sender === sender) {
+      previews.delete(url.hostname)
+    }
+  })
 
   ipc.handle(FILE_EXPLORER_CHANNELS.open, async ({ sender }, source: unknown): Promise<FileExplorerRoot> => {
     if (source === null || typeof source !== "object" || !("projectId" in source) || !("directoryPath" in source)

@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events"
 import { mkdtemp, mkdir, realpath, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
+import { pathToFileURL } from "node:url"
 import type { IpcMain, IpcMainInvokeEvent } from "electron"
 import { registerFileExplorerIpc, validateMessageFileReferences } from "../../src/main/file-explorer-ipc.ts"
 import { initializeWorkspaceDatabase, insertProjectWorkspace, readProjectWorkspace, saveProjectWorkspace } from "../../src/main/workspace-store.ts"
@@ -56,6 +57,15 @@ async function main(): Promise<void> {
     assert.deepEqual(await invoke(channels.list, root.handle, "空 格/"), [{ name: "read.txt", kind: "file" }])
     assert.deepEqual(await invoke(channels.read, root.handle, "空 格/read.txt"),
       { size: Buffer.byteLength("Minou 文件"), kind: "text", text: "Minou 文件" })
+    const replyFile = join(folder, "read.txt")
+    for (const href of [replyFile.split(sep).map(encodeURI).join("/"), pathToFileURL(replyFile).href]) {
+      assert.deepEqual(await invoke(channels.readReplyFile, projectId, href),
+        { size: Buffer.byteLength("Minou 文件"), kind: "text", text: "Minou 文件" })
+    }
+    await assert.rejects(invoke(channels.readReplyFile, projectId, join(workspace, "icon.PNG")), /仅支持代码/)
+    await assert.rejects(invoke(channels.readReplyFile, projectId, join(outside, "secret.txt")), /工作目录或关联目录/)
+    await assert.rejects(invoke(channels.readReplyFile, projectId, join(workspace, "escape", "secret.txt")), /链接/)
+    await assert.rejects(invoke(channels.readReplyFile, projectId, join(folder, "missing.html")), /ENOENT/)
     const [found] = await invoke(channels.search, projectId, "READ.TXT")
     assert.deepEqual(found, { projectId, directoryPath: workspace, relativePath: "空 格/read.txt", absolutePath: await realpath(join(folder, "read.txt")), name: "read.txt" })
     assert.deepEqual(await invoke(channels.search, projectId, "secret.txt"), [], "搜索不跟随越界链接")

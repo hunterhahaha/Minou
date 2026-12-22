@@ -11,6 +11,7 @@ import "./chat-browser.css"
 const PatchDiff = lazy(async () => ({ default: (await import("@pierre/diffs/react")).PatchDiff }))
 const FileExplorerViewer = lazy(() => import("./file-explorer-viewer.tsx"))
 const ReferencedFilePreview = lazy(async () => ({ default: (await import("./file-preview.tsx")).ReferencedFilePreview }))
+const ReplyFilePreview = lazy(async () => ({ default: (await import("./file-preview.tsx")).ReplyFilePreview }))
 const minimumSplitPercent = 25
 const maximumSplitPercent = 100 - minimumSplitPercent
 const splitFrequency = 18
@@ -34,6 +35,7 @@ export type BrowserTag =
   | { kind: "diff"; id: string; eventId: string; file: FileChange }
   | { kind: "file-explorer"; id: string; projectId: string }
   | { kind: "file-reference"; id: string; file: FileReference }
+  | { kind: "reply-file"; id: string; projectId: string; href: string; name: string }
   | ({ kind: "web"; id: string } & Omit<WebTagState, "ref" | "opened" | "closed">)
 
 /** 一个浏览器工作区的标签顺序、选中项和面板可见状态。 */
@@ -116,6 +118,15 @@ export class TagManager {
     const tag: BrowserTag = { kind: "file-reference", id, file }
     const tags = state.tags.some((item) => item.id === id) ? state.tags.map((item) => item.id === id ? tag : item) : [...state.tags, tag]
     this.set(sessionId, { tags, activeTagId: id, narrowPanel: "browser" })
+  }
+
+  /** 打开助手正文链接对应的文件标签。 @param sessionId 所属对话。 @param projectId 当前项目。 @param href 原始文件链接。 */
+  openReplyFile(sessionId: string, projectId: string, href: string): void {
+    const path = /^file:/i.test(href) ? URL.parse(href)?.pathname ?? href : href
+    const segment = path.split(/[\\/]/).at(-1) || href
+    let name = segment
+    try { name = decodeURIComponent(segment) } catch { /* 读取时由主进程报告无效链接。 */ }
+    this.open(sessionId, { kind: "reply-file", id: JSON.stringify(["reply-file", projectId, href]), projectId, href, name })
   }
 
   /**
@@ -226,6 +237,7 @@ function TeamSessionPage({ target, state, manager }: { target: TeamSessionTarget
   return <SessionTranscript projectId={projectId} sessionId={sessionId} state={state.history}
     onRetry={() => state.retry(target)}
     onOpenWeb={openWeb}
+    onOpenReplyFile={(href) => manager.openReplyFile(routerId, projectId, href)}
     onOpenFile={(file) => manager.openFileReference(routerId, file)}
     onOpenDiff={(eventId, file) => manager.open(routerId, { kind: "diff", id: JSON.stringify([sessionId, eventId, file.path]), eventId, file })} />
 }
@@ -271,6 +283,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   const visibleTags = browser.tags.filter((tag) => {
     if (tag.kind === "team-session") return tag.target.projectId === projectId && tag.target.routerId === sessionId
     if (tag.kind === "file-explorer") return tag.projectId === projectId
+    if (tag.kind === "reply-file") return tag.projectId === projectId
     if (tag.kind === "file-reference") return tag.file.projectId === projectId
     return true
   })
@@ -534,16 +547,16 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
             {visibleTags.map((tag) => {
               const label = tag.kind === "diff" ? tag.file.path : tag.kind === "web" ? tag.title || tag.url
                 : tag.kind === "team-session" ? tag.target.name
-                : tag.kind === "file-explorer" ? "项目文件" : tag.kind === "file-reference" ? tag.file.name : "新标签页"
+                : tag.kind === "file-explorer" ? "项目文件" : tag.kind === "file-reference" ? tag.file.name : tag.kind === "reply-file" ? tag.name : "新标签页"
               return <div className="chat-browser-tab chat-browser-tab-item" data-active={!showChatTabContent && active?.id === tag.id} key={tag.id}>
-                <button type="button" title={tag.kind === "file-reference" ? tag.file.absolutePath : label} aria-pressed={!showChatTabContent && active?.id === tag.id} onClick={() => {
+                <button type="button" title={tag.kind === "file-reference" ? tag.file.absolutePath : tag.kind === "reply-file" ? tag.href : label} aria-pressed={!showChatTabContent && active?.id === tag.id} onClick={() => {
                   setChatTabSelected(false)
                   manager.open(sessionId, tag)
                 }}>
                   {tag.kind === "diff" ? <IconFileDiff size={15} aria-hidden="true" />
                     : tag.kind === "team-session" ? <IconUsers size={15} aria-hidden="true" />
                     : tag.kind === "file-explorer" ? <IconFolderOpen size={15} aria-hidden="true" />
-                      : tag.kind === "file-reference" ? <IconFile size={15} aria-hidden="true" /> : <IconWorld size={15} aria-hidden="true" />}
+                      : (tag.kind === "file-reference" || tag.kind === "reply-file") ? <IconFile size={15} aria-hidden="true" /> : <IconWorld size={15} aria-hidden="true" />}
                   <span>{label}</span>
                 </button>
                 <button type="button" aria-label={"关闭 " + label} onClick={() => close(tag)}><IconX size={14} /></button>
@@ -588,6 +601,12 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
                 <PatchDiff patch={fileChangePatch(active.file)} options={{ diffStyle: "unified", overflow: "wrap", themeType: theme }} />
               </Suspense>
             </BrowserPageBoundary>}
+        </div> : active?.kind === "reply-file" ? <div className="chat-browser-explorer-page" hidden={showChatTabContent}>
+          <BrowserPageBoundary key={active.id} message="无法显示此文件的预览。">
+            <Suspense fallback={<p className="chat-browser-message" role="status">正在加载文件预览…</p>}>
+              <ReplyFilePreview projectId={active.projectId} href={active.href} name={active.name} theme={theme} />
+            </Suspense>
+          </BrowserPageBoundary>
         </div> : active?.kind === "file-reference" ? <div className="chat-browser-explorer-page" hidden={showChatTabContent}>
           <BrowserPageBoundary key={active.id} message="无法显示此文件的预览。">
             <Suspense fallback={<p className="chat-browser-message" role="status">正在加载文件预览…</p>}>
