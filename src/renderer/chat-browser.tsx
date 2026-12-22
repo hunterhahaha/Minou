@@ -332,9 +332,9 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   const maximizeLabel = browserMaximized ? "恢复分栏" : "铺满工作区"
   const api = window.minouBrowser
 
-  const canOpenProjectFiles = Boolean(api && project?.directories.length)
+  const canOpenProjectFiles = Boolean(api && (project || projectId === "default"))
   const projectFilesTitle = canOpenProjectFiles ? "打开项目文件"
-    : projectId === "default" ? "进入项目后可查看关联文件夹" : "项目需要先关联文件夹"
+    : "项目文件不可用"
 
   useLayoutEffect(() => {
     setBrowserMaximized(false)

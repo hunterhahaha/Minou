@@ -64,6 +64,11 @@ async function main() {
     insertProjectWorkspace(paths.workspaceDatabasePath, {
       version: 1, id: emptyProjectId, name: "空项目", updatedAt: new Date().toISOString(), directories: [], sessions: [],
     })
+    for (const id of ["default", emptyProjectId, projectId]) {
+      const builtin = join(paths.rootDir, "sessions", id, "workspace")
+      await mkdir(builtin, { recursive: true })
+      await writeFile(join(builtin, "内置.txt"), id)
+    }
     await mkdir(join(directory, "空目录"), { recursive: true })
     await mkdir(second)
     await writeFile(join(second, "另一份.txt"), "另一个项目目录的文件")
@@ -199,10 +204,18 @@ async function main() {
     await evaluate("location.hash = '#/sessions/default/shared-session'")
     await until("浏览器入口", () => evaluate(`Boolean(${button("展开内置浏览器")})`))
     await click(button("展开内置浏览器"))
-    assert.equal(await evaluate(`${button("打开项目文件")}.disabled`), true)
+    await click(button("打开项目文件"))
+    await until("默认会话显示内置文件", () => evaluate(`Boolean(${row("内置.txt")})`))
+    await click(row("内置.txt"))
+    await until("预览默认会话内置文件", () => evaluate(`${preview}.querySelector("pre")?.textContent === "default"`))
+    await click(button("关闭 项目文件"))
     await evaluate(`location.hash = '#/sessions/${emptyProjectId}/shared-session'`)
-    await until("项目没有关联目录时禁用", () => evaluate(`${button("打开项目文件")}.title === "项目需要先关联文件夹"`))
+    await until("无关联目录的项目可打开文件树", () => evaluate(`!${button("打开项目文件")}.disabled`))
+    await click(button("打开项目文件"))
+    await until("无关联目录的项目显示内置文件", () => evaluate(`Boolean(${row("内置.txt")})`))
+    await click(button("关闭 项目文件"))
     await evaluate(`location.hash = ${JSON.stringify(projectRoute)}`)
+    requests.length = 0
     await until("项目关联目录可打开", () => evaluate(`!${button("打开项目文件")}.disabled`))
     await until("最终回复的文件链接", () => evaluate("document.querySelectorAll('.final-answer a').length === 5"))
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.final-answer span')]
@@ -479,8 +492,8 @@ async function main() {
     await click(row("说明.md"))
     await until("窄窗 Markdown 预览", () => evaluate(`${preview}.querySelector('h1')?.textContent === '本地 Markdown'`))
     await capture("file-explorer-dark.png")
-    const switcher = `document.querySelector('select[aria-label="项目关联文件夹"]')`
-    assert.deepEqual(await evaluate(`[...${switcher}.options].map(option => option.textContent.trim())`), ["资源样例", "第二个目录"])
+    const switcher = `document.querySelector('select[aria-label="项目文件夹"]')`
+    assert.deepEqual(await evaluate(`[...${switcher}.options].map(option => option.textContent.trim())`), ["资源样例", "第二个目录", "内置工作目录"])
     const beforeSwitch = await width()
     const count = await evaluate("document.querySelectorAll('.chat-browser-tab').length")
     await evaluate(`${switcher}.value = ${JSON.stringify(second)}; ${switcher}.dispatchEvent(new Event("change", { bubbles: true }))`)

@@ -22,11 +22,12 @@ interface SelectedFile {
 }
 
 /**
- * 渲染项目的只读双栏，切换关联目录时保留分栏状态。
+ * 渲染项目的只读双栏，切换目录时保留分栏状态。
  * @param props 项目、当前关联目录及主题。
  * @returns 左侧文件内容与独立的右侧树面板。
  */
-export default function FileExplorerViewer({ projectId, directories, theme }: FileExplorerViewerProps) {
+export default function FileExplorerViewer({ projectId, directories: linkedDirectories, theme }: FileExplorerViewerProps) {
+  const directories = [...linkedDirectories, "workspace"]
   const [preferredDirectory, setPreferredDirectory] = useState("")
   const directory = directories.includes(preferredDirectory) ? preferredDirectory : directories[0]
   const [selectedFile, setSelectedFile] = useState<SelectedFile>()
@@ -77,7 +78,7 @@ export default function FileExplorerViewer({ projectId, directories, theme }: Fi
       <section className="file-explorer-preview" aria-label="文件预览">
         {file ? <FilePreview key={file.path} handle={file.handle} path={file.path} theme={theme} />
           : <div className="file-explorer-empty"><IconFile size={28} stroke={1.4} aria-hidden="true" />
-            <p>{directory ? "从文件树选择要查看的文件" : "项目尚未关联文件夹"}</p></div>}
+            <p>从文件树选择要查看的文件</p></div>}
       </section>
       <div className="file-explorer-divider" role="separator" tabIndex={0} hidden={!expanded}
         aria-label="调整文件树宽度" aria-controls={panelId} aria-orientation="vertical"
@@ -104,14 +105,14 @@ export default function FileExplorerViewer({ projectId, directories, theme }: Fi
         <div className="file-explorer-root" title={directory}>
           <IconFolder size={16} aria-hidden="true" />
           {directories.length > 1
-            ? <select aria-label="项目关联文件夹" value={directory} onChange={(event) => setPreferredDirectory(event.target.value)}>
+            ? <select aria-label="项目文件夹" value={directory} onChange={(event) => setPreferredDirectory(event.target.value)}>
               {directories.map((path, index) => <option key={path} value={path} title={path}>
                 {names.indexOf(names[index]) === names.lastIndexOf(names[index]) ? names[index] : path}
               </option>)}
             </select>
-            : <h3>{directory ? directoryName(directory) : "项目文件夹"}</h3>}
+            : <h3>{directoryName(directory)}</h3>}
         </div>
-        {directory && <ProjectDirectory key={directory} projectId={projectId} directory={directory} onSelect={setSelectedFile} />}
+        <ProjectDirectory key={directory} projectId={projectId} directory={directory} onSelect={setSelectedFile} />
       </aside>
     </div>
   </section>
@@ -119,6 +120,7 @@ export default function FileExplorerViewer({ projectId, directories, theme }: Fi
 
 /** 获取可读的目录名称。 @param path 配置中的目录。 @returns 最后一段路径或根名称。 */
 function directoryName(path: string): string {
+  if (path === "workspace") return "内置工作目录"
   return path.replace(/[/\\]+$/, "").split(/[/\\]/).at(-1) || path
 }
 
@@ -140,7 +142,7 @@ function ProjectDirectory({ projectId, directory, onSelect }: {
     const release = () => {
       if (handle) void window.minouBrowser.closeFileExplorer(handle).catch(console.error)
     }
-    void window.minouBrowser.openFileExplorer({ projectId, directoryPath: directory }).then((result) => {
+    void window.minouBrowser.openFileExplorer(directory === "workspace" ? { projectId, workspace: true } : { projectId, directoryPath: directory }).then((result) => {
       handle = result.handle
       if (current) setRoot(result)
       else release()

@@ -41,15 +41,25 @@ async function main(): Promise<void> {
       version: 1, id: projectId, name: "Test", updatedAt: new Date().toISOString(), directories: [workspace, second], sessions: [],
     })
 
+    const builtin = join(temp, "sessions", projectId, "workspace")
+    await mkdir(builtin, { recursive: true })
+    await writeFile(join(builtin, "internal.txt"), "built in")
+
     const sender = new EventEmitter()
     const other = new EventEmitter()
     const handlers = new Map<string, Parameters<IpcMain["handle"]>[1]>()
-    registerFileExplorerIpc({ handle: (channel, listener) => { handlers.set(channel, listener) } }, database)
+    registerFileExplorerIpc({ handle: (channel, listener) => { handlers.set(channel, listener) } }, database, undefined, temp)
 
     /** 调用指定窗口的 handler。 @param channel 测试通道。 @param args 请求参数。 @returns handler 结果。 */
     const invoke = async (channel: string, ...args: unknown[]) =>
       handlers.get(channel)!({ sender } as unknown as IpcMainInvokeEvent, ...args)
     await assert.rejects(invoke(channels.open), /请提供项目及关联目录/)
+    const internal: FileExplorerRoot = await invoke(channels.open, { projectId, workspace: true })
+    assert.equal(internal.path, await realpath(builtin))
+    assert.deepEqual(await invoke(channels.list, internal.handle, ""), [{ name: "internal.txt", kind: "file" }])
+    assert.deepEqual(await invoke(channels.read, internal.handle, "internal.txt"),
+      { size: 8, kind: "text", text: "built in" })
+    await assert.rejects(invoke(channels.open, { projectId: "default", directoryPath: builtin }), /只能打开/)
     const root: FileExplorerRoot = await invoke(channels.open, { projectId, directoryPath: workspace })
     assert.equal(root.path, await realpath(workspace))
     assert.deepEqual((await invoke(channels.list, root.handle, "")).map((entry: { name: string }) => entry.name).sort(),

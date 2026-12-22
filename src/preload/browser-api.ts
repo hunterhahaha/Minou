@@ -45,8 +45,8 @@ export type BrowserCommand =
 export const BROWSER_COMMAND = "browser:command"
 export const BROWSER_STATE = "browser:state"
 
-/** 指定项目及其一个已关联的绝对目录。 */
-export type FileExplorerSource = { projectId: string; directoryPath: string }
+/** 指定项目的关联绝对目录或内置工作目录。 */
+export type FileExplorerSource = { projectId: string; directoryPath: string } | { projectId: string; workspace: true }
 
 /** 已授权的根目录及仅在发起窗口有效的读取句柄。 */
 export interface FileExplorerRoot {

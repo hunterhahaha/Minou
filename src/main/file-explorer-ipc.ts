@@ -267,6 +267,17 @@ export function registerFileExplorerIpc(
   })
 
   /**
+   * 获取当前项目文件树可打开的根目录。
+   * @param projectId 已校验的项目 ID。
+   * @returns 关联目录与配置根下的内置工作目录。
+   * @throws Error 当非默认项目不存在时抛出。
+   */
+  function explorerDirectories(projectId: string): string[] {
+    const directories = projectId === "default" ? [] : readProjectWorkspace(workspaceDatabasePath, projectId).directories
+    return rootDir ? [...directories, join(rootDir, "sessions", projectId, "workspace")] : directories
+  }
+
+  /**
    * 查找发起窗口仍持有的目录授权。
    * @param sender 发起请求的主窗口 WebContents。
    * @param handle 主进程发放的读取句柄。
@@ -276,7 +287,7 @@ export function registerFileExplorerIpc(
   function grantFor(sender: WebContents, handle: unknown): DirectoryGrant {
     const grant = typeof handle === "string" ? windows.get(sender)?.get(handle) : undefined
     if (!grant) throw new Error("目录访问已失效，请重新打开文件夹")
-    if (!readProjectWorkspace(workspaceDatabasePath, grant.projectId).directories.includes(grant.directoryPath)) {
+    if (!explorerDirectories(grant.projectId).includes(grant.directoryPath)) {
       if (typeof handle === "string") windows.get(sender)?.delete(handle)
       throw new Error("此目录已取消项目关联")
     }
@@ -328,14 +339,20 @@ export function registerFileExplorerIpc(
   })
 
   ipc.handle(FILE_EXPLORER_CHANNELS.open, async ({ sender }, source: unknown): Promise<FileExplorerRoot> => {
-    if (source === null || typeof source !== "object" || !("projectId" in source) || !("directoryPath" in source)
-      || typeof source.directoryPath !== "string" || !isAbsolute(source.directoryPath)) {
+    if (source === null || typeof source !== "object" || !("projectId" in source)) {
       throw new Error("请提供项目及关联目录")
     }
     const projectId = requireProjectId(source.projectId)
-    const selected = source.directoryPath
-    const directoryPath = readProjectWorkspace(workspaceDatabasePath, projectId).directories
-      .find((directory) => relative(directory, selected) === "")
+    const roots = explorerDirectories(projectId)
+    let directoryPath: string | undefined
+    if ("workspace" in source && source.workspace === true && !("directoryPath" in source)) {
+      directoryPath = rootDir ? roots.at(-1) : undefined
+    } else if ("directoryPath" in source && typeof source.directoryPath === "string" && isAbsolute(source.directoryPath)) {
+      const selected = source.directoryPath
+      directoryPath = roots.find((directory) => relative(directory, selected) === "")
+    } else {
+      throw new Error("请提供项目及关联目录")
+    }
     if (directoryPath === undefined) throw new Error("只能打开项目关联目录")
 
     if (!registered.has(sender)) {
@@ -350,7 +367,7 @@ export function registerFileExplorerIpc(
     if (!grants) windows.set(sender, grants = new Map())
     const grant = await directoryGrant(projectId, directoryPath)
     if (windows.get(sender) !== grants) throw new Error("文件夹打开请求已失效")
-    if (!readProjectWorkspace(workspaceDatabasePath, projectId).directories.includes(directoryPath)) {
+    if (!explorerDirectories(projectId).includes(directoryPath)) {
       throw new Error("此目录已取消项目关联")
     }
     const handle = randomUUID()
