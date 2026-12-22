@@ -107,7 +107,7 @@ async function main() {
       { type: "turn/start", turn: 1, model: replyModel },
       { type: "user/message", turn: 1, message: { id: "reply-user", role: "user", content: [{ type: "text", text: "创建页面" }] } },
       { type: "assistant/block_end", turn: 1, step: 1, blockId: "reply", index: 0, block: {
-        type: "text", text: `已创建页面：[hello.html](${pathToFileURL(replyHtml).href}) · [代码](${replyText}) · [图片](${pathToFileURL(join(workspace, "图片.png")).href})`,
+        type: "text", text: `已创建页面：[hello.html](${pathToFileURL(replyHtml).href}) · [代码](${replyText}) · [图片](${pathToFileURL(join(workspace, "图片.png")).href}) · [**相对页面**](./hello.html) · [上级配置](../config.json) · [相对源码](src/main.ts)`,
       } },
       { type: "assistant/message", turn: 1, step: 1, model: replyModel, message: { id: "reply-message", role: "assistant" } },
       { type: "turn/end", turn: 1, reason: "completed" },
@@ -205,6 +205,13 @@ async function main() {
     await evaluate(`location.hash = ${JSON.stringify(projectRoute)}`)
     await until("项目关联目录可打开", () => evaluate(`!${button("打开项目文件")}.disabled`))
     await until("最终回复的文件链接", () => evaluate("document.querySelectorAll('.final-answer a').length === 3"))
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.final-answer span')]
+      .filter(node => ['相对页面', '上级配置', '相对源码'].includes(node.textContent))
+      .map(node => node.textContent)`), ["相对页面", "上级配置", "相对源码"])
+    const beforeRelativeClick = await evaluate("location.href")
+    await evaluate("document.querySelector('.final-answer strong').click()")
+    assert.equal(await evaluate("location.href"), beforeRelativeClick)
+    assert.equal(await evaluate("Boolean(document.querySelector('[aria-label=文件预览]'))"), false)
     const replyLink = (index) => `document.querySelectorAll('.final-answer a')[${index}]`
     await click(replyLink(0))
     const browserContents = (url) => window.contentView.children.find((view) => view.webContents?.getURL() === url)?.webContents

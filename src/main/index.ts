@@ -143,9 +143,12 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
       projectGroupId: String(projectId),
       databasePath: runtimeDatabasePath,
       metaDatabasePath: identity?.role === "member" ? runtimeDatabasePath : options.configPaths.metaDatabasePath,
-      systemPrompt: identity?.role === "router" ? ROUTER_PROMPT
-        : identity?.role === "member" ? [MEMBER_PROMPT, identity.identityPrompt].filter(Boolean).join("\n\n")
-        : [options.sessionRuntime.systemPrompt, UPDATE_PLAN_PROMPT, ASK_USER_PROMPT].join("\n\n"),
+      systemPrompt: [
+        ...(identity?.role === "router" ? [ROUTER_PROMPT]
+          : identity?.role === "member" ? [MEMBER_PROMPT, identity.identityPrompt]
+          : [options.sessionRuntime.systemPrompt, UPDATE_PLAN_PROMPT, ASK_USER_PROMPT]),
+        "When referencing a local file in your final reply, always use its absolute path, including in Markdown link destinations. Never use a relative file path in a final-reply file reference.",
+      ].filter(Boolean).join("\n\n"),
       global: options.sessionRuntime.global,
       onStateChanged,
       ...(identity && { team: team.runtime(identity) }),

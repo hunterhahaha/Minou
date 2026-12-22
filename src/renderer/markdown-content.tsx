@@ -29,7 +29,9 @@ export function MarkdownContent({ text, onOpenWeb, onOpenReplyFile }: MarkdownCo
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) =>
       href && localFile.test(href)
         ? <a href="#" onClick={(event) => { event.preventDefault(); onOpenReplyFile?.(href) }}>{children}</a>
-        : <a href={href || undefined}>{children}</a>,
+        : href && /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href) && !/^[a-z]:(?![\\/])/i.test(href)
+          ? <a href={href}>{children}</a>
+          : <span>{children}</span>,
   }
   return <div className="markdown-content" onClick={(event) => {
     if (!onOpenWeb || event.defaultPrevented || !(event.target instanceof Element)) return
