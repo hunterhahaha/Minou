@@ -685,6 +685,14 @@ router.MODEL_ADAPTER_REGISTRY = {
       ["denied", "denied", "approved"])
     assert.match(permissions.requests[1].messages.at(-1)!.content, /own session/)
     const pidPath = join(root, "shell-pid.txt")
+    const fullAccessPath = join(root, "full-access-shell.txt")
+    const fullAccessShell = await run(["--sandbox-mode", "full-access"], (_body, attempt, response) =>
+      attempt === 1 ? reply(response, [{ name: "shell", args: { command: windows
+        ? `Set-Content -LiteralPath '${fullAccessPath.replaceAll("'", "''")}' -Value cli-full-access`
+        : `echo cli-full-access > '${fullAccessPath}'`, yieldTimeMs: 5000 } }], "") : reply(response))
+    assert.equal(fullAccessShell.code, 0, fullAccessShell.stderr)
+    assert.equal((await readFile(fullAccessPath, "utf8")).trim(), "cli-full-access")
+    assert.ok(!fullAccessShell.events.some(event => event.type === "approval/request" || event.type === "approval/result"))
     const shellTimeout = await run(["--timeout", "2", "--auto-approve-groups", "shell"], (_body, _attempt, response) =>
       reply(response, [{ name: "shell", args: { command: windows
         ? `$PID | Set-Content -LiteralPath '${pidPath.replaceAll("'", "''")}'; ${sleep}`
@@ -695,7 +703,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     assert.throws(() => process.kill(pid, 0), "取消后真实 Shell 进程必须已经释放")
     const terminalPidPath = join(root, "terminal-pid.txt")
     let terminalId: number
-    const terminalCase = await run(["--restrict-system-tools", "true", "--system-tools", "terminal", "--auto-approve-tools", "terminal",
+    const terminalCase = await run(["--restrict-system-tools", "true", "--system-tools", "terminal", "--sandbox-mode", "full-access",
       "--shell-timeout-ms", "1"], (body, attempt, response) => {
       assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ["shell", "shell_input"])
       if (attempt === 1) {
@@ -711,6 +719,7 @@ router.MODEL_ADAPTER_REGISTRY = {
     })
     assert.equal(terminalCase.code, 0, terminalCase.stderr)
     assert.match(terminalCase.stdout, /SHELL_FORBIDDEN/)
+    assert.ok(!terminalCase.events.some(event => event.type === "approval/request" || event.type === "approval/result"))
     const terminalResults = terminalCase.events.filter(event => event.type === "tool/result").slice(1)
     assert.ok(terminalResults.length >= 2 && terminalResults.every(event => event.result.status === "success"))
     assert.ok(existsSync(terminalPidPath), JSON.stringify(terminalResults))

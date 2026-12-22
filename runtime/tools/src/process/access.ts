@@ -31,7 +31,7 @@ export interface ProcessAccessState {
 export type LoadProcessAccess = (projectId: string, sessionId: string) => ProcessAccessState
 
 /**
- * 验证原生进程上下文，根据命令免审结论或现有会话权限等待审批。
+ * 验证原生进程上下文。完全访问直接执行，其他模式根据命令检查或会话权限等待审批。
  * @param name - 当前请求执行的进程工具名称，用于审批记录和原因说明。
  * @param context - 已检查的业务参数、调用身份、取消信号和 Runtime 注入资源。
  * @param load - 从数据库读取当前权限与工作目录的端口。
@@ -46,6 +46,10 @@ export async function authorizeProcess(name: string, context: ToolExecutionConte
   if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
   if (commandApproval) {
     const state = load(runtime.projectId, runtime.sessionId)
+    if (state.sandboxMode === "full-access") {
+      if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
+      return { runtime, cwd: state.cwd }
+    }
     const reason = await commandApproval(state)
     if (reason !== false) await approveProcessCommand(name, reason, context)
     if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
