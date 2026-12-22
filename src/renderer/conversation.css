@@ -207,7 +207,14 @@
 .process-group > summary::after, .tool-detail > summary::after { margin-inline-start: auto; opacity: 1; }
 .process-group > summary > span { min-width: 0; overflow-wrap: anywhere; }
 .process-group-body { margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--border); }
-.turn-process .process-group-body > .chat-entry, .process-group-body .chat-detail { margin-block: 2px; }
+/* Keep consecutive process rows equally spaced before and after the turn ends. */
+.turn-process .process-group-body > .chat-entry,
+.process-group-body .chat-detail,
+.chat-messages > .assistant-entry > :is(.thinking-detail, .tool-detail):has(+ :is(.thinking-detail, .tool-detail)),
+.chat-messages > .assistant-entry > :is(.thinking-detail, .tool-detail) + :is(.thinking-detail, .tool-detail) { margin-block: 2px; }
+.chat-messages > .assistant-entry:has(> :is(.thinking-detail, .tool-detail):last-child):has(+ .assistant-entry > :is(.thinking-detail, .tool-detail):first-child),
+.chat-messages > .assistant-entry:has(+ .assistant-entry > :is(.thinking-detail, .tool-detail):first-child) > :is(.thinking-detail, .tool-detail):last-child { margin-block-end: 2px; }
+.chat-messages > .assistant-entry:has(> :is(.thinking-detail, .tool-detail):last-child) + .assistant-entry > :is(.thinking-detail, .tool-detail):first-child { margin-block-start: 2px; }
 .tool-detail > summary { width: 100%; }
 .tool-detail > summary > svg, .tool-summary-status { flex: none; }
 .tool-summary-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }

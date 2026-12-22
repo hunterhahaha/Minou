@@ -717,6 +717,11 @@ async function main() {
     { type: "assistant/block_delta", turn: 1, step: 1, blockId: "thinking", delta: thinking },
   ])
   assert.equal(await evaluate("document.querySelector('.thinking-detail code')?.textContent"), thinking.text)
+  assert.equal(await evaluate(`(() => {
+    const thinking = document.querySelector('.thinking-detail').getBoundingClientRect()
+    const tool = document.querySelector('.tool-detail').getBoundingClientRect()
+    return Math.round(tool.top - thinking.bottom)
+  })()`), 2, "流式思考与工具卡片使用完成态过程组的间距")
   assert.equal(await evaluate("document.querySelector('.tool-detail') === window.originalToolNode && window.originalToolNode.open && document.activeElement === window.originalToolNode.querySelector('summary')"), true, "思考出现时工具保留原节点、展开状态和焦点")
   await pushToolEvents([
     { type: "assistant/block_end", turn: 1, step: 1, blockId: "thinking", index: 0, block: thinking },
