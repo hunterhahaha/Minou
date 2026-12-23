@@ -256,6 +256,23 @@ interface ToolDisplayContext {
   openTurnDiff?: () => void
 }
 /**
+ * 仅在首次挂载时应用默认展开状态的原生 details，后续展开与收起完全交由用户控制。
+ * @param props 样式类名、首次挂载是否展开以及子内容。
+ * @returns 保持原生折叠语义与键盘交互的 details 元素。
+ */
+function CollapsibleDetail({ className, defaultOpen = false, children }: {
+  className: string
+  defaultOpen?: boolean
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDetailsElement>(null)
+  useLayoutEffect(() => {
+    if (defaultOpen && ref.current) ref.current.open = true
+  }, [])
+  return <details ref={ref} className={className}>{children}</details>
+}
+
+/**
  * 展示思考正文，在读者滚到底部后跟随流式追加。
  * @param props 当前思考块的完整文本。
  * @returns 保留原生展开交互的独立滚动区。
@@ -477,18 +494,6 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
       openTurnDiff: changes && file ? () => onOpenDiff(changes.eventId, file) : undefined }
   }
   const activeTurn = control?.phase === "running" ? control.currentTurn : undefined
-  let firstActiveOutputId: string | undefined
-  if (activeTurn !== undefined) {
-    for (const block of blocks) {
-      if (block.kind === "completed-turn") continue
-      if (block.kind === "assistant") {
-        if (block.turn === activeTurn) { firstActiveOutputId = block.id; break }
-      } else if (block.event.turn === activeTurn && block.event.type !== "user/message" && block.event.type !== "approval/request" && block.event.type !== "approval/result" && !pairedResultIds.has(block.id)) {
-        firstActiveOutputId = block.id
-        break
-      }
-    }
-  }
   const workingIndicator = control?.phase === "running" ? <div className="agent-working" key={JSON.stringify([key, "agent-working"])} role="status">{control.pendingAskUser
     ? <>等待你的回答{view.activeTurnElapsedMs !== undefined && <span className="turn-duration turn-duration-live turn-duration-sep" data-turn-duration="live">正在工作 {formatTurnDuration(view.activeTurnElapsedMs, true)}</span>}</>
     : <><span className="working-dots"><i /><i /><i /></span>{view.activeTurnElapsedMs !== undefined ? <span className="turn-duration turn-duration-live" data-turn-duration="live">正在工作 {formatTurnDuration(view.activeTurnElapsedMs, true)}</span> : "正在工作"}</>}</div> : null
@@ -628,24 +633,41 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     </div>
   }
   /**
-   * 将完成轮次中连续的思考与工具行合并；正文和独立事件结束当前组。
-   * @param process 已过滤配对结果、审批事件和轮次边界的过程条目。
-   * @returns 按原顺序渲染的过程条目与可折叠组。
+   * 判断单个过程条目是否会在聊天记录中渲染可见内容；不可见事件应先过滤，避免错误打断连续分组。
+   * @param item 待判断的 Assistant Step 或持久化事件项。
+   * @param excludeFileChanges 完成态将变更文件卡片放在最终正文下方，过程区内需排除。
+   * @returns 该条目是否属于可见的过程内容。
    */
-  function processView(process: ChatItem[]) {
+  function isVisibleProcessItem(item: ChatItem, excludeFileChanges: boolean): boolean {
+    if (item.kind === "assistant") return true
+    if (item.event.type === "app/error" || item.event.type === "context_update") return true
+    if (item.event.type === "tool/result") return !pairedResultIds.has(item.id)
+    if (item.event.type === "turn/file_changes") return !excludeFileChanges && item.event.files.length > 0
+    return false
+  }
+  /**
+   * 将连续的思考与工具行合并为可折叠组；仅单个独立思考块保持单行不包组，正文与独立事件结束当前组。
+   * @param process 已过滤不可见事件的过程条目，运行中与完成态共用同一分组规则。
+   * @param options 分组默认展开状态与当前区段的稳定锚点前缀。
+   * @returns 按原顺序渲染的正文、独立思考块、事件条目与可折叠组。
+   */
+  function processView(process: ChatItem[], options: { defaultGroupOpen: boolean; anchorPrefix: string }) {
     const rows: ReactNode[] = []
-    let run: { id: string; label: string; node: ReactNode }[] = []
+    let run: { id: string; type: "thinking" | "tool_call"; label: string; node: ReactNode }[] = []
+    let groupAnchor = options.anchorPrefix
 
     /** 将已收集的连续条目写入过程列表，并开始下一段。 */
     function flushRun(): void {
-      if (run.length === 1) rows.push(run[0].node)
-      if (run.length > 1) {
+      if (run.length === 1 && run[0].type === "thinking") {
+        rows.push(run[0].node)
+      } else if (run.length > 0) {
         const counts = new Map<string, number>()
         for (const { label } of run) counts.set(label, (counts.get(label) ?? 0) + 1)
-        rows.push(<details className="chat-detail process-group" key={run[0].id}>
+        rows.push(<CollapsibleDetail className="chat-detail process-group" defaultOpen={options.defaultGroupOpen}
+          key={JSON.stringify([groupAnchor, "group"])}>
           <summary><IconTool size={15} aria-hidden="true" /><span>{[...counts].map(([label, count]) => label + " " + count + " 次").join(" · ")}</span></summary>
           <div className="process-group-body">{run.map(({ node }) => node)}</div>
-        </details>)
+        </CollapsibleDetail>)
       }
       run = []
     }
@@ -654,6 +676,7 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
       if (item.kind === "event") {
         flushRun()
         rows.push(itemView(item))
+        groupAnchor = JSON.stringify([options.anchorPrefix, item.id])
         continue
       }
       item.blocks.forEach((block, index) => {
@@ -665,14 +688,71 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
         if (block.type === "text") {
           flushRun()
           rows.push(node)
+          groupAnchor = id
         } else {
-          run.push({ id, label: block.type === "thinking" ? "思考" : describeTool(block, context.toolResult, context.approval, context.remote).count, node })
+          run.push({ id, type: block.type, label: block.type === "thinking" ? "思考" : describeTool(block, context.toolResult, context.approval, context.remote).count, node })
         }
       })
     }
     flushRun()
     return rows
   }
+  const transcriptNodes: ReactNode[] = []
+  let workingIndicatorPlaced = false
+  let runningTurn: number | undefined
+  let runningItems: ChatItem[] = []
+  /** 将已收集的未结束 Turn 过程条目按运行中形态（外层不折叠、组默认展开）输出到对话流。 */
+  function flushRunningTurn(): void {
+    if (runningItems.length === 0) return
+    const visible = runningItems.filter((item) => isVisibleProcessItem(item, false))
+    const turn = runningTurn
+    runningItems = []
+    runningTurn = undefined
+    if (visible.length === 0) return
+    if (workingIndicator && !workingIndicatorPlaced && turn !== undefined && turn === activeTurn) {
+      transcriptNodes.push(workingIndicator)
+      workingIndicatorPlaced = true
+    }
+    transcriptNodes.push(...processView(visible, {
+      defaultGroupOpen: true,
+      anchorPrefix: JSON.stringify([key, "running", turn ?? "none"]),
+    }))
+  }
+  for (const block of blocks) {
+    if (block.kind === "completed-turn") {
+      flushRunningTurn()
+      const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes" && item.event.files.length > 0)
+      const process = block.process.filter((item) => isVisibleProcessItem(item, true))
+      const durationLabel = block.durationMs !== undefined ? `工作了 ${formatTurnDuration(block.durationMs)}` : undefined
+      transcriptNodes.push(<div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
+        {process.length > 0 ? <details className="chat-detail turn-process">
+          <summary>{durationLabel
+            ? <span className="turn-duration process-title" data-turn-duration="completed" title={durationLabel}>{durationLabel}</span>
+            : <span className="process-title">执行过程</span>}</summary>
+          {processView(process, {
+            defaultGroupOpen: false,
+            anchorPrefix: JSON.stringify([key, "completed", block.turn]),
+          })}
+        </details> : durationLabel && <div className="message-label"><span className="turn-duration" data-turn-duration="completed" title={durationLabel}>{durationLabel}</span></div>}
+        {block.finalAnswer.length > 0 && <div className="final-answer">
+          {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} />)}
+        </div>}
+        {fileChanges.map((item) => itemView(item))}
+        {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
+      </div>)
+      continue
+    }
+    if (block.kind === "event" && block.event.type === "user/message") {
+      flushRunningTurn()
+      transcriptNodes.push(itemView(block))
+      continue
+    }
+    const itemTurn = block.kind === "assistant" ? block.turn : block.event.turn
+    if (runningItems.length > 0 && itemTurn !== runningTurn) flushRunningTurn()
+    runningTurn = itemTurn
+    runningItems.push(block)
+  }
+  flushRunningTurn()
   return <section className="chat-page" ref={pageRef} data-project-id={projectId} data-session-id={sessionId}>
     <div className="session-topline"><span>对话记录 <small>{events.filter((event) => event.type === "user/message").length} 条消息</small></span><span className={`session-phase phase-${control?.phase ?? "loading"}`} role="status"><i className="status-dot" />{!control ? "正在同步" : control.phase === "running" ? "正在运行" : control.phase === "stopping" ? "正在停止" : "准备就绪"}</span></div>
     <div className="chat-viewport">
@@ -685,24 +765,8 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
           {!hasHistory && <p role="status">{view.loading ? "正在加载对话…" : "等待加载对话"}</p>}
           {!footer && hasHistory && events.length === 0 && <p role="status">暂无对话记录。</p>}
           {view.loadError && <p className="chat-error" role="alert">{view.loadError} <button onClick={onRetry}>重试</button></p>}
-          {blocks.flatMap((block) => {
-            if (block.kind !== "completed-turn") {
-              const rendered = itemView(block)
-              return workingIndicator && block.id === firstActiveOutputId ? [workingIndicator, rendered] : [rendered]
-            }
-            const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes")
-            const process = block.process.filter((item) => item.kind !== "event" || (item.event.type !== "turn/end" && item.event.type !== "turn/file_changes" && item.event.type !== "approval/request" && item.event.type !== "approval/result" && item.event.type !== "summary/start" && item.event.type !== "summary/end" && !pairedResultIds.has(item.id)))
-            return [<div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
-              {block.durationMs !== undefined && <div className="message-label"><span className="turn-duration" data-turn-duration="completed" title={`工作了 ${formatTurnDuration(block.durationMs)}`}>工作了 {formatTurnDuration(block.durationMs)}</span></div>}
-              {process.length > 0 && <details className="chat-detail turn-process"><summary><IconTool size={15} /><span className="process-title">执行过程</span><span className="process-count">{process.length} 项</span></summary>{processView(process)}</details>}
-              {block.finalAnswer.length > 0 && <div className="final-answer">
-                {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} />)}
-              </div>}
-              {fileChanges.map((item) => itemView(item))}
-              {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
-            </div>]
-          })}
-          {workingIndicator && !firstActiveOutputId && workingIndicator}
+          {transcriptNodes}
+          {workingIndicator && !workingIndicatorPlaced && workingIndicator}
           <div ref={endRef} />
         </div>
       </div>

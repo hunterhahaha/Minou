@@ -243,8 +243,8 @@ async function main() {
   assert.equal(await evaluate("/^正在工作 .+s$/.test(document.querySelector('.agent-working [data-turn-duration=\"live\"]')?.textContent ?? '')"), true, "运行中通过独立计时器显示“正在工作 <耗时>”")
   assert.equal(await evaluate("Boolean(document.querySelector('.agent-working').compareDocumentPosition(document.querySelector('.assistant-entry')) & Node.DOCUMENT_POSITION_FOLLOWING)"), true, "运行中的“正在工作”位于本轮助手回复内容的上方")
   assert.equal(await evaluate(`document.querySelectorAll('.turn-process, .final-answer').length`), 0, "没有 turn/end 时保持流式展示")
-  window.setContentSize(1200, 680)
-  await until(() => evaluate("innerHeight === 680"))
+  window.setContentSize(1200, 600)
+  await until(() => evaluate("innerHeight === 600"))
   releaseAnswer()
   await until(() => evaluate(`document.querySelectorAll('.user-bubble').length === 2 && document.querySelector('.session-phase')?.textContent === '准备就绪'`))
   assert.deepEqual(await readUsage(), ["上下文 11,015 / 256,000 Token", "缓存命中率 18.2%", "轮数 2", "工具调用 0"], "流式回复提交后显示输入和输出的占用量，排队消息开始后计入轮数")
@@ -278,22 +278,22 @@ async function main() {
     turn: Number(node.dataset.turn), parent: node.tagName,
     process: node.querySelector(':scope > .turn-process')?.tagName,
     open: node.querySelector(':scope > .turn-process')?.open,
-    summary: node.querySelector(':scope > .turn-process > summary .process-title')?.textContent,
+    summaryMatchesDuration: /^工作了 .+s$/.test(node.querySelector(':scope > .turn-process > summary [data-turn-duration="completed"]')?.textContent ?? ''),
     final: node.querySelector(':scope > .final-answer')?.tagName,
     text: Array.from(node.querySelectorAll(':scope > .final-answer > .assistant-text')).map(text => text.textContent),
+    innerGroups: node.querySelectorAll('.turn-process .process-group').length,
     innerDetails: node.querySelectorAll('.turn-process details').length,
     processText: Array.from(node.querySelectorAll('.turn-process .process-content')).map(text => text.textContent),
     statusCount: node.querySelectorAll('.turn-status').length,
-    processCount: node.querySelector('.process-count')?.textContent,
     userInside: Boolean(node.querySelector('.user-bubble'))
-  }))`), [1, 2].map(turn => ({ turn, parent: "DIV", process: "DETAILS", open: false, summary: "执行过程", final: "DIV",
-    text: ["本机流式正文", "最终第二段"], innerDetails: 1, processText: ["本机思考过程"], statusCount: 0, processCount: "1 项", userInside: false })))
+  }))`), [1, 2].map(turn => ({ turn, parent: "DIV", process: "DETAILS", open: false, summaryMatchesDuration: true, final: "DIV",
+    text: ["本机流式正文", "最终第二段"], innerGroups: 0, innerDetails: 1, processText: ["本机思考过程"], statusCount: 0, userInside: false })))
   assert.equal(await evaluate(`document.querySelectorAll('.assistant-text').length`), 4, "最终正文不重复，思考使用独立纯文本代码块")
   await evaluate(`document.querySelector('.assistant-entry[data-turn="1"] > .message-actions .message-copy-button').click()`)
   await until(() => evaluate("window.copiedMessages.at(-1) === '本机流式正文\\n\\n最终第二段'"))
   assert.equal(await evaluate("document.querySelectorAll('.assistant-entry[data-turn] > .message-actions .message-copy-button').length"), 2, "每条完整回复只提供一个正文复制入口")
-  assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 2, "每轮完成回复只渲染一条耗时标题")
-  assert.equal(await evaluate("document.querySelectorAll('.assistant-avatar').length === 0 && [...document.querySelectorAll('.message-label [data-turn-duration=\"completed\"]')].every(node => /^工作了 .+s$/.test(node.textContent ?? ''))"), true, "完成态只显示“工作了 <耗时>”，不渲染图标或协作伙伴文案")
+  assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 0, "有执行过程时由折叠按钮承载顶部耗时，不再重复渲染静态耗时行")
+  assert.equal(await evaluate("document.querySelectorAll('.assistant-avatar').length === 0 && document.querySelectorAll('.turn-process > summary [data-turn-duration=\"completed\"]').length === 2"), true, "完成态将“工作了 <耗时>”作为执行过程折叠按钮")
   assert.equal(await evaluate("document.querySelectorAll('.turn-process .message-label, .turn-process [aria-label=\"复制AI回复\"]').length"), 0, "过程区域不渲染重复标题或中间正文复制入口")
   const sessionSelectorAppearance = `Array.from(document.querySelectorAll('.chat-select-label select')).map(node => {
     const style = getComputedStyle(node)
@@ -481,7 +481,8 @@ async function main() {
     await evaluate(`new Promise(resolve => requestAnimationFrame(resolve))`)
     await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, fixtureSession)))
     await until(() => evaluate(`document.querySelector('.chat-page')?.dataset.sessionId === ${JSON.stringify(fixtureSession)} && document.querySelector('.turn-process') !== null`))
-    assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] .message-label [data-turn-duration=\"completed\"]')?.textContent ?? null"), reason === "error" ? null : "工作了 12s", "仅 completed 与 stopped 按 turn/start 与 turn/end 显示“工作了 <耗时>”，error 不显示")
+    assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] > .turn-process > summary')?.textContent"), reason === "error" ? "执行过程" : "工作了 12s", "completed 与 stopped 使用顶部耗时作为折叠按钮，error 兜底显示“执行过程”")
+    assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] [data-turn-duration=\"completed\"]')?.textContent ?? null"), reason === "error" ? null : "工作了 12s", "仅 completed 与 stopped 按 turn/start 与 turn/end 显示“工作了 <耗时>”，error 不显示")
     assert.deepEqual(await evaluate(`({
       open: document.querySelector('.turn-process').open,
       finalCount: document.querySelectorAll('.final-answer').length,
@@ -493,7 +494,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn] > .message-actions')"), null, "没有最终正文时不显示最终回复复制入口")
     await evaluate("document.querySelector('.turn-process > summary').click()")
     assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), 0, "停止、失败或没有最终正文时，展开过程也不显示 AI 复制入口")
-    assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), reason === "error" ? 0 : 1, "终态仅在有耗时时渲染单条耗时行，过程步骤不重复渲染")
+    assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 0, "有执行过程时不单独渲染静态耗时行")
   }
   const stepSession = "assistant-step-display"
   const flatProcessSurfaces = `Array.from(document.querySelectorAll('.chat-detail, .chat-detail > summary, .approval-actions button, .composer button')).map(node => {
@@ -561,7 +562,8 @@ async function main() {
       await until(() => evaluate("document.querySelector('.chat-page')?.dataset.sessionId === 'assistant-step-display' && document.querySelector('.tool-detail') !== null"))
       assert.equal(await evaluate("document.querySelectorAll('.chat-messages .approval-card, .approval-popover').length"), 0, "请求不进入执行过程，非运行态也不弹出审批")
     }
-    assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), stage.headers, "工具、审批和后续模型步骤按 Turn 只显示一次标题，阶段 " + index)
+    assert.equal(await evaluate("document.querySelectorAll('[data-turn-duration=\"completed\"]').length"), stage.headers, "工具、审批和后续模型步骤按 Turn 只显示一次耗时按钮，阶段 " + index)
+    assert.equal(await evaluate("document.querySelectorAll('.message-label').length"), 0, "存在执行过程时不额外渲染静态耗时行，阶段 " + index)
     assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), stage.copies, "只有成功完成 Turn 的最终正文提供复制，阶段 " + index)
     assert.equal(await evaluate("document.querySelectorAll('.turn-process .message-label, .turn-process [aria-label=\"复制AI回复\"]').length"), 0, "中间过程没有标题和复制入口")
     assert.equal(await evaluate("document.querySelectorAll('.turn-status').length"), 0, "完成、停止和失败不再生成结束提示行")
@@ -573,8 +575,34 @@ async function main() {
     assert.equal(surfaces.filter(surface => !['send-button', 'settings-primary-button', 'settings-secondary-button'].includes(surface.name)).every(surface => surface.background === 'rgba(0, 0, 0, 0)'), true,
       "执行过程、内部展开入口和辅助输入按钮保持透明：" + JSON.stringify(surfaces))
     assert.equal(await evaluate("[...document.querySelectorAll('.process-content')].every(node => node.children.length === 1 && node.firstElementChild.matches('code.language-text') && node.querySelectorAll('pre, button, .markdown-content').length === 0)"), true, "每项详情仅有一层纯文本代码块")
+    if (index === 0) {
+      assert.deepEqual(await evaluate(`({
+        thinkingInGroup: Boolean(document.querySelector('.thinking-detail')?.closest('.process-group')),
+        groups: [...document.querySelectorAll('.process-group')].map(group => ({
+          open: group.open,
+          summary: group.querySelector(':scope > summary')?.textContent,
+          tools: group.querySelectorAll('.tool-detail').length,
+        })),
+      })`), { thinkingInGroup: false, groups: [{ open: true, summary: "命令调用 1 次", tools: 1 }] }, "运行中单思考块不包组，单工具块包组且默认展开")
+    }
+    if (index === 2) {
+      assert.deepEqual(await evaluate(`({
+        turnProcessCount: document.querySelectorAll('.turn-process, .final-answer').length,
+        groups: [...document.querySelectorAll('.process-group')].map(group => ({
+          open: group.open,
+          tools: group.querySelectorAll('.tool-detail').length,
+        })),
+        texts: [...document.querySelectorAll('.assistant-text')].map(node => node.textContent),
+      })`), {
+        turnProcessCount: 0,
+        groups: [{ open: true, tools: 1 }, { open: true, tools: 4 }],
+        texts: ["我先检查项目中的文件。", "改用文件读取工具继续检查。", "检查完成，这是最终结果。", "仅复制这两段最终正文。"],
+      }, "未收到 turn/end 前最终正文也先当普通文本块平铺，且连续工具分组默认展开")
+    }
     if (index === 3) {
-      assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn=\"1\"]').firstElementChild.matches('.message-label')"), true, "完成态耗时位于回复的最上面")
+      assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn=\"1\"]').firstElementChild.matches('.turn-process')"), true, "完成态执行过程折叠按钮位于回复的最上面")
+      assert.equal(await evaluate("Boolean(document.querySelector('.assistant-entry[data-turn=\"1\"] > .turn-process > summary [data-turn-duration=\"completed\"]'))"), true, "完成态顶部计时文字直接作为执行过程折叠按钮")
+      assert.deepEqual(await evaluate("[...document.querySelectorAll('.assistant-entry[data-turn=\"1\"] .process-group')].map(group => group.open)"), [false, false], "收到 turn/end 转为完整形态后，内部连续分组默认收起")
     }
     if (index === 1) {
       assert.equal(await evaluate("document.querySelector('.tool-detail .tool-summary-status')?.textContent === '审批已拒绝'"), true, "执行过程按结果事件显示已拒绝")
@@ -623,11 +651,11 @@ async function main() {
       assert.deepEqual(await evaluate("[...document.querySelectorAll('.turn-process .assistant-text')].map(node => node.textContent)"), ["我先检查项目中的文件。", "改用文件读取工具继续检查。"], "过程正文保留在原有顺序")
       await evaluate("document.querySelector('[aria-label=\"复制AI回复\"]').click()")
       await until(() => evaluate("window.copiedMessages.at(-1) === '**检查完成**，这是最终结果。\\n\\n仅复制这两段最终正文。'"))
-      await evaluate("document.querySelector('.thinking-detail > summary').click(); document.querySelector('.tool-detail > summary').click()")
+      await evaluate("document.querySelector('.thinking-detail > summary').click(); document.querySelectorAll('.process-group')[0].open = true; document.querySelector('.tool-detail > summary').click()")
       assert.equal(await evaluate("document.querySelector('.shell-command code').textContent"), "dir", "Shell 卡片直接展示命令原文")
-      const shellCard = "document.querySelector('.process-group .shell-detail')"
+      const shellCard = "document.querySelectorAll('.process-group')[1].querySelector('.shell-detail')"
       assert.equal(await evaluate(`${shellCard}.querySelector('.tool-summary-status').textContent`), "退出码 3")
-      await evaluate("document.querySelector('.process-group').open = true; " + shellCard + ".open = true")
+      await evaluate("document.querySelectorAll('.process-group')[1].open = true; " + shellCard + ".open = true")
       await until(() => evaluate(`Boolean(${shellCard}.querySelector('.shell-output-toggle'))`))
       const shellOutput = `${shellCard}.querySelector('.shell-output')`
       assert.equal(await evaluate(`${shellOutput}.textContent`), "命令输出\n".repeat(11) + "命令输出", "预览只渲染前 12 行")
@@ -636,7 +664,7 @@ async function main() {
       assert.equal(await evaluate(`(() => { const output = ${shellOutput}; return getComputedStyle(output).maxHeight === '320px' && output.scrollHeight > output.clientHeight })()`), true, "完整输出仍受限高并在框内滚动")
       await evaluate(`${shellCard}.querySelector('.shell-output-toggle').click()`)
       assert.equal(await evaluate(`${shellOutput}.textContent.includes('exit 3')`), false, "收起后恢复部分文本")
-      const terminalCards = "[...document.querySelectorAll('.process-group .shell-detail')].slice(1)"
+      const terminalCards = "[...document.querySelectorAll('.process-group')[1].querySelectorAll('.shell-detail')].slice(1)"
       assert.deepEqual(await evaluate(`${terminalCards}.map(card => ({
         summary: card.querySelector('summary').textContent,
         input: card.querySelector('.shell-command')?.textContent ?? null,
@@ -652,7 +680,7 @@ async function main() {
         return output.textContent.endsWith('exit 0') && getComputedStyle(output).maxHeight === '320px'
           && output.scrollHeight > output.clientHeight
       })()`), true, "续读终端的完整结果也在限高框内滚动")
-      await evaluate("document.querySelector('.process-group').open = false")
+      await evaluate("document.querySelectorAll('.process-group').forEach(group => { group.open = false })")
       await copyScreenshot("electron-turn-final")
       await evaluate("document.querySelector('[aria-label=\"切换深色外观\"]').click()")
       await until(() => evaluate("document.documentElement.dataset.theme === 'dark'"))
@@ -695,7 +723,7 @@ async function main() {
       summary: node.querySelector('summary').textContent, content: [...node.querySelectorAll('code')].map(code => code.textContent),
       nested: node.querySelectorAll('details').length, error: node.querySelector('.chat-error')?.textContent ?? null })),
       standalone: [...document.querySelectorAll('.chat-detail:not(.tool-detail)')].filter(node => node.querySelector(':scope > summary')?.textContent.startsWith('工具结果')).map(node => node.textContent),
-      counts: [...document.querySelectorAll('.process-count')].map(node => node.textContent) })`)
+      summaries: [...document.querySelectorAll('.turn-process > summary')].map(node => node.textContent) })`)
   }
   await pushToolEvents([
     { type: "turn/start", turn: 1, model },
@@ -707,9 +735,10 @@ async function main() {
   await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, mergedToolSession)))
   await until(() => evaluate("document.querySelector('.chat-page')?.dataset.sessionId === 'merged-tool-display' && Boolean(document.querySelector('.tool-detail'))"))
   assert.equal(await evaluate("document.querySelector('.thinking-detail')"), null, "空思考开始和空增量不生成 DOM 入口")
+  assert.equal(await evaluate("document.querySelector('.process-group')?.open"), true, "运行中单个独立工具块也包入默认展开的过程分组")
   assert.deepEqual((await readUsage()).slice(1), ["缓存命中率 —", "轮数 1", "工具调用 0"], "流式工具片段尚未计入调用数")
   assert.equal(await evaluate("document.querySelector('.tool-detail').open"), false)
-  await evaluate("window.originalToolNode = document.querySelector('.tool-detail'); window.originalToolNode.querySelector('summary').focus()")
+  await evaluate("window.originalGroupNode = document.querySelector('.process-group'); window.originalToolNode = document.querySelector('.tool-detail'); window.originalToolNode.querySelector('summary').focus()")
   for (const type of ["keyDown", "keyUp"]) window.webContents.sendInputEvent({ type, keyCode: "Space" })
   await until(() => evaluate("window.originalToolNode.open"))
   const thinking = { type: "thinking", text: "思考内容稍后到达" }
@@ -717,6 +746,7 @@ async function main() {
     { type: "assistant/block_delta", turn: 1, step: 1, blockId: "thinking", delta: thinking },
   ])
   assert.equal(await evaluate("document.querySelector('.thinking-detail code')?.textContent"), thinking.text)
+  assert.equal(await evaluate("document.querySelector('.process-group') === window.originalGroupNode"), true, "思考出现时所在过程分组保留原节点")
   assert.equal(await evaluate(`(() => {
     const thinking = document.querySelector('.thinking-detail').getBoundingClientRect()
     const tool = document.querySelector('.tool-detail').getBoundingClientRect()
@@ -806,13 +836,14 @@ async function main() {
     { group: "读取文件 2 次", details: 2, text: null },
   ], "连续思考和调用跨步骤合并，正文隔开两组")
   await evaluate("document.querySelector('.turn-process > summary').click(); document.querySelector('.process-group > summary').click(); document.querySelector('.process-group .tool-detail > summary').click()")
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('.process-group')].map(group => [group.open, group.querySelector('.tool-detail').open])"), [[true, true], [false, false]], "第二层和第三层可以独立展开")
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-turn=\"1\"] .process-group')].map(group => [group.open, group.querySelector('.tool-detail').open])"), [[true, true], [false, false]], "第二层和第三层可以独立展开")
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-turn=\"2\"] .process-group, [data-turn=\"3\"] .process-group')].map(group => [group.open, group.querySelector(':scope > summary').textContent])"), [[false, "读取文件 1 次"], [false, "读取文件 1 次"]], "完成态单个独立工具块也包入默认收起的过程分组")
   assert.deepEqual(mergedSnapshot.tools.map(tool => tool.content.at(-1)), [longResult, "第二调用先返回", "失败结果正文\n\n失败错误信息", '{\n  "path": "missing.ts"\n}', "第二轮独立结果", "完成轮次结果"])
   assert.equal(mergedSnapshot.tools[2].error, null, "错误信息只出现在结果框")
   assert.equal(mergedSnapshot.tools[3].summary, "读取missing.ts", "无结果不虚构终态")
   assert.equal(mergedSnapshot.standalone.length, 1)
   assert.ok(mergedSnapshot.standalone[0].includes("无法配对的结果"))
-  assert.deepEqual(mergedSnapshot.counts, ["4 项", "1 项", "1 项"], "过程项计数排除已合并结果和只有空思考的步骤")
+  assert.deepEqual(mergedSnapshot.summaries, ["工作了 < 1s", "执行过程", "工作了 < 1s"], "非 error 终态使用顶部计时文字作折叠按钮，error 兜底显示“执行过程”")
   await evaluate("location.hash = " + JSON.stringify(route))
   await until(() => evaluate("document.querySelector('.chat-page')?.dataset.sessionId === " + JSON.stringify(originalSession)))
   await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, mergedToolSession)))
@@ -961,6 +992,7 @@ async function main() {
   await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, finalOnlySession)))
   await until(() => evaluate("document.querySelector('.final-answer')?.textContent === '只有最终正文'"))
   assert.equal(await evaluate("document.querySelectorAll('.turn-process, .turn-status').length"), 0, "只有最终正文时不显示空执行过程或结束提示")
+  assert.equal(await evaluate("document.querySelector('.assistant-entry[data-turn=\"1\"] > .message-label [data-turn-duration=\"completed\"]')?.textContent"), "工作了 < 1s", "没有执行过程时保留顶部静态耗时标签")
   assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"复制AI回复\"]').length"), 1, "删除结束提示不影响最终回答的识别与复制入口")
   const changes = [
     { path: "src/example.ts", changeType: "modified", stats: { additions: 1, deletions: 1 },

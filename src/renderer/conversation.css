@@ -198,6 +198,7 @@
 .tool-section-label { margin-top: var(--space-2); color: var(--secondary); font-size: var(--font-size-note); line-height: var(--line-height-note); font-weight: 500; }
 .turn-process { margin: 0 0 17px; }
 .turn-process > summary { font-size: var(--font-size-note); line-height: var(--line-height-note); }
+.turn-process > summary > .turn-duration { color: inherit; }
 .process-count { font-variant-numeric: tabular-nums; margin-left: 5px; font-size: var(--font-size-note); line-height: var(--line-height-note); color: inherit; }
 @media (hover: none), (pointer: coarse) { .chat-detail > summary::after { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .chat-detail > summary, .chat-detail > summary::after { transition: none; } }
@@ -208,7 +209,7 @@
 .process-group > summary > span { min-width: 0; overflow-wrap: anywhere; }
 .process-group-body { margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--border); }
 /* Keep consecutive process rows equally spaced before and after the turn ends. */
-.turn-process .process-group-body > .chat-entry,
+.process-group-body > .chat-entry,
 .process-group-body .chat-detail,
 .chat-messages > .assistant-entry > :is(.thinking-detail, .tool-detail):has(+ :is(.thinking-detail, .tool-detail)),
 .chat-messages > .assistant-entry > :is(.thinking-detail, .tool-detail) + :is(.thinking-detail, .tool-detail) { margin-block: 2px; }
