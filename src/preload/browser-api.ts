@@ -63,7 +63,7 @@ export interface FileExplorerEntry {
 
 /** 有界的只读预览结果，包含读取时的文件大小。 */
 export type FileExplorerFile = { size: number } & (
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; version?: string }
   | { kind: "image"; mimeType: string; bytes: Uint8Array<ArrayBuffer> }
   | { kind: "pdf"; bytes: Uint8Array<ArrayBuffer> }
   | { kind: "unsupported"; reason: "binary" | "size" }
@@ -76,6 +76,7 @@ export const FILE_EXPLORER_CHANNELS = {
   search: "browser:explorer:search",
   readReplyFile: "browser:explorer:read-reply-file",
   read: "browser:explorer:read",
+  save: "browser:explorer:save",
   contextMenu: "browser:explorer:context-menu",
   close: "browser:explorer:close",
 } as const
@@ -106,8 +107,10 @@ export interface MinouBrowserApi {
   openFileExplorer(source: FileExplorerSource): Promise<FileExplorerRoot>
   /** 枚举直属条目。 @param handle 根目录句柄。 @param relativePath 相对目录，空字符串表示根。 @returns 直属条目。 */
   listExplorerDirectory(handle: string, relativePath: string): Promise<FileExplorerEntry[]>
-  /** 读取有界文件预览。 @param handle 根目录句柄。 @param relativePath 相对文件路径。 @param absolutePath 引用中要核对的绝对路径。 @returns 元数据及可预览内容。 */
-  readExplorerFile(handle: string, relativePath: string, absolutePath?: string): Promise<FileExplorerFile>
+  /** 读取有界文件预览。 @param handle 根目录句柄。 @param relativePath 相对文件路径。 @param absolutePath 引用中要核对的绝对路径。 @param editable 是否为文本返回保存版本。 @returns 元数据及可预览内容。 */
+  readExplorerFile(handle: string, relativePath: string, absolutePath?: string, editable?: boolean): Promise<FileExplorerFile>
+  /** 在文件版本匹配时保存正文。 @param handle 根目录句柄。 @param relativePath 相对文件路径。 @param version 打开或上次保存的版本。 @param text 编辑后的正文。 @returns 新的文件版本。 */
+  saveExplorerFile(handle: string, relativePath: string, version: string, text: string): Promise<string>
   /** 显示目标的系统菜单。 @param handle 根目录句柄。 @param relativePath 树路径，空字符串表示根。 @param kind 目标类型。 @returns 关闭菜单或完成选定操作。 */
   showExplorerContextMenu(handle: string, relativePath: string, kind: FileExplorerEntry["kind"]): Promise<void>
   /** 读取项目内回复引用的文本文件。 @param projectId 当前项目。 @param href 原始文件链接。 @returns 受限的预览内容。 */

@@ -1,6 +1,6 @@
-/** 真实 Electron 页面、preload 与只读目录 IPC 的文件查看器回归。 */
+/** 真实 Electron 页面、preload 与文件读写 IPC 的项目文件回归。 */
 const assert = require("node:assert/strict")
-const { mkdir, mkdtemp, rm, writeFile } = require("node:fs/promises")
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises")
 const { createServer } = require("node:http")
 const { pathToFileURL } = require("node:url")
 const { tmpdir } = require("node:os")
@@ -183,6 +183,8 @@ async function main() {
     const tree = `document.querySelector('${visiblePage} .file-explorer-tree')?.shadowRoot`
     const row = (path) => `${tree}?.querySelector(${JSON.stringify(`[data-item-path="${path}"]`)})`
     const preview = `document.querySelector('${visiblePage} .file-explorer-preview')`
+    const editable = `${preview}?.querySelector('diffs-container')?.shadowRoot?.querySelector('[contenteditable="true"]')`
+    const markdownPreviewButton = `[...${preview}.querySelectorAll('button')].find(button => button.textContent === 'Markdown 预览')`
     const button = (label) => `document.querySelector(${JSON.stringify(`button[aria-label="${label}"]`)})`
     const click = (element) => evaluate(`${element}.click()`)
     const width = () => evaluate("Number(document.querySelector('.file-explorer-divider').getAttribute('aria-valuenow'))")
@@ -211,7 +213,7 @@ async function main() {
     await click(button("打开项目文件"))
     await until("默认会话显示内置文件", () => evaluate(`Boolean(${row("内置.txt")})`))
     await click(row("内置.txt"))
-    await until("预览默认会话内置文件", () => evaluate(`${preview}.querySelector("pre")?.textContent === "default"`))
+    await until("默认会话内置文件可直接编辑", () => evaluate(`${editable}?.textContent === "default"`))
     await click(button("关闭 项目文件"))
     await evaluate(`location.hash = '#/sessions/${emptyProjectId}/shared-session'`)
     await until("无关联目录的项目可打开文件树", () => evaluate(`!${button("打开项目文件")}.disabled`))
@@ -290,6 +292,8 @@ async function main() {
     assert.equal(await evaluate("Boolean(document.querySelector('.chat-browser-address'))"), false)
 
     await click(row("说明.md"))
+    await until("Markdown 默认打开源码编辑器", () => evaluate(`Boolean(${editable})`))
+    await click(markdownPreviewButton)
     await until("Markdown 标题、GFM 表格和静态链接", () => evaluate(`(() => {
       const preview = ${preview};
       return preview.querySelector('h1')?.textContent === '本地 Markdown'
@@ -318,14 +322,49 @@ async function main() {
       const code = ${preview}.querySelector('diffs-container')?.shadowRoot?.querySelector('[data-code]');
       return code?.textContent.includes('export const viewer') && !!code.querySelector('span[style]');
     })()`))
+    const sourcePath = join(directory, "示例.ts")
+    const originalSource = await readFile(sourcePath, "utf8")
+    await until("打开代码后立即可编辑", () => evaluate(`Boolean(${editable})`))
+    const editorPoint = await evaluate(`(() => {
+      const line = ${editable}.querySelector('[data-line="1"]')
+      line.scrollIntoView({ block: 'center' })
+      const rect = line.getBoundingClientRect()
+      return { x: Math.round(rect.left + 3), y: Math.round(rect.top + rect.height / 2) }
+    })()`)
+    wc.sendInputEvent({ type: "mouseDown", ...editorPoint, button: "left", clickCount: 1 })
+    wc.sendInputEvent({ type: "mouseUp", ...editorPoint, button: "left", clickCount: 1 })
+    await evaluate(`${editable}.focus()`)
+    await wc.insertText("/* local edit */")
+    await until("直接输入后显示未保存", () => evaluate(`${preview}.querySelector('[role=status]')?.textContent === '未保存'`))
+    await evaluate("window.originalConfirm = window.confirm; window.confirm = () => false; void 0")
+    await click(button("关闭 项目文件"))
+    assert.equal(await evaluate(`${editable}.textContent.includes('local edit')`), true, "取消关闭后保留未保存的修改")
+    await evaluate("window.confirm = window.originalConfirm; delete window.originalConfirm")
+    await click(row("说明.md"))
+    await until("可切换到另一份文件", () => evaluate(`${editable}?.textContent.includes('本地 Markdown')`))
+    await click(row("子目录/示例.ts"))
+    await until("切回文件恢复草稿", () => evaluate(`${editable}?.textContent.includes('local edit')`))
+    const saveShortcut = async () => {
+      await evaluate(`${editable}.focus()`)
+      for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode: "S", modifiers: ["control"] })
+    }
+    await writeFile(sourcePath, "// external edit\n")
+    await saveShortcut()
+    await until("外部改动会阻止覆盖", () => evaluate(`${preview}.querySelector('[role=alert]')?.textContent.includes('磁盘上更改')`))
+    assert.equal(await readFile(sourcePath, "utf8"), "// external edit\n")
+    assert.equal(await evaluate(`${editable}.textContent.includes('local edit')`), true)
+    await writeFile(sourcePath, originalSource)
+    await saveShortcut()
+    await until("Ctrl+S 写回实际文件", async () => (await readFile(sourcePath, "utf8")).includes("/* local edit */"))
+    await until("保存成功后保留编辑器并清除未保存", () => evaluate(`Boolean(${editable}) && !${preview}.querySelector('[role=status]')`))
     await click(row("子目录/慢文件.txt"))
     await until("慢读取已开始", () => reads().includes("子目录/慢文件.txt"))
     await click(row("笔记.txt"))
-    await until("纯文本预览", () => evaluate(`${preview}.querySelector('pre')?.textContent === 'Minou 纯文本'`))
+    await until("纯文本可直接编辑", () => evaluate(`${editable}?.textContent === 'Minou 纯文本'`))
     releaseSlowFile()
     await click(row("子目录/"))
     assert.equal(await evaluate(`Boolean(${row("子目录/示例.ts")})`), false)
-    assert.equal(await evaluate(`${preview}.querySelector('pre')?.textContent`), "Minou 纯文本")
+    assert.equal(await evaluate(`${editable}?.textContent`), "Minou 纯文本")
     await click(row("子目录/"))
     await until("复用已加载分支", () => evaluate(`Boolean(${row("子目录/示例.ts")})`))
     assert.deepEqual(lists(), ["", "子目录/", "子目录/"])
@@ -334,7 +373,7 @@ async function main() {
 
     await click(button("收起文件树"))
     assert.equal(await evaluate("document.querySelector('.file-explorer-sidebar').hidden"), true)
-    assert.equal(await evaluate(`${preview}.querySelector('pre')?.textContent`), "Minou 纯文本")
+    assert.equal(await evaluate(`${editable}?.textContent`), "Minou 纯文本")
     await click(button("展开文件树"))
     await until("恢复树展开状态", () => evaluate(`Boolean(${row("子目录/示例.ts")})`))
     const divider = "document.querySelector('.file-explorer-divider')"
@@ -506,6 +545,8 @@ async function main() {
       && document.querySelector('.file-explorer-sidebar').clientWidth > 100`))
     assert.equal(await evaluate("Boolean(document.querySelector('.chat-browser-tabs > .browser-toggle[aria-expanded=true]'))"), true, "窄窗同样从标签栏收起浏览器")
     await click(row("说明.md"))
+    await until("窄窗 Markdown 源码编辑", () => evaluate(`Boolean(${editable})`))
+    await click(markdownPreviewButton)
     await until("窄窗 Markdown 预览", () => evaluate(`${preview}.querySelector('h1')?.textContent === '本地 Markdown'`))
     await capture("file-explorer-dark.png")
     const switcher = `document.querySelector('select[aria-label="项目文件夹"]')`
@@ -520,17 +561,17 @@ async function main() {
     await until("切换目录释放旧句柄", () => requests.some(([channel, handle]) => channel === channels.close && handle === explorerHandle))
     await assert.rejects(evaluate(`window.minouBrowser.listExplorerDirectory(${JSON.stringify(explorerHandle)}, "")`), /目录访问已失效/)
     await click(row("另一份.txt"))
-    await until("预览第二个项目目录的文件", () => evaluate(`${preview}.querySelector("pre")?.textContent === "另一个项目目录的文件"`))
+    await until("编辑第二个项目目录的文件", () => evaluate(`${editable}?.textContent === "另一个项目目录的文件"`))
     const secondHandle = requests.filter(([channel]) => channel === channels.list).at(-1)[1]
     await evaluate("location.hash = '#/sessions/default/shared-session'")
     await until("共享会话 ID 也按项目隔离项目文件", () => evaluate(`!document.querySelector('${visiblePage}') && !document.querySelector('button[title="项目文件"]')`))
     await evaluate(`location.hash = ${JSON.stringify(projectRoute)}`)
-    await until("切回项目保留选中目录", () => evaluate(`${preview}?.querySelector("pre")?.textContent === "另一个项目目录的文件"`))
+    await until("切回项目保留选中目录", () => evaluate(`${editable}?.textContent === "另一个项目目录的文件"`))
     await click(button("关闭 项目文件"))
     await until("关闭标签释放当前目录", () => requests.some(([channel, handle]) => channel === channels.close && handle === secondHandle))
     assert.deepEqual(remoteRequests, [])
     assert.deepEqual(rendererErrors, [])
-    console.log("electron-file-explorer.test.cjs: lazy tree, preview formats, offline PDF, resizing and tab lifecycle passed")
+    console.log("electron-file-explorer.test.cjs: editing, Ctrl+S, conflict recovery, previews, tree and tab lifecycle passed")
   } finally {
     webServer?.close()
     releaseSlowFile()

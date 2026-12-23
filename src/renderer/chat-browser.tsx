@@ -301,6 +301,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   const [chatTabSelected, setChatTabSelected] = useState(false)
   const slot = useRef<HTMLDivElement>(null)
   const tabList = useRef<HTMLDivElement>(null)
+  const unsavedFileExplorers = useRef(new Set<string>())
   const [narrow, setNarrow] = useState(true)
   const [address, setAddress] = useState("")
   const [error, setError] = useState("")
@@ -448,6 +449,9 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
 
   /** 关闭标签并选择邻项。 @param tag 要关闭的标签。 */
   function close(tag: BrowserTag): void {
+    if (tag.kind === "file-explorer" && unsavedFileExplorers.current.has(tag.id)
+      && !window.confirm("项目文件有未保存的修改。关闭标签会丢弃这些修改，确定关闭吗？")) return
+    unsavedFileExplorers.current.delete(tag.id)
     manager.remove(sessionId, tag.id)
     if (tag.kind === "web") run(api.closeWebTag({ sessionId, tagId: tag.id }))
     if (tag.kind === "team-session") teamSessions.close(tag.target)
@@ -655,6 +659,10 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
           <BrowserPageBoundary message="无法显示文件资源查看器。">
             <Suspense fallback={<p className="chat-browser-message" role="status">正在加载文件资源查看器…</p>}>
               <FileExplorerViewer projectId={tag.projectId} theme={theme}
+                onUnsavedChange={(unsaved) => {
+                  if (unsaved) unsavedFileExplorers.current.add(tag.id)
+                  else unsavedFileExplorers.current.delete(tag.id)
+                }}
                 directories={projects.find((item) => item.projectId === tag.projectId)?.directories ?? []} />
             </Suspense>
           </BrowserPageBoundary>

@@ -1,7 +1,7 @@
 /** 验证只读文件查看器授权、路径与读取预算。 */
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { mkdtemp, mkdir, realpath, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -148,6 +148,24 @@ async function main(): Promise<void> {
     assert.equal(secondRoot.path, await realpath(second))
     await assert.rejects(async () => handlers.get(channels.list)!({ sender: other } as unknown as IpcMainInvokeEvent, root.handle, ""), /目录访问已失效/)
 
+    const editable = await invoke(channels.read, root.handle, "空 格/read.txt", undefined, true)
+    assert.equal(editable.text, "Minou 文件")
+    const saved = await invoke(channels.save, root.handle, "空 格/read.txt", editable.version, "新内容 😀\r\n")
+    assert.equal(await readFile(replyFile, "utf8"), "新内容 😀\r\n")
+    assert.equal((await invoke(channels.read, root.handle, "空 格/read.txt", undefined, true)).version, saved)
+    await assert.rejects(invoke(channels.save, root.handle, "空 格/read.txt", editable.version, "过期修改"), /磁盘上更改/)
+    await assert.rejects(invoke(channels.save, root.handle, "escape/secret.txt", saved, "越界"), /链接|超出根目录/)
+    await assert.rejects(invoke(channels.save, root.handle, "binary.dat", saved, "文本"), /磁盘上更改/)
+    await assert.rejects(invoke(channels.save, root.handle, "空 格/read.txt", saved, "界".repeat(400000)), /保存大小上限/)
+    const competing = await Promise.allSettled([
+      invoke(channels.save, root.handle, "空 格/read.txt", saved, "同时保存一"),
+      invoke(channels.save, root.handle, "空 格/read.txt", saved, "同时保存二"),
+    ])
+    assert.equal(competing.filter(({ status }) => status === "fulfilled").length, 1)
+    await writeFile(replyFile, Buffer.from("\uFEFF旧内容\r\n", "utf16le").swap16())
+    const utf16 = await invoke(channels.read, root.handle, "空 格/read.txt", undefined, true)
+    await invoke(channels.save, root.handle, "空 格/read.txt", utf16.version, "新内容\r\n")
+    assert.deepEqual(await readFile(replyFile), Buffer.from("\uFEFF新内容\r\n", "utf16le").swap16())
     await unlink(join(folder, "read.txt"))
     await assert.rejects(invoke(channels.read, root.handle, "空 格/read.txt"), /ENOENT/)
     await assert.rejects(validateMessageFileReferences(database, projectId, message, [reference]), /ENOENT/)
@@ -160,7 +178,7 @@ async function main(): Promise<void> {
     assert.ok(await invoke(channels.list, root.handle, ""))
     sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false })
     await assert.rejects(invoke(channels.list, root.handle, ""), /目录访问已失效/)
-    console.log("file-explorer-ipc.test.ts: grants, path boundaries, metadata and read limits passed")
+    console.log("file-explorer-ipc.test.ts: grants, read limits, text versions, concurrent saves and encoding passed")
   } finally {
     assert.ok(resolve(temp).startsWith(resolve(tmpdir()) + sep))
     await rm(temp, { recursive: true, force: true })

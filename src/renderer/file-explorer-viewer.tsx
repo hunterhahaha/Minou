@@ -4,7 +4,7 @@ import { FileTree, useFileTree } from "@pierre/trees/react"
 import type { FileTreeDirectoryHandle } from "@pierre/trees"
 import { IconFile, IconFolder, IconLayoutSidebarRight, IconLayoutSidebarRightCollapse } from "@tabler/icons-react"
 import type { FileExplorerEntry, FileExplorerRoot } from "../preload/browser-api.ts"
-import { FilePreview } from "./file-preview.tsx"
+import { FilePreview, type FileDraft } from "./file-preview.tsx"
 import "./file-explorer.css"
 
 /** 单个已打开的文件资源查看器。 */
@@ -12,6 +12,7 @@ interface FileExplorerViewerProps {
   projectId: string
   directories: readonly string[]
   theme: "light" | "dark"
+  onUnsavedChange?(unsaved: boolean): void
 }
 
 /** 预览绑定文件及授予它的根目录句柄。 */
@@ -26,7 +27,7 @@ interface SelectedFile {
  * @param props 项目、当前关联目录及主题。
  * @returns 左侧文件内容与独立的右侧树面板。
  */
-export default function FileExplorerViewer({ projectId, directories: linkedDirectories, theme }: FileExplorerViewerProps) {
+export default function FileExplorerViewer({ projectId, directories: linkedDirectories, theme, onUnsavedChange }: FileExplorerViewerProps) {
   const directories = [...linkedDirectories, "workspace"]
   const [preferredDirectory, setPreferredDirectory] = useState("")
   const directory = directories.includes(preferredDirectory) ? preferredDirectory : directories[0]
@@ -34,6 +35,8 @@ export default function FileExplorerViewer({ projectId, directories: linkedDirec
   const [menuRoot, setMenuRoot] = useState<{ directory: string; root: FileExplorerRoot }>()
   const [menuError, setMenuError] = useState<{ handle: string; message: string }>()
   const file = selectedFile?.directory === directory ? selectedFile : undefined
+  const drafts = useRef(new Map<string, FileDraft>())
+  const draftKey = file ? JSON.stringify([file.directory, file.path]) : ""
   const [expanded, setExpanded] = useState(true)
   const [preferredWidth, setPreferredWidth] = useState(264)
   const [availableWidth, setAvailableWidth] = useState(0)
@@ -94,7 +97,12 @@ export default function FileExplorerViewer({ projectId, directories: linkedDirec
     </header>
     <div className="file-explorer-body" ref={body}>
       <section className="file-explorer-preview" aria-label="文件预览">
-        {file ? <FilePreview key={file.path} handle={file.handle} path={file.path} theme={theme} />
+        {file ? <FilePreview key={draftKey} handle={file.handle} path={file.path} theme={theme}
+          editing={{ draft: drafts.current.get(draftKey), onDraft(draft) {
+            if (draft) drafts.current.set(draftKey, draft)
+            else drafts.current.delete(draftKey)
+            onUnsavedChange?.(drafts.current.size > 0)
+          } }} />
           : <div className="file-explorer-empty"><IconFile size={28} stroke={1.4} aria-hidden="true" />
             <p>从文件树选择要查看的文件</p></div>}
       </section>

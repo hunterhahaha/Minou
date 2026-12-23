@@ -1,8 +1,8 @@
-/** 只读文件查看器的目录授权与受限读取。 */
-import { randomUUID } from "node:crypto"
+/** 文件查看器的目录授权、受限读取和文本保存。 */
+import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
-import { lstat, open, readdir, realpath } from "node:fs/promises"
-import { basename, extname, isAbsolute, join, parse, relative, sep } from "node:path"
+import { lstat, open, readdir, realpath, rename, unlink } from "node:fs/promises"
+import { basename, dirname, extname, isAbsolute, join, parse, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { IpcMain, WebContents } from "electron"
 import { requireProjectId } from "../../runtime/session/src/project-id.ts"
@@ -156,14 +156,27 @@ export async function validateMessageFileReferences(databasePath: string, projec
 }
 
 /**
+ * 获取字节指纹及保存时须使用的 Unicode 编码。
+ * @param content 完整的文件字节。
+ * @returns 供保存请求回传的版本。
+ */
+function textVersion(content: Uint8Array): string {
+  const format = content[0] === 0xff && content[1] === 0xfe ? "utf-16le"
+    : content[0] === 0xfe && content[1] === 0xff ? "utf-16be"
+      : content[0] === 0xef && content[1] === 0xbb && content[2] === 0xbf ? "utf-8-bom" : "utf-8"
+  return format + ":" + createHash("sha256").update(content).digest("hex")
+}
+
+/**
  * 从已校验的普通文件读取有界快照，超过上限时仅返回元数据。
  * @param root 文件所属根目录。
  * @param value 文件的根目录相对路径。
  * @param absolutePath 引用保存的绝对路径，存在时必须与当前目标一致。
+ * @param editable 是否为文本计算保存版本。
  * @returns 文本、已知媒体字节或仅含元数据的结果。
  * @throws Error 当文件无法打开、读取或在打开时已替换时抛出。
  */
-async function readPreview(root: DirectoryGrant, value: unknown, absolutePath: unknown): Promise<FileExplorerFile> {
+async function readPreview(root: DirectoryGrant, value: unknown, absolutePath: unknown, editable = false): Promise<FileExplorerFile> {
   const { path, state } = await resolveEntry(root, value, "file")
   if (absolutePath !== undefined && absolutePath !== path) throw new Error("引用文件的绝对路径已更改")
   const extension = extname(path).toLowerCase()
@@ -186,6 +199,12 @@ async function readPreview(root: DirectoryGrant, value: unknown, absolutePath: u
       length += bytesRead
     }
     if (length !== size) throw new Error("文件在读取时已更改，请重试")
+    if (editable) {
+      const after = await file.stat({ bigint: true })
+      if (after.mtimeNs !== current.mtimeNs || after.ctimeNs !== current.ctimeNs) {
+        throw new Error("文件在读取时已更改，请重试")
+      }
+    }
     const content = bytes.subarray(0, length)
     if (extension === ".pdf") return { size, kind: "pdf", bytes: content }
     if (mimeType) return { size, kind: "image", mimeType, bytes: content }
@@ -193,7 +212,9 @@ async function readPreview(root: DirectoryGrant, value: unknown, absolutePath: u
       const encoding = content[0] === 0xff && content[1] === 0xfe ? "utf-16le"
         : content[0] === 0xfe && content[1] === 0xff ? "utf-16be" : "utf-8"
       const text = new TextDecoder(encoding, { fatal: true }).decode(content)
-      if (!/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(text)) return { size, kind: "text", text }
+      if (!/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(text)) {
+        return editable ? { size, kind: "text", text, version: textVersion(content) } : { size, kind: "text", text }
+      }
     } catch {
       // Invalid Unicode is displayed as an unsupported file.
     }
@@ -234,6 +255,7 @@ export function registerFileExplorerIpc(
   const windows = new WeakMap<WebContents, Map<string, DirectoryGrant>>()
   const registered = new WeakSet<WebContents>()
   const searches = new WeakMap<WebContents, AbortController>()
+  const savingPaths = new Set<string>()
 
   ipc.handle(FILE_EXPLORER_CHANNELS.search, async ({ sender }, rawProjectId: unknown, rawQuery: unknown): Promise<FileReference[]> => {
     const projectId = requireProjectId(rawProjectId)
@@ -402,10 +424,63 @@ export function registerFileExplorerIpc(
         : [])
   })
 
-  ipc.handle(FILE_EXPLORER_CHANNELS.read, async ({ sender }, handle: unknown, value: unknown, absolutePath: unknown) => {
-    const file = await readPreview(grantFor(sender, handle), value, absolutePath)
+  ipc.handle(FILE_EXPLORER_CHANNELS.read, async ({ sender }, handle: unknown, value: unknown, absolutePath: unknown, editable: unknown) => {
+    const file = await readPreview(grantFor(sender, handle), value, absolutePath, editable === true && absolutePath === undefined)
     grantFor(sender, handle)
     return file
+  })
+
+  ipc.handle(FILE_EXPLORER_CHANNELS.save, async ({ sender }, handle: unknown, value: unknown, version: unknown, text: unknown): Promise<string> => {
+    if (typeof version !== "string" || typeof text !== "string" || text.length > MiB
+      || /[\x00-\x08\x0b\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(text)) {
+      throw new TypeError("无效的文件内容或版本")
+    }
+    const root = grantFor(sender, handle)
+    const { path, state } = await resolveEntry(root, value, "file")
+    const lockPath = process.platform === "win32" ? path.toLowerCase() : path
+    if (savingPaths.has(lockPath)) throw new Error("此文件正在保存，请重试")
+    savingPaths.add(lockPath)
+    let temporaryPath: string | undefined
+    try {
+      const current = await readPreview(root, value, path, true)
+      if (current.kind !== "text" || current.version !== version) {
+        throw new Error("文件已在磁盘上更改，请核对后再保存")
+      }
+      if (current.text === text) return version
+      const format = version.split(":", 1)[0]
+      const bytes = format === "utf-16le" || format === "utf-16be"
+        ? Buffer.from("\uFEFF" + text, "utf16le")
+        : Buffer.from(format === "utf-8-bom" ? "\uFEFF" + text : text, "utf8")
+      if (format === "utf-16be") bytes.swap16()
+      if (bytes.length > MiB) throw new Error("文件超过保存大小上限")
+      const candidate = join(dirname(path), ".minou-save-" + randomUUID() + ".tmp")
+      const temporary = await open(candidate, "wx", Number(state.mode & 0o777n))
+      temporaryPath = candidate
+      try {
+        await temporary.writeFile(bytes)
+        await temporary.chmod(Number(state.mode & 0o777n))
+        await temporary.sync()
+      } finally {
+        await temporary.close()
+      }
+      const latest = await readPreview(grantFor(sender, handle), value, path, true)
+      const target = await resolveEntry(root, value, "file")
+      if (latest.kind !== "text" || latest.version !== version
+        || target.state.dev !== state.dev || target.state.ino !== state.ino
+        || target.state.mtimeNs !== state.mtimeNs || target.state.ctimeNs !== state.ctimeNs) {
+        throw new Error("文件已在磁盘上更改，请核对后再保存")
+      }
+      grantFor(sender, handle)
+      await rename(temporaryPath, path)
+      temporaryPath = undefined
+      return textVersion(bytes)
+    } finally {
+      try {
+        if (temporaryPath) await unlink(temporaryPath)
+      } finally {
+        savingPaths.delete(lockPath)
+      }
+    }
   })
   ipc.handle(FILE_EXPLORER_CHANNELS.contextMenu, async ({ sender }, handle: unknown, value: unknown, kind: unknown) => {
     if (typeof value !== "string" || (kind !== "file" && kind !== "directory")) throw new TypeError("无效的文件资源菜单目标")
