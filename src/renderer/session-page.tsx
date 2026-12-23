@@ -312,21 +312,31 @@ function AssistantBlock({ block, toolResult, approval, remote, loadedTools, open
   const exitCode = shell && toolResult?.result.status === "success"
     ? /\nexit (-?\d+)(?:\n完整输出：[^\r\n]+\n请使用 shell 从字节偏移 \d+ 继续读取。)?\s*$/.exec(output)?.[1]
     : undefined
-  const summaryStatus = exitCode === undefined ? status : "退出码 " + exitCode
+  const shellFailed = shell && (toolResult?.result.status === "error" || (exitCode !== undefined && exitCode !== "0"))
+  const shellSucceeded = shell && toolResult?.result.status === "success" && !shellFailed
+  const summaryStatus = exitCode === undefined ? status : exitCode === "0" ? "完成" : "失败 · 退出码 " + exitCode
+  const summaryIcon = shellFailed
+    ? <span className="shell-status-dot" aria-hidden="true" />
+    : shellSucceeded
+      ? <IconCheck size={15} className="shell-status-check" aria-hidden="true" />
+      : <Icon size={15} aria-hidden="true" />
   return <details className={"chat-detail tool-detail" + (shell ? " shell-detail" : "")}><summary>
-    <Icon size={15} aria-hidden="true" />
+    {summaryIcon}
     {action && <span>{action}</span>}
     <span className="tool-summary-target" title={title}>{target}</span>
     {summaryStatus && <span className="tool-summary-status">{summaryStatus}</span>}
   </summary>
-    {shell ? terminalInput && <pre className="process-content shell-command"
-      aria-label={block.name === "shell_input" ? "终端输入原文" : "命令原文"}><code className="language-text">{terminalInput}</code></pre> : !compact && <>
-      <div className="tool-section-label">调用参数</div>
-      <pre className="process-content"><code className="language-text">{printable(block.arguments)}</code></pre>
-    </>}
-    {openTurnDiff && <button type="button" className="tool-result-link" onClick={openTurnDiff}>查看本轮文件变更</button>}
-    {toolResult && <>
-      {shell ? output && <ShellOutput text={output} /> : <>
+    {shell ? (Boolean(terminalInput) || Boolean(toolResult && output)) && <div className={"shell-card" + (shellFailed ? " shell-card-error" : "")}>
+      {terminalInput && <pre className={"process-content shell-command" + (block.name === "shell" ? " shell-command-prompt" : "")}
+        aria-label={block.name === "shell_input" ? "终端输入原文" : "命令原文"}><code className="language-text">{terminalInput}</code></pre>}
+      {toolResult && output && <ShellOutput text={output} />}
+    </div> : <>
+      {!compact && <>
+        <div className="tool-section-label">调用参数</div>
+        <pre className="process-content"><code className="language-text">{printable(block.arguments)}</code></pre>
+      </>}
+      {openTurnDiff && <button type="button" className="tool-result-link" onClick={openTurnDiff}>查看本轮文件变更</button>}
+      {toolResult && <>
         <div className="tool-section-label">工具结果</div>
         {toolResult.result.status === "success" ?
           <StructuredToolResult name={block.name} fields={fields} text={output} loadedTools={loadedTools} onOpenWeb={onOpenWeb} /> :

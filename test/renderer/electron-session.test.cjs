@@ -675,7 +675,8 @@ async function main() {
       await evaluate("document.querySelector('.thinking-detail > summary').click(); document.querySelectorAll('.process-group')[0].open = true; document.querySelector('.tool-detail > summary').click()")
       assert.equal(await evaluate("document.querySelector('.shell-command code').textContent"), "dir", "Shell 卡片直接展示命令原文")
       const shellCard = "document.querySelectorAll('.process-group')[1].querySelector('.shell-detail')"
-      assert.equal(await evaluate(`${shellCard}.querySelector('.tool-summary-status').textContent`), "退出码 3")
+      assert.equal(await evaluate(`${shellCard}.querySelector('.tool-summary-status').textContent`), "失败 · 退出码 3")
+      assert.equal(await evaluate(`Boolean(${shellCard}.querySelector(':scope > summary .shell-status-dot')) && Boolean(${shellCard}.querySelector('.shell-card.shell-card-error'))`), true, "非零退出码显示红色状态点与失败态一体化终端卡片")
       await evaluate("document.querySelectorAll('.process-group')[1].open = true; " + shellCard + ".open = true")
       await until(() => evaluate(`Boolean(${shellCard}.querySelector('.shell-output-toggle'))`))
       const shellOutput = `${shellCard}.querySelector('.shell-output')`
@@ -688,12 +689,14 @@ async function main() {
       const terminalCards = "[...document.querySelectorAll('.process-group')[1].querySelectorAll('.shell-detail')].slice(1)"
       assert.deepEqual(await evaluate(`${terminalCards}.map(card => ({
         summary: card.querySelector('summary').textContent,
+        check: Boolean(card.querySelector(':scope > summary .shell-status-check')),
+        errorCard: Boolean(card.querySelector('.shell-card-error')),
         input: card.querySelector('.shell-command')?.textContent ?? null,
         output: card.querySelector('.shell-output')?.textContent.split('\\n')[0]
       }))`), [
-        { summary: "向终端 #1234 发送dir完成", input: "dir\r", output: "终端已接收输入" },
-        { summary: "读取终端输出#1234退出码 0", input: null, output: "终端输出" },
-      ], "终端交互复用 Shell 布局，发送保留原始字符，空输入只展示输出")
+        { summary: "向终端 #1234 发送dir完成", check: true, errorCard: false, input: "dir\r", output: "终端已接收输入" },
+        { summary: "读取终端输出#1234完成", check: true, errorCard: false, input: null, output: "终端输出" },
+      ], "终端交互复用 Shell 布局，成功显示完成与勾图标，发送保留原始字符，空输入只展示输出")
       const terminalRead = `${terminalCards}.at(-1)`
       await evaluate(`${terminalRead}.open = true; ${terminalRead}.querySelector('.shell-output-toggle').click()`)
       assert.equal(await evaluate(`(() => {
@@ -701,6 +704,7 @@ async function main() {
         return output.textContent.endsWith('exit 0') && getComputedStyle(output).maxHeight === '320px'
           && output.scrollHeight > output.clientHeight
       })()`), true, "续读终端的完整结果也在限高框内滚动")
+      await copyScreenshot("electron-shell-cards")
       await evaluate("document.querySelectorAll('.process-group').forEach(group => { group.open = false })")
       await copyScreenshot("electron-turn-final")
       await evaluate("document.querySelector('[aria-label=\"切换深色外观\"]').click()")
