@@ -76,6 +76,7 @@ export const FILE_EXPLORER_CHANNELS = {
   search: "browser:explorer:search",
   readReplyFile: "browser:explorer:read-reply-file",
   read: "browser:explorer:read",
+  contextMenu: "browser:explorer:context-menu",
   close: "browser:explorer:close",
 } as const
 
@@ -107,6 +108,8 @@ export interface MinouBrowserApi {
   listExplorerDirectory(handle: string, relativePath: string): Promise<FileExplorerEntry[]>
   /** 读取有界文件预览。 @param handle 根目录句柄。 @param relativePath 相对文件路径。 @param absolutePath 引用中要核对的绝对路径。 @returns 元数据及可预览内容。 */
   readExplorerFile(handle: string, relativePath: string, absolutePath?: string): Promise<FileExplorerFile>
+  /** 显示目标的系统菜单。 @param handle 根目录句柄。 @param relativePath 树路径，空字符串表示根。 @param kind 目标类型。 @returns 关闭菜单或完成选定操作。 */
+  showExplorerContextMenu(handle: string, relativePath: string, kind: FileExplorerEntry["kind"]): Promise<void>
   /** 读取项目内回复引用的文本文件。 @param projectId 当前项目。 @param href 原始文件链接。 @returns 受限的预览内容。 */
   readReplyFile(projectId: string, href: string): Promise<FileExplorerFile>
   /** 释放目录句柄。 @param handle 根目录句柄。 @returns 释放结果。 */

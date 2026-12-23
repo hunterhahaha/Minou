@@ -159,7 +159,11 @@ async function main() {
           return result
         })
       },
-    }, paths.workspaceDatabasePath, undefined, paths.rootDir)
+    }, paths.workspaceDatabasePath, undefined, paths.rootDir, {
+      async pick() { return undefined },
+      async show() { assert.fail("取消菜单时不应打开资源管理器") },
+      copy() { assert.fail("取消菜单时不应写入剪贴板") },
+    })
     wc.on("console-message", (details) => { if (details.level === "error") rendererErrors.push(details.message) })
     const remoteRequests = []
     wc.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, ({ url }, callback) => {
@@ -296,6 +300,18 @@ async function main() {
     await click(button("重试读取 子目录/"))
     await until("加载子目录的直属条目", () => evaluate(`Boolean(${row("子目录/示例.ts")})`))
     assert.deepEqual(lists(), ["", "子目录/", "子目录/"])
+    const menuTargets = () => requests.filter(([channel]) => channel === channels.contextMenu).map((request) => request.slice(2))
+    const contextClick = (element) => evaluate(`${element}.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, composed: true, button: 2,
+    }))`)
+    await contextClick(row("子目录/示例.ts"))
+    await until("右键未选中文件", () => menuTargets().length === 1)
+    await contextClick(row("子目录/"))
+    await until("右键目录", () => menuTargets().length === 2)
+    await contextClick(`document.querySelector('${visiblePage} .file-explorer-root')`)
+    await until("右键根目录标题", () => menuTargets().length === 3)
+    assert.deepEqual(menuTargets(), [["子目录/示例.ts", "file"], ["子目录/", "directory"], ["", "directory"]])
+    assert.equal(await evaluate(`${preview}.querySelector('h1')?.textContent`), "本地 Markdown")
     assert.deepEqual(reads(), ["说明.md"])
     await click(row("子目录/示例.ts"))
     await until("代码语法高亮", () => evaluate(`(() => {

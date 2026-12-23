@@ -203,18 +203,33 @@ async function readPreview(root: DirectoryGrant, value: unknown, absolutePath: u
   }
 }
 
+/** 文件树菜单支持的系统操作。 */
+type ExplorerMenuAction = "show" | "copyRelative" | "copyAbsolute"
+
+/** 文件树菜单的系统交互，由桌面入口提供。 */
+interface ExplorerMenuPlatform {
+  /** 显示菜单。 @param sender 菜单所属窗口的内容。 @param actions 有序的操作及标签。 @returns 选中的操作，取消时为空。 */
+  pick(sender: WebContents, actions: ReadonlyMap<ExplorerMenuAction, string>): Promise<ExplorerMenuAction | undefined>
+  /** 打开目录或定位文件。 @param path 已验证的绝对路径。 @param kind 目标类型。 @returns 操作结果。 @throws Error 系统无法打开目标时抛出。 */
+  show(path: string, kind: FileExplorerEntry["kind"]): Promise<void>
+  /** 写入系统剪贴板。 @param text 要复制的路径。 */
+  copy(text: string): void
+}
+
 /**
  * 注册可信主窗口使用的文件查看器 IPC。窗口更换主文档时撤销其目录授权。
  * @param ipc 已限制来源的主进程 IPC。
  * @param workspaceDatabasePath 当前工作区数据库。
  * @param rgPath 应用已安装的文件枚举程序路径。
  * @param rootDir 应用数据根目录，用于定位项目自带工作目录。
+ * @param menu 文件树菜单的系统交互。
  */
 export function registerFileExplorerIpc(
   ipc: Pick<IpcMain, "handle">,
   workspaceDatabasePath: string,
   rgPath?: string,
   rootDir?: string,
+  menu?: ExplorerMenuPlatform,
 ): void {
   const windows = new WeakMap<WebContents, Map<string, DirectoryGrant>>()
   const registered = new WeakSet<WebContents>()
@@ -392,6 +407,23 @@ export function registerFileExplorerIpc(
     grantFor(sender, handle)
     return file
   })
+  ipc.handle(FILE_EXPLORER_CHANNELS.contextMenu, async ({ sender }, handle: unknown, value: unknown, kind: unknown) => {
+    if (typeof value !== "string" || (kind !== "file" && kind !== "directory")) throw new TypeError("无效的文件资源菜单目标")
+    if (!menu) throw new Error("文件资源菜单不可用")
+    await resolveEntry(grantFor(sender, handle), value, kind)
+    grantFor(sender, handle)
+    const actions = new Map<ExplorerMenuAction, string>([["show", kind === "file" ? "在资源管理器中显示" : "在资源管理器中打开"]])
+    if (value !== "") actions.set("copyRelative", "复制相对路径")
+    actions.set("copyAbsolute", "复制完整路径")
+    const action = await menu.pick(sender, actions)
+    if (!action || !actions.has(action)) return
+    const grant = grantFor(sender, handle)
+    const { path } = await resolveEntry(grant, value, kind)
+    grantFor(sender, handle)
+    if (action === "show") await menu.show(path, kind)
+    else menu.copy(action === "copyAbsolute" ? path : relative(grant.path, path).split(sep).join("/"))
+  })
+
   ipc.handle(FILE_EXPLORER_CHANNELS.close, ({ sender }, handle: unknown) => {
     if (typeof handle === "string") windows.get(sender)?.delete(handle)
   })

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { FileTree, useFileTree } from "@pierre/trees/react"
 import type { FileTreeDirectoryHandle } from "@pierre/trees"
 import { IconFile, IconFolder, IconLayoutSidebarRight, IconLayoutSidebarRightCollapse } from "@tabler/icons-react"
-import type { FileExplorerRoot } from "../preload/browser-api.ts"
+import type { FileExplorerEntry, FileExplorerRoot } from "../preload/browser-api.ts"
 import { FilePreview } from "./file-preview.tsx"
 import "./file-explorer.css"
 
@@ -31,6 +31,8 @@ export default function FileExplorerViewer({ projectId, directories: linkedDirec
   const [preferredDirectory, setPreferredDirectory] = useState("")
   const directory = directories.includes(preferredDirectory) ? preferredDirectory : directories[0]
   const [selectedFile, setSelectedFile] = useState<SelectedFile>()
+  const [menuRoot, setMenuRoot] = useState<{ directory: string; root: FileExplorerRoot }>()
+  const [menuError, setMenuError] = useState<{ handle: string; message: string }>()
   const file = selectedFile?.directory === directory ? selectedFile : undefined
   const [expanded, setExpanded] = useState(true)
   const [preferredWidth, setPreferredWidth] = useState(264)
@@ -40,6 +42,8 @@ export default function FileExplorerViewer({ projectId, directories: linkedDirec
   const panelId = useId()
   useLayoutEffect(() => {
     setSelectedFile(undefined)
+    setMenuRoot(undefined)
+    setMenuError(undefined)
     setPreferredDirectory(directory ?? "")
   }, [directory])
 
@@ -61,6 +65,20 @@ export default function FileExplorerViewer({ projectId, directories: linkedDirec
   const panelAction = expanded ? "收起文件树" : "展开文件树"
   const name = file?.path.split("/").at(-1)
   const names = directories.map(directoryName)
+  const root = menuRoot?.directory === directory ? menuRoot.root : undefined
+
+  /**
+   * 请求系统菜单并反馈当前目录中的操作失败。
+   * @param path 相对树路径，空字符串表示根目录。
+   * @param kind 文件或目录。
+   */
+  function showMenu(path: string, kind: FileExplorerEntry["kind"]): void {
+    if (!root) return
+    setMenuError(undefined)
+    void window.minouBrowser.showExplorerContextMenu(root.handle, path, kind).catch((cause: unknown) => {
+      setMenuError({ handle: root.handle, message: cause instanceof Error ? cause.message : String(cause) })
+    })
+  }
 
   return <section className="file-explorer" aria-label="文件资源查看器">
     <header className="file-explorer-header">
@@ -102,7 +120,12 @@ export default function FileExplorerViewer({ projectId, directories: linkedDirec
           setPreferredWidth(Math.max(minimum, Math.min(maximum, width)))
         }} />
       <aside className="file-explorer-sidebar" id={panelId} aria-label="文件树" hidden={!expanded} style={{ width: treeWidth }}>
-        <div className="file-explorer-root" title={directory}>
+        <div className="file-explorer-root" title={directory} tabIndex={root && directories.length === 1 ? 0 : undefined}
+          onContextMenu={(event) => {
+            if (!root) return
+            event.preventDefault()
+            showMenu("", "directory")
+          }}>
           <IconFolder size={16} aria-hidden="true" />
           {directories.length > 1
             ? <select aria-label="项目文件夹" value={directory} onChange={(event) => setPreferredDirectory(event.target.value)}>
@@ -112,7 +135,10 @@ export default function FileExplorerViewer({ projectId, directories: linkedDirec
             </select>
             : <h3>{directoryName(directory)}</h3>}
         </div>
-        <ProjectDirectory key={directory} projectId={projectId} directory={directory} onSelect={setSelectedFile} />
+        {menuError && menuError.handle === root?.handle &&
+          <div className="file-explorer-tree-errors"><p role="alert">文件操作失败：{menuError.message}</p></div>}
+        <ProjectDirectory key={directory} projectId={projectId} directory={directory} onSelect={setSelectedFile}
+          root={root} onRoot={setMenuRoot} onContextMenu={showMenu} />
       </aside>
     </div>
   </section>
@@ -129,10 +155,12 @@ function directoryName(path: string): string {
  * @param props 项目身份、当前目录和选中文件回调。
  * @returns 授权状态或该目录的文件树。
  */
-function ProjectDirectory({ projectId, directory, onSelect }: {
-  projectId: string; directory: string; onSelect(file: SelectedFile): void
+function ProjectDirectory({ projectId, directory, root, onRoot, onSelect, onContextMenu }: {
+  projectId: string; directory: string; root?: FileExplorerRoot
+  onRoot(value: { directory: string; root: FileExplorerRoot }): void
+  onSelect(file: SelectedFile): void
+  onContextMenu(path: string, kind: FileExplorerEntry["kind"]): void
 }) {
-  const [root, setRoot] = useState<FileExplorerRoot>()
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -144,7 +172,7 @@ function ProjectDirectory({ projectId, directory, onSelect }: {
     }
     void window.minouBrowser.openFileExplorer(directory === "workspace" ? { projectId, workspace: true } : { projectId, directoryPath: directory }).then((result) => {
       handle = result.handle
-      if (current) setRoot(result)
+      if (current) onRoot({ directory, root: result })
       else release()
     }, (cause: unknown) => {
       if (current) setError(cause instanceof Error ? cause.message : String(cause))
@@ -153,9 +181,9 @@ function ProjectDirectory({ projectId, directory, onSelect }: {
       current = false
       release()
     }
-  }, [projectId, directory, attempt])
+  }, [projectId, directory, attempt, onRoot])
 
-  if (root) return <DirectoryTree root={root} directory={directory} onSelect={onSelect} />
+  if (root) return <DirectoryTree root={root} directory={directory} onSelect={onSelect} onContextMenu={onContextMenu} />
   if (error) return <div className="file-explorer-tree-errors">
     <p role="alert" title={error}>无法打开 {directoryName(directory)}</p>
     <button type="button" onClick={() => { setError(""); setAttempt(attempt + 1) }}>重试</button>
@@ -168,8 +196,9 @@ function ProjectDirectory({ projectId, directory, onSelect }: {
  * @param props 读取句柄、配置中的目录及文件选择回调。
  * @returns 文件树和局部读取状态。
  */
-function DirectoryTree({ root, directory, onSelect }: {
+function DirectoryTree({ root, directory, onSelect, onContextMenu }: {
   root: FileExplorerRoot; directory: string; onSelect(file: SelectedFile): void
+  onContextMenu(path: string, kind: FileExplorerEntry["kind"]): void
 }) {
   const [loading, setLoading] = useState(0)
   const [emptyRoot, setEmptyRoot] = useState(false)
@@ -182,6 +211,16 @@ function DirectoryTree({ root, directory, onSelect }: {
     paths: [],
     initialExpansion: "closed",
     flattenEmptyDirectories: false,
+    composition: {
+      contextMenu: {
+        enabled: true,
+        triggerMode: "right-click",
+        onOpen(item, context) {
+          context.close({ restoreFocus: false })
+          onContextMenu(item.path, item.kind)
+        },
+      },
+    },
     onSelectionChange(paths) {
       const path = paths[0]
       if (paths.length === 1 && path && !path.endsWith("/")) onSelect({ directory, handle: root.handle, path })

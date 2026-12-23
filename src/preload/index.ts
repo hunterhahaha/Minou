@@ -35,6 +35,7 @@ const browserApi: MinouBrowserApi = {
   listExplorerDirectory: (handle, path) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.list, handle, path),
   searchProjectFiles: (projectId, query) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.search, projectId, query),
   readExplorerFile: (handle, path, absolutePath) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.read, handle, path, absolutePath),
+  showExplorerContextMenu: (handle, path, kind) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.contextMenu, handle, path, kind),
   closeFileExplorer: (handle) => ipcRenderer.invoke(FILE_EXPLORER_CHANNELS.close, handle),
   onWebTagState(listener) {
     const receive = (_event: Electron.IpcRendererEvent, state: WebTagState) => listener(state)

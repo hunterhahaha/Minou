@@ -9,7 +9,7 @@ import { registerShellSettings } from "./shell-settings.ts"
 import { join } from "node:path"
 import { homedir } from "node:os"
 
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron"
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from "electron"
 
 import { SYSTEM_PROMPT } from "../../runtime/agent/src/index.ts"
 import { initNetworkDispatcher } from "../../runtime/network/src/dispatcher.ts"
@@ -84,7 +84,25 @@ async function main(): Promise<void> {
   })
   const tray = new ElectronTray(windows, desktopSettings)
   registerWindowIpcHandlers(trustedIpcMain, BrowserWindow, tray)
-  registerFileExplorerIpc(trustedIpcMain, paths.workspaceDatabasePath, rgPath, paths.rootDir)
+  registerFileExplorerIpc(trustedIpcMain, paths.workspaceDatabasePath, rgPath, paths.rootDir, {
+    pick: (sender, actions) => new Promise((resolve) => {
+      const window = BrowserWindow.fromWebContents(sender)
+      if (!window || window.isDestroyed()) return resolve(undefined)
+      Menu.buildFromTemplate([...actions].map(([action, label]) => ({
+        label,
+        click: () => resolve(action),
+      }))).popup({ window, callback: () => { setImmediate(() => resolve(undefined)) } })
+    }),
+    async show(path, kind) {
+      if (kind === "file") {
+        shell.showItemInFolder(path)
+      } else {
+        const error = await shell.openPath(path)
+        if (error) throw new Error(error)
+      }
+    },
+    copy: (path) => clipboard.writeText(path),
+  })
   trustedIpcMain.handle(MXC_ENVIRONMENT_CHANNELS.read, () => sessionRuntimeGlobal.getMxcEnvironmentConfig())
   trustedIpcMain.handle(MXC_ENVIRONMENT_CHANNELS.update, (_event, input) => sessionRuntimeGlobal.setMxcEnvironmentConfig(input))
   await startElectronApp({

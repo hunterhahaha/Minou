@@ -48,7 +48,19 @@ async function main(): Promise<void> {
     const sender = new EventEmitter()
     const other = new EventEmitter()
     const handlers = new Map<string, Parameters<IpcMain["handle"]>[1]>()
-    registerFileExplorerIpc({ handle: (channel, listener) => { handlers.set(channel, listener) } }, database, undefined, temp)
+    let action: "show" | "copyRelative" | "copyAbsolute" | undefined
+    let closeOnPick = false
+    const menuLabels: string[] = []
+    const desktopActions: string[][] = []
+    registerFileExplorerIpc({ handle: (channel, listener) => { handlers.set(channel, listener) } }, database, undefined, temp, {
+      async pick(_sender, actions) {
+        menuLabels.splice(0, menuLabels.length, ...actions.values())
+        if (closeOnPick) await invoke(channels.close, internal.handle)
+        return action
+      },
+      async show(path, kind) { desktopActions.push([kind, path]) },
+      copy(path) { desktopActions.push(["copy", path]) },
+    })
 
     /** 调用指定窗口的 handler。 @param channel 测试通道。 @param args 请求参数。 @returns handler 结果。 */
     const invoke = async (channel: string, ...args: unknown[]) =>
@@ -68,6 +80,31 @@ async function main(): Promise<void> {
     assert.deepEqual(await invoke(channels.read, root.handle, "空 格/read.txt"),
       { size: Buffer.byteLength("Minou 文件"), kind: "text", text: "Minou 文件" })
     const replyFile = join(folder, "read.txt")
+    action = "show"
+    await invoke(channels.contextMenu, root.handle, "空 格/read.txt", "file")
+    assert.deepEqual(menuLabels, ["在资源管理器中显示", "复制相对路径", "复制完整路径"])
+    await invoke(channels.contextMenu, root.handle, "空 格/", "directory")
+    assert.deepEqual(menuLabels, ["在资源管理器中打开", "复制相对路径", "复制完整路径"])
+    await invoke(channels.contextMenu, internal.handle, "", "directory")
+    assert.deepEqual(menuLabels, ["在资源管理器中打开", "复制完整路径"])
+    action = "copyRelative"
+    await invoke(channels.contextMenu, root.handle, "空 格/read.txt", "file")
+    await invoke(channels.contextMenu, root.handle, "空 格/", "directory")
+    action = "copyAbsolute"
+    await invoke(channels.contextMenu, root.handle, "空 格/read.txt", "file")
+    await invoke(channels.contextMenu, internal.handle, "", "directory")
+    closeOnPick = true
+    await assert.rejects(invoke(channels.contextMenu, internal.handle, "", "directory"), /目录访问已失效/)
+    closeOnPick = false
+    action = undefined
+    await invoke(channels.contextMenu, root.handle, "空 格/read.txt", "file")
+    await assert.rejects(invoke(channels.contextMenu, root.handle, "../workspace-outside/secret.txt", "file"), /无效的文件资源路径/)
+    await assert.rejects(invoke(channels.contextMenu, root.handle, "escape/secret.txt", "file"), /链接或超出根目录/)
+    await assert.rejects(invoke(channels.contextMenu, root.handle, "missing.txt", "file"), /ENOENT/)
+    assert.deepEqual(desktopActions, [
+      ["file", await realpath(replyFile)], ["directory", await realpath(folder)], ["directory", await realpath(builtin)],
+      ["copy", "空 格/read.txt"], ["copy", "空 格"], ["copy", await realpath(replyFile)], ["copy", await realpath(builtin)],
+    ])
     for (const href of [replyFile.split(sep).map(encodeURI).join("/"), pathToFileURL(replyFile).href]) {
       assert.deepEqual(await invoke(channels.readReplyFile, projectId, href),
         { size: Buffer.byteLength("Minou 文件"), kind: "text", text: "Minou 文件" })
