@@ -815,7 +815,7 @@ async function main() {
   assert.equal(await evaluate("document.querySelector('.tool-detail') === window.originalToolNode && window.originalToolNode.open"), true, "权威消息不重建已展开的调用区域")
   assert.equal(await evaluate("document.querySelectorAll('.tool-detail')[1].open"), false, "结果不自动展开工具")
   assert.deepEqual((await toolSnapshot()).tools.map(tool => tool.content), [
-    ['{\n  "path": "first.ts"\n}'], ['{\n  "path": "second.ts"\n}', "第二调用先返回"],
+    [], ["第二调用先返回"],
   ])
   const longResult = "第一调用原文 <script>window.toolInjected=true</script> **不解析**\n" + "长结果".repeat(500)
   await pushToolEvents([toolResult(1, 1, "shared", longResult)])
@@ -863,7 +863,7 @@ async function main() {
   await evaluate("document.querySelector('.turn-process > summary').click(); document.querySelector('.process-group > summary').click(); document.querySelector('.process-group .tool-detail > summary').click()")
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-turn=\"1\"] .process-group')].map(group => [group.open, group.querySelector('.tool-detail').open])"), [[true, true], [false, false]], "第二层和第三层可以独立展开")
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-turn=\"2\"] .process-group, [data-turn=\"3\"] .process-group')].map(group => [group.open, group.querySelector(':scope > summary').textContent])"), [[false, "读取文件 1 次"], [false, "读取文件 1 次"]], "完成态单个独立工具块也包入默认收起的过程分组")
-  assert.deepEqual(mergedSnapshot.tools.map(tool => tool.content.at(-1)), [longResult, "第二调用先返回", "失败结果正文\n\n失败错误信息", '{\n  "path": "missing.ts"\n}', "第二轮独立结果", "完成轮次结果"])
+  assert.deepEqual(mergedSnapshot.tools.map(tool => tool.content.at(-1)), [longResult, "第二调用先返回", "失败结果正文\n\n失败错误信息", undefined, "第二轮独立结果", "完成轮次结果"])
   assert.equal(mergedSnapshot.tools[2].error, null, "错误信息只出现在结果框")
   assert.equal(mergedSnapshot.tools[3].summary, "读取missing.ts", "无结果不虚构终态")
   assert.equal(mergedSnapshot.standalone.length, 1)
@@ -895,7 +895,7 @@ async function main() {
   ])
   const ambiguousSnapshot = await toolSnapshot()
   assert.equal(ambiguousSnapshot.standalone.length, 4, "歧义结果全部保留独立展示")
-  assert.equal(ambiguousSnapshot.tools.slice(-3).every(tool => tool.content.length === 1), true, "不把歧义结果挂到任一调用")
+  assert.equal(ambiguousSnapshot.tools.slice(-3).every(tool => tool.content.length === 0), true, "不把歧义结果挂到任一调用，读写工具不渲染参数")
   const plan = [{ step: "核对代码", status: "completed" }, { step: "验证计划", status: "in_progress" }, { step: "交付", status: "pending" }]
   const planCount = () => evaluate("document.querySelector('.session-plan-count')?.textContent ?? null")
   /**
@@ -996,6 +996,15 @@ async function main() {
   assert.equal(await mappedResult(2, ".tool-result-list pre"), "> 3 | TODO one\n> 5 | TODO two")
   assert.equal(await mappedResult(3, "button"), "查看本轮文件变更")
   assert.equal(await mappedResult(4, "button"), "查看本轮文件变更")
+  assert.deepEqual(await evaluate(`[0, 3, 4].map(index => {
+    const card = (${mappedCards})[index]
+    return { labels: card.querySelectorAll('.tool-section-label').length, blocks: card.querySelectorAll('.process-content').length,
+      result: card.querySelector('.tool-result-content code')?.textContent ?? null }
+  })`), [
+    { labels: 0, blocks: 1, result: "/project/main.ts\n\n3 | first\n4 | second" },
+    { labels: 0, blocks: 1, result: "/project/main.ts\n\nOverwritten successfully.\nBytes written: 8" },
+    { labels: 0, blocks: 1, result: "/project/main.ts\n\nEdited successfully.\nReplacements: 1" },
+  ], "读写工具（read/write/edit）不渲染调用参数，直接渲染工具结果")
   assert.equal(await mappedResult(5, ".tool-result-link"), "Electron 文档")
   assert.equal(await mappedResult(6, ".tool-result-link"), "打开来源网页")
   assert.equal(await mappedResult(8, ".tool-result-note"), "已批准 1 项 · 未批准 1 项")

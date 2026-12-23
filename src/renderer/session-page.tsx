@@ -306,7 +306,8 @@ function AssistantBlock({ block, toolResult, approval, remote, loadedTools, open
   const { action, target, title, status, Icon, terminalInput } = describeTool(block, toolResult, approval, remote)
   const shell = terminalInput !== undefined
   const fields = toolRecord(block.arguments)
-  const compact = block.name === "ask_user" || block.name === "update_plan"
+  const fileIoTool = block.name === "read" || block.name === "write" || block.name === "edit"
+  const omitArguments = fileIoTool || block.name === "ask_user" || block.name === "update_plan"
   const output = toolResult ? toolResultText(toolResult.result) : ""
   // Shell 在已结束的输出末尾附加 exit 行，溢出时再附加文件路径和续读提示。
   const exitCode = shell && toolResult?.result.status === "success"
@@ -331,13 +332,13 @@ function AssistantBlock({ block, toolResult, approval, remote, loadedTools, open
         aria-label={block.name === "shell_input" ? "终端输入原文" : "命令原文"}><code className="language-text">{terminalInput}</code></pre>}
       {toolResult && output && <ShellOutput text={output} />}
     </div> : <>
-      {!compact && <>
+      {!omitArguments && <>
         <div className="tool-section-label">调用参数</div>
         <pre className="process-content"><code className="language-text">{printable(block.arguments)}</code></pre>
       </>}
       {openTurnDiff && <button type="button" className="tool-result-link" onClick={openTurnDiff}>查看本轮文件变更</button>}
       {toolResult && <>
-        <div className="tool-section-label">工具结果</div>
+        {!fileIoTool && <div className="tool-section-label">工具结果</div>}
         {toolResult.result.status === "success" ?
           <StructuredToolResult name={block.name} fields={fields} text={output} loadedTools={loadedTools} onOpenWeb={onOpenWeb} /> :
           <pre className="process-content tool-result-content"><code className="language-text">{output}</code></pre>}
