@@ -333,8 +333,10 @@ async function main() {
     })()`)
     wc.sendInputEvent({ type: "mouseDown", ...editorPoint, button: "left", clickCount: 1 })
     wc.sendInputEvent({ type: "mouseUp", ...editorPoint, button: "left", clickCount: 1 })
-    await evaluate(`${editable}.focus()`)
-    await wc.insertText("/* local edit */")
+    // 隐藏窗口的系统文本输入依赖原生焦点；直接派发编辑器消费的输入事件。
+    await evaluate(`${editable}.focus(); ${editable}.dispatchEvent(new InputEvent("beforeinput", {
+      bubbles: true, composed: true, cancelable: true, inputType: "insertText", data: "/* local edit */",
+    }))`)
     await until("直接输入后显示未保存", () => evaluate(`${preview}.querySelector('[role=status]')?.textContent === '未保存'`))
     await evaluate("window.originalConfirm = window.confirm; window.confirm = () => false; void 0")
     await click(button("关闭 项目文件"))
@@ -465,60 +467,33 @@ async function main() {
     assert.equal(dragPoint.hitsDivider, true, "鼠标可以命中 1px 分隔线左侧的透明拖拽区")
     wc.sendInputEvent({ type: "mouseMove", x: dragPoint.x, y: dragPoint.y })
     wc.sendInputEvent({ type: "mouseDown", x: dragPoint.x, y: dragPoint.y, button: "left", clickCount: 1 })
+    await until("分隔线已捕获拖动指针", () => evaluate(`${split}.dataset.moving === 'true'`))
     wc.sendInputEvent({ type: "mouseMove", x: dragPoint.x + 36, y: dragPoint.y, button: "left" })
+    await until("分隔线跟随指针", async () => await splitPercent() > startPercent - 5)
     wc.sendInputEvent({ type: "mouseUp", x: dragPoint.x + 36, y: dragPoint.y, button: "left", clickCount: 1 })
     await until("从透明区拖动后分栏变化并保持对齐", async () => await splitPercent() > startPercent - 5 &&
-      await evaluate(`${split}.dataset.moving === 'false' && ${alignedHeader}`))
-    /** @param opening 要采样的是展开还是收起。 @returns 按帧采样的分栏宽度及最终可见状态。 */
-    const sampleBrowserToggle = (opening) => evaluate(`new Promise(resolve => {
-      const pane = document.querySelector('#chat-browser-pane')
-      const split = ${split}
-      const start = Number(split.style.getPropertyValue('--chat-split-percent'))
-      const positions = [start]
-      const paintedFrames = []
-      const content = pane.querySelector('.chat-browser-tabs')
-      // 隐藏窗口的原生帧可能每秒只触发一次。用固定的帧步长采样真实组件。
-      const requestFrame = window.requestAnimationFrame
-      const cancelFrame = window.cancelAnimationFrame
-      const pending = new Map()
-      let id = 0
-      let now = performance.now()
-      window.requestAnimationFrame = callback => {
-        pending.set(++id, callback)
-        return id
-      }
-      window.cancelAnimationFrame = id => pending.delete(id)
-      ${button(opening ? "展开内置浏览器" : "收起内置浏览器")}.click()
-      const timer = setInterval(() => {
-        now += 1000 / 60
-        for (const [id, callback] of [...pending]) {
-          if (pending.delete(id)) callback(now)
-        }
-        positions.push(Number(split.style.getPropertyValue('--chat-split-percent')))
-        if (!pane.hidden) paintedFrames.push(content.checkVisibility())
-        if ((pane.hidden === ${opening} || split.dataset.moving !== 'false') && positions.length < 120) return
-        clearInterval(timer)
-        window.requestAnimationFrame = requestFrame
-        window.cancelAnimationFrame = cancelFrame
-        resolve({ start, positions, hidden: pane.hidden, paintedFrames })
-      }, 8)
+      await evaluate(`${split}.dataset.moving === 'false' && ${alignedHeader}`)).catch(async (error) => {
+      throw new Error(`拖动前比例 ${startPercent - 5}，拖动后 ${await splitPercent()}，对齐 ${await evaluate(alignedHeader)}`, { cause: error })
+    })
+    /** @returns 当前分栏比例和各区域可见状态。 */
+    const browserLayout = () => evaluate(`({
+      percent: Number(${split}.style.getPropertyValue('--chat-split-percent')),
+      dragging: ${split}.dataset.moving === 'true',
+      hidden: document.querySelector('#chat-browser-pane').hidden,
+      chatHidden: document.querySelector('#chat-browser-chat').hidden,
+      divider: Boolean(document.querySelector('.chat-browser-divider')),
     })`)
-    const closing = await sampleBrowserToggle(false)
-    assert.equal(closing.hidden, true)
-    assert.ok(closing.positions.some(value => value > closing.start + 5 && value < 95),
-      `收起应经过中间宽度，实际采样 ${JSON.stringify(closing)}`)
-    assert.equal(closing.positions.at(-1), 100)
-    assert.ok(closing.positions.every((value, idx, positions) => value <= 100 && (idx === 0 || value >= positions[idx - 1])),
-      "收起宽度单向到达边界，无回弹")
-    assert.ok(closing.paintedFrames.length > 0 && closing.paintedFrames.every((visible) => !visible),
-      "收起过程中保留分栏宽度动画，标签栏内容全程不可见")
-    const opening = await sampleBrowserToggle(true)
-    assert.equal(opening.hidden, false)
-    assert.equal(opening.positions.at(-1), closing.start)
-    assert.equal(opening.paintedFrames.at(-1), true, "重新展开后标签栏内容可见")
-    assert.ok(opening.positions.some(value => value < 95 && value > closing.start + 5), "展开应经过中间宽度")
-    assert.ok(opening.positions.every((value, idx, positions) => value >= closing.start && (idx === 0 || value <= positions[idx - 1])),
-      "展开宽度单向到达保存的分栏位置")
+    const savedLayout = await browserLayout()
+    assert.equal(savedLayout.hidden, false)
+    assert.equal(savedLayout.divider, true)
+    await click(button("收起内置浏览器"))
+    assert.deepEqual(await browserLayout(), { percent: 100, dragging: false, hidden: true, chatHidden: false, divider: false })
+    await click(button("展开内置浏览器"))
+    assert.deepEqual(await browserLayout(), savedLayout, "展开时直接恢复上一次分栏比例")
+    await click(button("铺满工作区"))
+    assert.deepEqual(await browserLayout(), { percent: 0, dragging: false, hidden: false, chatHidden: true, divider: false })
+    await click(button("恢复分栏"))
+    assert.deepEqual(await browserLayout(), savedLayout, "从铺满状态直接恢复分栏")
     await until("展开浏览器保留 PDF", () => evaluate(pixel(1)))
     await wc.debugger.sendCommand("Emulation.setEmulatedMedia", {
       features: [{ name: "prefers-reduced-motion", value: "reduce" }],

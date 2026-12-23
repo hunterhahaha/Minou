@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore, type PointerEvent, type ReactNode } from "react"
+import { Component, lazy, Suspense, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode } from "react"
 import { IconArrowLeft, IconArrowRight, IconFile, IconFileDiff, IconFolderOpen, IconMaximize, IconMessage, IconMinimize, IconPlus, IconRefresh, IconUsers, IconWorld, IconX } from "@tabler/icons-react"
 import type { FileChange, FileReference } from "../../runtime/session/src/events.ts"
 import type { BrowserPresentation, WebTagRef, WebTagState } from "../preload/browser-api.ts"
@@ -14,18 +14,15 @@ const ReferencedFilePreview = lazy(async () => ({ default: (await import("./file
 const ReplyFilePreview = lazy(async () => ({ default: (await import("./file-preview.tsx")).ReplyFilePreview }))
 const minimumSplitPercent = 25
 const maximumSplitPercent = 100 - minimumSplitPercent
-const splitFrequency = 18
 const splitDividerWidth = 1
 
-/** 分栏拖动的起点和最近一次有效速度采样，位置以百分比表示。 */
+/** 分栏拖动的起点和当前位置，位置以百分比表示。 */
 interface SplitDrag {
   pointerId: number
   startX: number
   startPercent: number
   percentPerPixel: number
   position: number
-  time: number
-  velocity: number
 }
 
 /** 标签只持有重新渲染所需的数据。 */
@@ -294,9 +291,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   const split = useRef<HTMLDivElement>(null)
   const [chatPercent, setChatPercent] = useState(50)
   const [dragPercent, setDragPercent] = useState<number | null>(null)
-  const [settling, setSettling] = useState(false)
   const drag = useRef<SplitDrag | null>(null)
-  const motion = useRef({ sessionId, position: 100, velocity: 0 })
   const [browserMaximized, setBrowserMaximized] = useState(false)
   const [chatTabSelected, setChatTabSelected] = useState(false)
   const slot = useRef<HTMLDivElement>(null)
@@ -324,12 +319,10 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   const showBrowser = browser.narrowPanel === "browser"
   const showDivider = showBrowser && !narrow && !browserMaximized
   const dragging = showDivider && dragPercent !== null
-  const moving = dragging || settling
-  const browserVisible = showBrowser || settling
   const chatHidden = showBrowser && !showDivider
   const showChatTabContent = chatHidden && chatTabSelected
   const visibleChatPercent = dragPercent ?? chatPercent
-  const targetPercent = showDivider ? chatPercent : showBrowser ? 0 : 100
+  const splitPercent = showDivider ? visibleChatPercent : showBrowser ? 0 : 100
   const maximizeLabel = browserMaximized ? "恢复分栏" : "铺满工作区"
   const api = window.minouBrowser
 
@@ -346,50 +339,9 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   }, [sessionId, showBrowser, showDivider, active?.id, activeFile, activeTeam])
 
   useLayoutEffect(() => {
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)")
-    const sessionChanged = motion.current.sessionId !== sessionId
-    if (sessionChanged || !showDivider) {
-      drag.current = null
-      setDragPercent(null)
-    }
-    if (dragging && !sessionChanged) return
-
-    const initial = motion.current
-    const start = performance.now()
-    let frame = 0
-
-    if (sessionChanged || reducedMotion.matches ||
-      (initial.position === targetPercent && initial.velocity === 0)) {
-      writeSplit(targetPercent, 0)
-      setSettling(false)
-      return
-    }
-
-    const displacement = initial.position - targetPercent
-    const slope = initial.velocity + splitFrequency * displacement
-    setSettling(true)
-    /** 使用与导航栏一致的临界阻尼曲线，在目标外沿停止。
-     * @param now 当前帧时间，单位为毫秒。
-     */
-    function animate(now: number): void {
-      const time = Math.max(0, now - start) / 1000
-      const decay = Math.exp(-splitFrequency * time)
-      const offset = (displacement + slope * time) * decay
-      const velocity = (initial.velocity - splitFrequency * slope * time) * decay
-      const position = targetPercent + offset
-      const reachedEdge = (targetPercent === 0 && position <= 0) || (targetPercent === 100 && position >= 100)
-      if (reachedEdge || (Math.abs(offset) < 0.12 && Math.abs(velocity) < 2) || reducedMotion.matches) {
-        writeSplit(targetPercent, 0)
-        setSettling(false)
-        return
-      }
-
-      writeSplit(Math.max(0, Math.min(100, position)), velocity)
-      frame = requestAnimationFrame(animate)
-    }
-    animate(start)
-    return () => cancelAnimationFrame(frame)
-  }, [sessionId, targetPercent, dragging, showDivider])
+    drag.current = null
+    setDragPercent(null)
+  }, [sessionId, showDivider])
 
   useLayoutEffect(() => {
     const element = workspace.current
@@ -414,10 +366,10 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   }, [sessionId, active?.id, webId, webUrl])
 
   useLayoutEffect(() => {
-    if (browserVisible) {
+    if (showBrowser) {
       tabList.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" })
     }
-  }, [browserVisible, active?.id, showChatTabContent])
+  }, [showBrowser, active?.id, showChatTabContent])
 
   useLayoutEffect(() => {
     const element = slot.current
@@ -481,16 +433,6 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
     setChatPercent(Math.min(maximumSplitPercent, Math.max(minimumSplitPercent, Math.round(percent))))
   }
 
-  /** 写入分栏位置和速度，动画逐帧更新布局而无需重新渲染聊天。
-   * @param position 聊天所占百分比。
-   * @param velocity 聊天比例每秒的变化量。
-   */
-  function writeSplit(position: number, velocity: number): void {
-    motion.current = { sessionId, position, velocity }
-    split.current?.style.setProperty("--chat-split-percent", String(position))
-    split.current?.style.setProperty("--chat-divider-width", `${Math.min(splitDividerWidth, position * 2, (100 - position) * 2)}px`)
-  }
-
   /** 从正在显示的位置接管分隔线并捕获主指针。
    * @param event 分隔线收到的按下事件。
    */
@@ -499,27 +441,21 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
     if (event.button !== 0 || !event.isPrimary || width <= 0) return
     event.currentTarget.focus()
     event.currentTarget.setPointerCapture(event.pointerId)
-    const position = motion.current.position
+    const position = visibleChatPercent
     drag.current = { pointerId: event.pointerId, startX: event.clientX, startPercent: position,
-      percentPerPixel: 100 / width, position, time: event.timeStamp, velocity: 0 }
+      percentPerPixel: 100 / width, position }
     setDragPercent(position)
   }
 
-  /** 根据指针位移更新分栏，并采样松手后延续的速度。
+  /** 根据指针位移更新分栏。
    * @param event 捕获的指针移动事件。
    */
   function moveDrag(event: PointerEvent<HTMLDivElement>): void {
     const current = drag.current
     if (!current || current.pointerId !== event.pointerId) return
     const position = current.startPercent + (event.clientX - current.startX) * current.percentPerPixel
-    if (position !== current.position) {
-      current.velocity = Math.max(-350, Math.min(350, (position - current.position) * 1000 / Math.max(1, event.timeStamp - current.time)))
-      current.position = position
-      current.time = event.timeStamp
-    }
-    const bounded = Math.max(0, Math.min(100, position))
-    writeSplit(bounded, current.velocity)
-    setDragPercent(bounded)
+    current.position = position
+    setDragPercent(Math.max(0, Math.min(100, position)))
   }
 
   /** 松手时按原有阈值决定落点，取消捕获时回到已提交的分栏位置。
@@ -530,8 +466,6 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
     if (!current || current.pointerId !== event.pointerId) return
     const released = event.type === "pointerup"
     if (released) moveDrag(event)
-    const velocity = released && event.timeStamp - current.time < 80 ? current.velocity : 0
-    writeSplit(motion.current.position, velocity)
     drag.current = null
     setDragPercent(null)
     if (!released || current.position === current.startPercent) return
@@ -544,12 +478,15 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   const ref: WebTagRef | undefined = web && { sessionId, tagId: web.id }
   return <div className="chat-browser-workspace" ref={workspace} data-narrow={narrow} data-expanded={showBrowser}
     data-chat-tab-selected={showChatTabContent} data-session-header={Boolean(header)}>
-    <div className="chat-browser-split" ref={split} data-sized={moving || showDivider} data-moving={moving}>
+    <div className="chat-browser-split" ref={split} data-sized={showDivider} data-moving={dragging}
+      style={{
+        "--chat-split-percent": splitPercent,
+        "--chat-divider-width": `${Math.min(splitDividerWidth, splitPercent * 2, (100 - splitPercent) * 2)}px`,
+      } as CSSProperties}>
       {header}
-      <div id="chat-browser-chat" className="chat-browser-chat" hidden={chatHidden && !showChatTabContent && !settling}
+      <div id="chat-browser-chat" className="chat-browser-chat" hidden={chatHidden && !showChatTabContent}
         inert={chatHidden && !showChatTabContent}>{children}</div>
-      {(showDivider || moving) && <div className="chat-browser-divider" role="separator" tabIndex={showDivider ? 0 : -1}
-        inert={!showDivider}
+      {showDivider && <div className="chat-browser-divider" role="separator" tabIndex={0}
         aria-label="调整聊天与浏览器宽度" aria-orientation="vertical" aria-controls="chat-browser-pane"
         aria-valuemin={dragPercent === null ? minimumSplitPercent : 0}
         aria-valuemax={dragPercent === null ? maximumSplitPercent : 100} aria-valuenow={visibleChatPercent}
@@ -565,7 +502,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
           resizeChat(percent)
         }}
       />}
-      <section id="chat-browser-pane" className="chat-browser-pane" aria-label="内置浏览器" hidden={!browserVisible}
+      <section id="chat-browser-pane" className="chat-browser-pane" aria-label="内置浏览器" hidden={!showBrowser}
         inert={!showBrowser}>
         <div className="chat-browser-tabs">
           <div className="chat-browser-tab-list" ref={tabList} aria-label="已打开的标签">
