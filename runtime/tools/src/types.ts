@@ -171,6 +171,7 @@ export interface ToolExecutionContext<TArguments extends object = Record<string,
  */
 export type ToolResultContent =
   | ToolResultTextContent
+  | ToolResultDiffContent
   | ToolResultImageContent
   | ToolResultAudioContent
   | ToolResultResourceContent
@@ -184,6 +185,14 @@ export interface ToolResultTextContent {
   type: "text"
   /** 纯文本内容。 */
   text: string
+}
+
+/** 单次文件编辑产生的 unified diff。 */
+export interface ToolResultDiffContent {
+  /** 当前内容块的固定类型标记。 */
+  type: "diff"
+  /** 包含文件路径和变更片段的补丁文本。 */
+  diff: string
 }
 
 /**

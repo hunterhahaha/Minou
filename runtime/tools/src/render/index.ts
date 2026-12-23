@@ -1,4 +1,5 @@
-/** 五个文件工具的专属结果整理器，输出模型可见的 ToolResult 文本。 */
+/** 五个文件工具的专属结果整理器，输出 ToolResult 文本和单次编辑的 diff。 */
+import { createPatch } from "diff"
 import type { AppError } from "../../../error/src/types.ts"
 import type {
   GlobResult, GrepResult, ReadResult, WriteResult, EditResult,
@@ -78,10 +79,18 @@ export function renderWrite(value: WriteResult | AppError): ToolResult {
 }
 
 /**
- * 整理替换次数和写入字节数。
+ * 整理替换次数和写入字节数，并为实际内容变更附加 unified diff。
  * @param value edit 结果或错误。
- * @returns 修改次数和字节数。
+ * @returns 包含编辑说明及可选 diff 内容块的工具结果。
  */
 export function renderEdit(value: EditResult | AppError): ToolResult {
-  return render(value, (result) => `${result.path}\n\nEdited successfully.\nReplacements: ${result.replacements}\nBytes written: ${result.bytesWritten}`)
+  if (isError(value)) return renderCommonError(value)
+  const content: ToolResult["content"] = [{
+    type: "text",
+    text: `${value.path}\n\nEdited successfully.\nReplacements: ${value.replacements}\nBytes written: ${value.bytesWritten}`,
+  }]
+  if (value.change !== undefined) {
+    content.push({ type: "diff", diff: createPatch(value.path, value.change.before, value.change.after, undefined, undefined, { context: 3 }) })
+  }
+  return { status: "success", content }
 }

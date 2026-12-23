@@ -135,12 +135,29 @@ async function main(): Promise<void> {
     assert.equal(await readFile(sample, "utf8"), "alpha\nbeta\nalpha\n")
     approval = "approved"
     const created = join(workspace, "nested", "created.ts")
-    assert.equal((await execute("write", { path: created, content: "first\n" }, context)).status, "success")
+    const createdResult = await execute("write", { path: created, content: "first\n" }, context)
+    assert.equal(createdResult.status, "success")
+    assert.deepEqual(createdResult.content.map((block) => block.type), ["text"])
     assert.equal(await readFile(created, "utf8"), "first\n")
     mode = "sandbox-full-access"
     assert.equal(code(await execute("edit", { path: sample, oldText: "alpha", newText: "x" }, context)), "AMBIGUOUS_MATCH")
-    assert.equal(code(await execute("edit", { path: sample, oldText: "missing", newText: "x" }, context)), "MATCH_NOT_FOUND")
-    assert.equal((await execute("edit", { path: created, oldText: "first", newText: "second" }, context)).status, "success")
+    const missingEdit = await execute("edit", { path: sample, oldText: "missing", newText: "x" }, context)
+    assert.equal(code(missingEdit), "MATCH_NOT_FOUND")
+    assert.deepEqual(missingEdit.content.map((block) => block.type), ["text"])
+    const firstEdit = await execute("edit", { path: created, oldText: "first", newText: "second" }, context)
+    assert.equal(firstEdit.status, "success")
+    assert.deepEqual(firstEdit.content.map((block) => block.type), ["text", "diff"])
+    const firstDiff = firstEdit.content[1]
+    assert.ok(firstDiff.type === "diff")
+    assert.match(firstDiff.diff, /^-first\n\+second$/m)
+    const secondEdit = await execute("edit", { path: created, oldText: "second", newText: "changed" }, context)
+    assert.equal(secondEdit.status, "success")
+    const secondDiff = secondEdit.content[1]
+    assert.ok(secondDiff?.type === "diff")
+    assert.match(secondDiff.diff, /^-second\n\+changed$/m)
+    const unchanged = await execute("edit", { path: created, oldText: "changed", newText: "changed" }, context)
+    assert.equal(unchanged.status, "success")
+    assert.deepEqual(unchanged.content.map((block) => block.type), ["text"])
     assert.equal((await execute("write", { path: created, content: "third\n" }, context)).status, "success")
     assert.equal(tools.get("present"), undefined)
     assert.equal(renders.get("present"), undefined)
@@ -367,9 +384,13 @@ async function main(): Promise<void> {
       content: "---\nname: Rule\ndescription: Use pnpm\ntype: feedback\n---\n\nAlways run pnpm test.\n",
     }, rwContext)).status, "success")
     assert.equal(code(await executeDesktop("write", { path: indexPath, content: "# Memory\n" }, rwContext)), "MEMORY_INDEX_EDIT_ONLY")
-    assert.equal((await executeDesktop("edit", {
+    const indexEdit = await executeDesktop("edit", {
       path: indexPath, oldText: "# Memory\n", newText: "# Memory\n- [rule.md](rule.md) - pnpm: always run pnpm test\n",
-    }, rwContext)).status, "success")
+    }, rwContext)
+    assert.equal(indexEdit.status, "success")
+    const indexDiff = indexEdit.content[1]
+    assert.ok(indexDiff?.type === "diff")
+    assert.match(indexDiff.diff, /^\+- \[rule\.md\]/m)
     assert.equal(codeTracker.summarize().length, 0, "记忆修改不得污染本轮代码变更 diff")
 
     // Team Member 只读拦截
@@ -405,9 +426,13 @@ async function main(): Promise<void> {
       path: leafPath, oldText: "pnpm test", newText: "pnpm build",
     }, sessionBContext)), "MEMORY_CONFLICT")
     assert.equal((await execute("read", { path: leafPath }, sessionBContext)).status, "success")
-    assert.equal((await execute("edit", {
+    const leafEdit = await execute("edit", {
       path: leafPath, oldText: "pnpm test", newText: "pnpm build",
-    }, sessionBContext)).status, "success")
+    }, sessionBContext)
+    assert.equal(leafEdit.status, "success")
+    const leafDiff = leafEdit.content[1]
+    assert.ok(leafDiff?.type === "diff")
+    assert.match(leafDiff.diff, /^-Always run pnpm test\.\n\+Always run pnpm build\.$/m)
 
     console.log("file-tools.test.ts: 文件工具、权限与 render 断言通过")
   } finally { await rm(root, { recursive: true, force: true }) }

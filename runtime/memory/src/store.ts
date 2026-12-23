@@ -55,6 +55,8 @@ export interface MemoryWriteOrEditOutput {
   bytesWritten: number
   /** 写锁内落盘后从文件系统读取的最新 `mtimeMs`。 */
   mtimeMs: number
+  /** edit 实际变更时在写锁内取得的前后文本。 */
+  change?: { before: string; after: string }
 }
 
 /**
@@ -211,7 +213,7 @@ export async function readMemoryBaseline(memoryDirectory: string, signal?: Abort
  * 对 `MEMORY.md` 强制仅允许 `edit`（文件非空时拒绝 `write`）、校验索引格式、200 条上限与叶子存在性；
  * 对叶子文件校验单级命名、YAML frontmatter 和非空正文。所有修改均在修改前核对会话已知哈希。
  * @param input 操作类型、规范路径、会话追踪器及新内容或替换文本。
- * @returns 成功写入后的文件操作类型和 UTF-8 字节数。
+ * @returns 文件操作类型、UTF-8 字节数、修改时间以及 edit 的实际内容变更。
  * @throws Error 路径越界、只读违规、并发冲突、格式错误、上限超限或 I/O 失败时抛出带稳定错误码的异常。
  */
 export async function writeOrEditMemoryFile(input: MemoryWriteOrEditInput): Promise<MemoryWriteOrEditOutput> {
@@ -497,6 +499,8 @@ async function writeOrEditIndexFile(params: {
     operation: existing === null ? "created" : "overwritten",
     bytesWritten,
     mtimeMs: writtenStat.mtimeMs,
+    ...(operation === "edit" && existing !== null && existing.text !== afterText
+      ? { change: { before: existing.text, after: afterText } } : {}),
   }
 }
 
@@ -550,6 +554,8 @@ async function writeOrEditLeafFile(params: {
     operation: existing === null ? "created" : "overwritten",
     bytesWritten,
     mtimeMs: writtenStat.mtimeMs,
+    ...(operation === "edit" && existing !== null && existing.text !== afterText
+      ? { change: { before: existing.text, after: afterText } } : {}),
   }
 }
 

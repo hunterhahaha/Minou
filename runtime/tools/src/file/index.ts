@@ -611,7 +611,8 @@ async function executeWrite(input: WriteInput, context: ToolExecutionContext<Wri
 }
 
 /**
- * 校验目标路径、替换文本及已有普通文件的 UTF-8 合法性，唯一精确匹配 oldText 后写回文件并更新 Turn 追踪器与读取状态。
+ * 校验文本并唯一匹配 oldText 后写回文件，更新读取状态，并将实际变更的前后文本交给结果整理器。
+ * 普通文件同时更新 Turn 追踪器，项目记忆由其存储层单独追踪。
  * @param input 已通过参数检查的业务输入。
  * @param context 包含调用身份、取消信号及 Session 注入资源的执行上下文。
  * @param deps 文件工具的 ripgrep 路径及最新权限读取端口。
@@ -638,7 +639,7 @@ async function executeEdit(input: EditInput, context: ToolExecutionContext<EditI
         signal: context.signal,
       })
       readFileState?.record(path, result.mtimeMs)
-      return { path, replacements: 1, bytesWritten: result.bytesWritten }
+      return { path, replacements: 1, bytesWritten: result.bytesWritten, change: result.change }
     }
     const info = await requireKind(path, false)
     if (readFileState !== undefined) {
@@ -657,7 +658,12 @@ async function executeEdit(input: EditInput, context: ToolExecutionContext<EditI
     if (readFileState !== undefined) {
       await refreshReadFileState(path, readFileState)
     }
-    return { path, replacements: 1, bytesWritten: after.length }
+    return {
+      path,
+      replacements: 1,
+      bytesWritten: after.length,
+      change: before.equals(after) ? undefined : { before: before.toString("utf8"), after: after.toString("utf8") },
+    }
   } catch (error) { return fileError(error, "EDIT_FAILED") }
 }
 

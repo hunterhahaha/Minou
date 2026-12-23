@@ -122,7 +122,7 @@ export interface EditInput {
   /** 替换后的文本，可为空。 */
   newText: string
 }
-/** edit 成功后的替换次数和写入大小。 */
+/** edit 成功后的替换次数、写入大小及本次内容变更。 */
 export interface EditResult {
   /** 已修改文件的规范绝对路径。 */
   path: string
@@ -130,4 +130,6 @@ export interface EditResult {
   replacements: number
   /** 文件最终内容的 UTF-8 字节数。 */
   bytesWritten: number
+  /** 本次编辑前后的完整文本，内容相同时可省略。 */
+  change?: { before: string; after: string }
 }
