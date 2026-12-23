@@ -950,12 +950,14 @@ async function main() {
   await until(async () => await planCount() === "1/1")
   await pushToolEvents([await pushPlanCall(5, 2, [])])
   await until(async () => await planCount() === null)
+  const editSamplePatch = "Index: /project/main.ts\n===================================================================\n--- /project/main.ts\n+++ /project/main.ts\n@@ -1,1 +1,1 @@\n-const before = 1\n+const after = 2\n"
   const mappedCalls = [
     ["read", { path: "/project/main.ts", offset: 3, limit: 2 }, "/project/main.ts\n\n3 | first\n4 | second", "读取了main.ts · 第 3–4 行"],
     ["glob", { path: "/project", pattern: "*.ts" }, "/project/main.ts\n/project/other.ts", "查找了*.ts"],
     ["grep", { path: "/project", pattern: "TODO" }, "/project/main.ts\n> 3 | TODO one\n\n/project/main.ts\n> 5 | TODO two", "搜索了TODO"],
     ["write", { path: "/project/main.ts" }, "/project/main.ts\n\nOverwritten successfully.\nBytes written: 8", "写入了main.ts完成"],
-    ["edit", { path: "/project/main.ts" }, "/project/main.ts\n\nEdited successfully.\nReplacements: 1", "编辑了main.ts完成"],
+    ["edit", { path: "/project/main.ts" }, "/project/main.ts\n\nEdited successfully.\nReplacements: 1", "编辑了main.ts完成", { diff: editSamplePatch }],
+    ["write", { path: "/project/readonly.ts" }, "写入权限被拒绝", "写入readonly.ts失败", { error: true }],
     ["web_search", { query: "Electron" }, "1. Electron 文档\nhttps://www.electronjs.org/\n示例摘要", "搜索网页Electron完成"],
     ["web_fetch", { url: "https://www.electronjs.org/" }, "网页正文", "读取网页https://www.electronjs.org/完成"],
     ["skill_load", { name: "pdf" }, "Skill: pdf\nScope: project\n\n正文", "加载了技能pdf完成"],
@@ -971,13 +973,18 @@ async function main() {
     ["team_member_list", {}, '{"members":[{"name":"Reviewer","description":"复核","status":"idle"}]}', "查看团队成员完成"],
     ["team_member_manage", { action: "close", name: "Reviewer" }, '{"name":"Reviewer","status":"closed"}', "关闭成员Reviewer完成"],
   ]
-  for (const [[name, args, output], index] of mappedCalls.map((call, index) => [call, index])) {
+  for (const [[name, args, output, , extra], index] of mappedCalls.map((call, index) => [call, index])) {
     const step = index + 3
     const id = "mapped-" + step
     const eventIndex = mergedToolHistory.length
     await pushToolEvents(assistantReply(5, step, id, [{ type: "tool_call", toolCallId: id, name, arguments: args }]))
     const call = mergedToolHistory[eventIndex]
-    const result = { ...toolResult(5, step, id, output), toolCallEventId: call.eventId }
+    const baseResult = toolResult(5, step, id, output)
+    const result = extra?.error
+      ? { ...baseResult, toolCallEventId: call.eventId, result: { status: "error", content: [{ type: "text", text: output }], error: { source: "tool", code: "EACCES", message: output } } }
+      : extra?.diff
+        ? { ...baseResult, toolCallEventId: call.eventId, result: { status: "success", content: [{ type: "text", text: output }, { type: "diff", diff: extra.diff }] } }
+        : { ...baseResult, toolCallEventId: call.eventId }
     const added = name === "tool_search" ? [{
       type: "mcp/tools_added", turn: 5, step, toolCallEventId: call.eventId,
       tools: [{ entry: { name: "mcp__fixture__lookup", serverId: "fixture", originalToolName: "lookup" },
@@ -990,29 +997,40 @@ async function main() {
   }] }, { type: "turn/end", turn: 5, reason: "stopped" }])
   const mappedCards = "[...document.querySelectorAll('[data-turn=\"5\"] .tool-detail')].slice(-" + mappedCalls.length + ")"
   await until(() => evaluate(`${mappedCards}.length === ${mappedCalls.length}`))
-  assert.deepEqual(await evaluate(`${mappedCards}.map(card => card.querySelector('summary').textContent)`), mappedCalls.map((call) => call[3]))
+  assert.deepEqual(await evaluate(`${mappedCards}.map(card => card.querySelector('summary, .tool-summary-row').textContent)`), mappedCalls.map((call) => call[3]))
   const mappedResult = (index, css) => evaluate(`${mappedCards}[${index}].querySelector(${JSON.stringify(css)})?.textContent ?? null`)
   assert.equal(await mappedResult(1, ".tool-result-list > li + li"), "/project/other.ts")
   assert.equal(await mappedResult(2, ".tool-result-list pre"), "> 3 | TODO one\n> 5 | TODO two")
-  assert.equal(await mappedResult(3, "button"), "查看本轮文件变更")
-  assert.equal(await mappedResult(4, "button"), "查看本轮文件变更")
-  assert.deepEqual(await evaluate(`[0, 3, 4].map(index => {
-    const card = (${mappedCards})[index]
-    return { labels: card.querySelectorAll('.tool-section-label').length, blocks: card.querySelectorAll('.process-content').length,
-      result: card.querySelector('.tool-result-content code')?.textContent ?? null }
-  })`), [
-    { labels: 0, blocks: 1, result: "/project/main.ts\n\n3 | first\n4 | second" },
-    { labels: 0, blocks: 1, result: "/project/main.ts\n\nOverwritten successfully.\nBytes written: 8" },
-    { labels: 0, blocks: 1, result: "/project/main.ts\n\nEdited successfully.\nReplacements: 1" },
-  ], "读写工具（read/write/edit）不渲染调用参数，直接渲染工具结果")
-  assert.equal(await mappedResult(5, ".tool-result-link"), "Electron 文档")
-  assert.equal(await mappedResult(6, ".tool-result-link"), "打开来源网页")
-  assert.equal(await mappedResult(8, ".tool-result-note"), "已批准 1 项 · 未批准 1 项")
-  assert.equal((await mappedResult(9, ".tool-result-note"))?.trim(), "继续")
-  assert.equal(await mappedResult(10, ".tool-result-list > li"), "fixture · lookup")
-  assert.equal(await mappedResult(11, ".tool-result-content"), "<b>原样显示</b>")
-  assert.equal(await mappedResult(13, ".tool-result-list li > div"), "任务正文")
-  assert.equal(await mappedResult(18, ".tool-result-note"), "Reviewer · closed")
+  assert.deepEqual(await evaluate(`(() => {
+    const cards = ${mappedCards}
+    return {
+      read: { tag: cards[0].tagName, labels: cards[0].querySelectorAll('.tool-section-label').length, blocks: cards[0].querySelectorAll('.process-content').length, result: cards[0].querySelector('.tool-result-content code')?.textContent ?? null },
+      writeNoDiff: { tag: cards[3].tagName, staticRow: cards[3].classList.contains('tool-detail-static'), blocks: cards[3].querySelectorAll('.process-content, .tool-diff-card').length },
+      editWithDiff: { tag: cards[4].tagName, textBlocks: cards[4].querySelectorAll('.tool-result-content').length },
+      writeError: { tag: cards[5].tagName, labels: cards[5].querySelectorAll('.tool-section-label').length, errorText: cards[5].querySelector('.tool-result-content code')?.textContent ?? null },
+    }
+  })()`), {
+    read: { tag: "DETAILS", labels: 0, blocks: 1, result: "/project/main.ts\n\n3 | first\n4 | second" },
+    writeNoDiff: { tag: "DIV", staticRow: true, blocks: 0 },
+    editWithDiff: { tag: "DETAILS", textBlocks: 0 },
+    writeError: { tag: "DETAILS", labels: 0, errorText: "写入权限被拒绝" },
+  }, "读工具直接渲染结果；写工具无 diff 不渲染详情、有 diff 不渲染纯文本说明、报错时渲染错误")
+  await evaluate(`(() => {
+    document.querySelector('[data-turn="5"] > .turn-process').open = true
+    document.querySelector('[data-turn="5"] .process-group').open = true
+    const editCard = (${mappedCards})[4]
+    editCard.open = true
+    editCard.dispatchEvent(new Event('toggle'))
+  })()`)
+  await until(() => evaluate(`(${mappedCards})[4].querySelector('.tool-diff-card diffs-container')?.shadowRoot?.textContent.includes('const after = 2')`))
+  assert.equal(await mappedResult(6, ".tool-result-link"), "Electron 文档")
+  assert.equal(await mappedResult(7, ".tool-result-link"), "打开来源网页")
+  assert.equal(await mappedResult(9, ".tool-result-note"), "已批准 1 项 · 未批准 1 项")
+  assert.equal((await mappedResult(10, ".tool-result-note"))?.trim(), "继续")
+  assert.equal(await mappedResult(11, ".tool-result-list > li"), "fixture · lookup")
+  assert.equal(await mappedResult(12, ".tool-result-content"), "<b>原样显示</b>")
+  assert.equal(await mappedResult(14, ".tool-result-list li > div"), "任务正文")
+  assert.equal(await mappedResult(19, ".tool-result-note"), "Reviewer · closed")
   const finalOnlySession = "final-only-display"
   const finalOnlyEvents = [
     { type: "turn/start", turn: 1, model },

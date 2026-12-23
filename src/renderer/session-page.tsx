@@ -1,5 +1,5 @@
 /** 从工作区事件字典派生聊天页面；输入操作仅走 preload 的固定 Session API。 */
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
+import { Component, Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react"
 import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconFileCode, IconTerminal2, IconPlayerStop, IconShieldCheck, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
@@ -22,6 +22,47 @@ const usagePercentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", ma
 const planStatusLabels = { pending: "待处理", in_progress: "进行中", completed: "已完成" } as const
 /** 文字与链接回调相同的正文复用已渲染的 Markdown。 */
 const TranscriptMarkdown = memo(MarkdownContent)
+const ToolPatchDiff = lazy(async () => ({ default: (await import("@pierre/diffs/react")).PatchDiff }))
+
+/**
+ * 订阅文档根节点 `data-theme`，供内联 Diff 视图同步浅深色主题。
+ * @returns 当前页面主题（`"light"` 或 `"dark"`）。
+ */
+function useDocumentTheme(): "light" | "dark" {
+  return useSyncExternalStore((notify) => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return () => {}
+    const observer = new MutationObserver(notify)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+    return () => observer.disconnect()
+  }, () => (typeof document !== "undefined" && document.documentElement.dataset.theme === "dark" ? "dark" : "light"))
+}
+
+/** 兜底捕获单条 Diff 补丁解析异常，避免影响整个聊天页面。 */
+class ToolDiffBoundary extends Component<{ fallback: string; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false }
+  /** @returns 标记进入纯文本降级分支。 */
+  static getDerivedStateFromError() { return { failed: true } }
+  override render() {
+    if (this.state.failed) return <pre className="process-content tool-result-content"><code className="language-text">{this.props.fallback}</code></pre>
+    return this.props.children
+  }
+}
+
+/**
+ * 渲染单条写工具返回的 unified diff 补丁，使用项目既有的 PatchDiff 组件。
+ * @param props unified diff 补丁文本。
+ * @returns 带限高滚动容器的 Diff 视图；补丁解析失败时降级为纯文本。
+ */
+function ToolDiffView({ patch }: { patch: string }) {
+  const theme = useDocumentTheme()
+  return <div className="tool-diff-card">
+    <ToolDiffBoundary fallback={patch}>
+      <Suspense fallback={<pre className="process-content tool-result-content"><code className="language-text">{patch}</code></pre>}>
+        <ToolPatchDiff patch={patch} options={{ diffStyle: "unified", overflow: "wrap", themeType: theme }} />
+      </Suspense>
+    </ToolDiffBoundary>
+  </div>
+}
 
 const commandApprovalOptions = ["approved", "approved_and_persist", "denied"] as const
 const shellNames = { bash: "Bash", pwsh: "Pwsh", powershell: "PowerShell", cmd: "Cmd", zsh: "Zsh", sh: "Sh" }
@@ -301,14 +342,22 @@ function ThinkingBlock({ text }: { text: string }) {
  * @returns Markdown 正文或思考/工具展开区域；结果不创建独立展开入口。
  */
 function AssistantBlock({ block, toolResult, approval, remote, loadedTools, openTurnDiff, onOpenWeb, onOpenReplyFile }: ToolDisplayContext & { block: AssistantContentBlock; onOpenWeb: SessionPageProps["onOpenWeb"]; onOpenReplyFile: SessionPageProps["onOpenReplyFile"] }) {
+  const [diffOpened, setDiffOpened] = useState(false)
   if (block.type === "text") return <div className="assistant-text"><TranscriptMarkdown text={block.text} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} /></div>
   if (block.type === "thinking") return <ThinkingBlock text={block.text} />
   const { action, target, title, status, Icon, terminalInput } = describeTool(block, toolResult, approval, remote)
   const shell = terminalInput !== undefined
   const fields = toolRecord(block.arguments)
-  const fileIoTool = block.name === "read" || block.name === "write" || block.name === "edit"
+  const writeTool = block.name === "write" || block.name === "edit"
+  const fileIoTool = block.name === "read" || writeTool
   const omitArguments = fileIoTool || block.name === "ask_user" || block.name === "update_plan"
   const output = toolResult ? toolResultText(toolResult.result) : ""
+  const toolDiffs = writeTool && toolResult?.result.status === "success"
+    ? toolResult.result.content
+      .filter((content): content is Extract<typeof content, { type: "diff" }> => content.type === "diff" && content.diff.trim().length > 0)
+      .map((content) => content.diff)
+    : []
+  const writeError = writeTool && toolResult?.result.status === "error"
   // Shell 在已结束的输出末尾附加 exit 行，溢出时再附加文件路径和续读提示。
   const exitCode = shell && toolResult?.result.status === "success"
     ? /\nexit (-?\d+)(?:\n完整输出：[^\r\n]+\n请使用 shell 从字节偏移 \d+ 继续读取。)?\s*$/.exec(output)?.[1]
@@ -321,17 +370,28 @@ function AssistantBlock({ block, toolResult, approval, remote, loadedTools, open
     : shellSucceeded
       ? <IconCheck size={15} className="shell-status-check" aria-hidden="true" />
       : <Icon size={15} aria-hidden="true" />
-  return <details className={"chat-detail tool-detail" + (shell ? " shell-detail" : "")}><summary>
+  const summaryContent = <>
     {summaryIcon}
     {action && <span>{action}</span>}
     <span className="tool-summary-target" title={title}>{target}</span>
     {summaryStatus && <span className="tool-summary-status">{summaryStatus}</span>}
-  </summary>
+  </>
+  // 写工具仅在存在 diff 内容块或执行报错时提供展开详情；无 diff 且未报错时不渲染展开内容。
+  if (writeTool && !writeError && toolDiffs.length === 0) {
+    return <div className="chat-detail tool-detail tool-detail-static">
+      <div className="tool-summary-row">{summaryContent}</div>
+    </div>
+  }
+  return <details className={"chat-detail tool-detail" + (shell ? " shell-detail" : "")}
+    onToggle={writeTool && toolDiffs.length > 0 ? (event) => { if (event.currentTarget.open) setDiffOpened(true) } : undefined}>
+    <summary>{summaryContent}</summary>
     {shell ? (Boolean(terminalInput) || Boolean(toolResult && output)) && <div className={"shell-card" + (shellFailed ? " shell-card-error" : "")}>
       {terminalInput && <pre className={"process-content shell-command" + (block.name === "shell" ? " shell-command-prompt" : "")}
         aria-label={block.name === "shell_input" ? "终端输入原文" : "命令原文"}><code className="language-text">{terminalInput}</code></pre>}
       {toolResult && output && <ShellOutput text={output} />}
-    </div> : <>
+    </div> : writeTool ? (writeError
+      ? <pre className="process-content tool-result-content"><code className="language-text">{output}</code></pre>
+      : diffOpened && toolDiffs.map((patch, index) => <ToolDiffView key={index} patch={patch} />)) : <>
       {!omitArguments && <>
         <div className="tool-section-label">调用参数</div>
         <pre className="process-content"><code className="language-text">{printable(block.arguments)}</code></pre>
