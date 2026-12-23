@@ -350,7 +350,9 @@ function AssistantBlock({ block, toolResult, approval, remote, loadedTools, open
   const fields = toolRecord(block.arguments)
   const writeTool = block.name === "write" || block.name === "edit"
   const fileIoTool = block.name === "read" || writeTool
-  const omitArguments = fileIoTool || block.name === "ask_user" || block.name === "update_plan"
+  const searchTool = block.name === "glob" || block.name === "grep" || block.name === "web_search" || block.name === "tool_search"
+  const directResultTool = fileIoTool || searchTool
+  const omitArguments = directResultTool || block.name === "ask_user" || block.name === "update_plan"
   const output = toolResult ? toolResultText(toolResult.result) : ""
   const toolDiffs = writeTool && toolResult?.result.status === "success"
     ? toolResult.result.content
@@ -398,7 +400,7 @@ function AssistantBlock({ block, toolResult, approval, remote, loadedTools, open
       </>}
       {openTurnDiff && <button type="button" className="tool-result-link" onClick={openTurnDiff}>查看本轮文件变更</button>}
       {toolResult && <>
-        {!fileIoTool && <div className="tool-section-label">工具结果</div>}
+        {!directResultTool && <div className="tool-section-label">工具结果</div>}
         {toolResult.result.status === "success" ?
           <StructuredToolResult name={block.name} fields={fields} text={output} loadedTools={loadedTools} onOpenWeb={onOpenWeb} /> :
           <pre className="process-content tool-result-content"><code className="language-text">{output}</code></pre>}

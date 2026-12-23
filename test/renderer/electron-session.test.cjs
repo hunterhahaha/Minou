@@ -1001,6 +1001,15 @@ async function main() {
   const mappedResult = (index, css) => evaluate(`${mappedCards}[${index}].querySelector(${JSON.stringify(css)})?.textContent ?? null`)
   assert.equal(await mappedResult(1, ".tool-result-list > li + li"), "/project/other.ts")
   assert.equal(await mappedResult(2, ".tool-result-list pre"), "> 3 | TODO one\n> 5 | TODO two")
+  assert.deepEqual(await evaluate(`[1, 2, 6, 11].map(index => {
+    const card = (${mappedCards})[index]
+    return { labels: card.querySelectorAll('.tool-section-label').length, hasArgBlock: Boolean(card.querySelector(':scope > .process-content:not(.tool-result-content)')) }
+  })`), [
+    { labels: 0, hasArgBlock: false },
+    { labels: 0, hasArgBlock: false },
+    { labels: 0, hasArgBlock: false },
+    { labels: 0, hasArgBlock: false },
+  ], "搜索工具（glob/grep/web_search/tool_search）不渲染调用参数，只渲染工具结果")
   assert.deepEqual(await evaluate(`(() => {
     const cards = ${mappedCards}
     return {
