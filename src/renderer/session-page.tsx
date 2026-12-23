@@ -1,6 +1,6 @@
 /** 从工作区事件字典派生聊天页面；输入操作仅走 preload 的固定 Session API。 */
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
-import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconGitCompare, IconTerminal2, IconPlayerStop, IconShieldCheck, IconTool } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowUp, IconBrain, IconCheck, IconChevronDown, IconChevronRight, IconChevronUp, IconCode, IconCopy, IconDashboard, IconDatabase, IconFileCode, IconTerminal2, IconPlayerStop, IconShieldCheck, IconTool } from "@tabler/icons-react"
 import { contextTokens, type AssistantContentBlock } from "../../runtime/model/src/types.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, FileChange, FileReference, McpToolApprovalPayload, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
@@ -567,25 +567,47 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     if (event.type === "tool/result") return <details className="chat-detail"><summary>工具结果 · {event.result.status === "success" ? "完成" : "失败"}</summary>
       <pre className="process-content"><code className="language-text">{toolResultText(event.result)}</code></pre>
     </details>
-    if (event.type === "turn/file_changes" && event.files.length > 0) return <div className="turn-file-changes" aria-label="本轮变更文件">
-      <div className="turn-file-changes-heading">
-        <IconGitCompare size={16} aria-hidden="true" />
-        <strong>本轮变更</strong>
-        <span>{event.files.length} 个文件</span>
+    if (event.type === "turn/file_changes" && event.files.length > 0) {
+      const totals = event.files.reduce(({ additions, deletions }, file) => ({
+        additions: additions + file.stats.additions,
+        deletions: deletions + file.stats.deletions,
+      }), { additions: 0, deletions: 0 })
+      const heading = <>
+        <span>{event.files.length} 个已更改的文件</span>
+        <span className="turn-file-stats">
+          <span className="turn-file-added">+{totals.additions}</span>
+          <span className="turn-file-removed">−{totals.deletions}</span>
+        </span>
+      </>
+      const visibleFileCount = 4
+      const files = event.files.map((file) => {
+        const nameStart = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\")) + 1
+        const status = { created: "新增", modified: "修改", deleted: "删除" }[file.changeType]
+        return <li key={file.path}>
+          <button type="button" title={status + " · " + file.path} onClick={() => onOpenDiff(event.eventId, file)}>
+            <IconFileCode size={18} aria-hidden="true" />
+            <span className="turn-file-name">{file.path.slice(nameStart)}</span>
+            <span className="turn-file-directory">{file.path.slice(0, nameStart)}</span>
+            <span className="turn-file-stats">
+              {file.stats.additions > 0 && <span className="turn-file-added">+{file.stats.additions}</span>}
+              {file.stats.deletions > 0 && <span className="turn-file-removed">−{file.stats.deletions}</span>}
+            </span>
+          </button>
+        </li>
+      })
+      return <div className="turn-file-changes" aria-label="本轮变更文件">
+        <div className="turn-file-changes-heading">{heading}</div>
+        <ul>{files.slice(0, visibleFileCount)}</ul>
+        {files.length > visibleFileCount && <details className="turn-file-overflow">
+          <summary className="turn-file-changes-heading">
+            <span className="turn-file-show-more">显示更多</span>
+            <span className="turn-file-show-less">收起</span>
+            <IconChevronRight className="turn-file-chevron" size={14} aria-hidden="true" />
+          </summary>
+          <ul>{files.slice(visibleFileCount)}</ul>
+        </details>}
       </div>
-      <ul>{event.files.map((file) => <li key={file.path}>
-        <button type="button" title={file.path} onClick={() => onOpenDiff(event.eventId, file)}>
-          <IconCode size={16} aria-hidden="true" />
-          <span className="turn-file-name">{/^(?:[A-Za-z]:|[/\\])/.test(file.path) ? file.path.split(/[/\\]/).at(-1) || file.path : file.path}</span>
-          <span className="turn-file-stats">
-            {file.stats.additions > 0 && <span className="turn-file-added">+{file.stats.additions}</span>}
-            {file.stats.deletions > 0 && <span className="turn-file-removed">−{file.stats.deletions}</span>}
-          </span>
-          <span className="turn-file-status">{{ created: "新增", modified: "修改", deleted: "删除" }[file.changeType]}</span>
-        </button>
-      </li>)}</ul>
-      <p>点击文件查看差异</p>
-    </div>
+    }
     if (event.type === "context_update") return <details className="chat-detail"><summary>上下文更新</summary><pre className="process-content"><code className="language-text">{event.content}</code></pre></details>
     return null
   }

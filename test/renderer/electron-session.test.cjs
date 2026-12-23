@@ -970,11 +970,25 @@ async function main() {
       hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ["+new fixture text"] }] },
     { path: "deleted.txt", changeType: "deleted", stats: { additions: 0, deletions: 1 },
       hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 0, lines: ["-old fixture text"] }] },
+    { path: "extra.txt", changeType: "created", stats: { additions: 1, deletions: 0 },
+      hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ["+overflow fixture text"] }] },
   ]
   window.webContents.send(channels.update, { kind: "event", projectId: "default", sessionId: finalOnlySession,
     event: { type: "turn/file_changes", turn: 1, files: changes, eventId: "browser-file-event", sessionId: finalOnlySession, seq: finalOnlyEvents.length + 1, createdAt: "2026-10-24T00:00:00.000Z" } })
-  await until(() => evaluate("document.querySelectorAll('.turn-file-changes button').length === 4"))
+  await until(() => evaluate("document.querySelectorAll('.turn-file-changes button').length === 5"))
   assert.equal(await evaluate("document.querySelector('.final-answer').nextElementSibling.querySelector('.turn-file-changes') !== null"), true)
+  assert.equal(await evaluate("document.querySelector('.turn-file-changes-heading').textContent"), "5 个已更改的文件+3−2")
+  assert.equal(await evaluate("document.querySelector('.turn-file-name').textContent"), "example.ts")
+  assert.equal(await evaluate("document.querySelector('.turn-file-directory').textContent"), "src/")
+  const visibleFileCount = () => evaluate("[...document.querySelectorAll('.turn-file-changes button')].filter(button => button.checkVisibility()).length")
+  assert.equal(await evaluate("document.querySelector('.turn-file-overflow').open"), false)
+  assert.equal(await visibleFileCount(), 4)
+  assert.equal(await evaluate("document.querySelector('.turn-file-overflow summary').innerText"), "显示更多")
+  await evaluate("document.querySelector('.turn-file-overflow summary').click()")
+  assert.equal(await visibleFileCount(), 5)
+  assert.equal(await evaluate("document.querySelector('.turn-file-overflow summary').innerText"), "收起")
+  await evaluate("document.querySelector('.turn-file-overflow summary').click()")
+  assert.equal(await visibleFileCount(), 4)
   await evaluate("document.querySelector('.turn-file-changes button').click()")
   await until(() => evaluate("document.querySelector('.chat-browser-diff diffs-container')?.shadowRoot?.textContent.includes('const after')"))
   await evaluate("document.querySelector('.turn-file-changes button').click()")
@@ -985,6 +999,8 @@ async function main() {
     await evaluate("document.querySelectorAll('.turn-file-changes button')[" + index + "].click()")
     await until(() => evaluate("document.querySelector('.chat-browser-diff diffs-container')?.shadowRoot?.textContent.includes(" + JSON.stringify(expected) + ")"))
   }
+  await evaluate("document.querySelector('.turn-file-overflow summary').click(); document.querySelector('.turn-file-overflow button').click()")
+  await until(() => evaluate("document.querySelector('.chat-browser-diff diffs-container')?.shadowRoot?.textContent.includes('overflow fixture text')"))
 
   const server = createServer((request, response) => {
     if (request.url === "/retry" && !allowRetry) {
