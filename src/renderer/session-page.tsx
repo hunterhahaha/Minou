@@ -6,7 +6,7 @@ import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
 import type { ApprovalDecision, FileChange, FileReference, McpToolApprovalPayload, SessionEvent, ShellCommandApprovalPayload, UserMessageContent } from "../../runtime/session/src/events.ts"
 import { stepKey } from "../../runtime/session/src/events.ts"
 import type { ProviderSummary, SandboxMode, SessionSettingsPatch } from "../preload/session-api.ts"
-import { buildMessageJumpItems, errorMessage, formatTurnDuration, latestSessionPlan, projectSessionEvents, sessionKey, WorkspaceSessionState, type ChatItem } from "./session-state.ts"
+import { buildMessageJumpItems, errorMessage, formatTurnDuration, latestSessionPlan, sessionKey, WorkspaceSessionState, type ChatItem, type CompletedTurnDisplay } from "./session-state.ts"
 import { MessageJumpRail } from "./message-jump-rail.tsx"
 import { MarkdownContent } from "./markdown-content.tsx"
 import { ComposerInput } from "./composer-input.tsx"
@@ -22,6 +22,8 @@ const usagePercentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", ma
 const planStatusLabels = { pending: "待处理", in_progress: "进行中", completed: "已完成" } as const
 /** 文字与链接回调相同的正文复用已渲染的 Markdown。 */
 const TranscriptMarkdown = memo(MarkdownContent)
+const emptySessionEvents = [] as const
+const emptyDisplays = [] as const
 const ToolPatchDiff = lazy(async () => ({ default: (await import("@pierre/diffs/react")).PatchDiff }))
 
 /**
@@ -463,6 +465,24 @@ function messageBody(message: UserMessageContent, projectId: string, onOpenFile:
 }
 
 /** 聊天记录与只读成员页面共用的展示输入。 */
+/**
+ * 将秒级时间更新限制在工作耗时指示器。
+ * @param props 当前会话、会话键及是否正在等用户回答。
+ * @returns 对话进行中的状态提示。
+ */
+function WorkingIndicator({ state, session, waiting }: { state: WorkspaceSessionState; session: string; waiting: boolean }) {
+  const elapsed = useSyncExternalStore(
+    useCallback((notify: () => void) => state.observe(session, notify, true), [state, session]),
+    () => {
+      const elapsed = state.view(session).activeTurnElapsedMs
+      return elapsed === undefined ? undefined : Math.floor(elapsed / 1000) * 1000
+    },
+  )
+  return <div className="agent-working" role="status">{waiting
+    ? <>等待你的回答{elapsed !== undefined && <span className="turn-duration turn-duration-live turn-duration-sep" data-turn-duration="live">正在工作 {formatTurnDuration(elapsed, true)}</span>}</>
+    : <><span className="working-dots"><i /><i /><i /></span>{elapsed !== undefined ? <span className="turn-duration turn-duration-live" data-turn-duration="live">正在工作 {formatTurnDuration(elapsed, true)}</span> : "正在工作"}</>}</div>
+}
+
 interface SessionTranscriptProps extends Omit<SessionPageProps, "providers"> {
   /** 可交互会话的页边界，用于审批浮层测量。 */
   pageRef?: Ref<HTMLElement>
@@ -480,7 +500,7 @@ interface SessionTranscriptProps extends Omit<SessionPageProps, "providers"> {
 export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onOpenWeb, onOpenReplyFile, onOpenFile, pageRef, onRetry, footer }: SessionTranscriptProps) {
   const key = sessionKey(projectId, sessionId)
   const history = state.sessionEventsByKey[key]
-  const events = history ?? []
+  const events = history ?? emptySessionEvents
   const hasHistory = state.has(key)
   const view = state.view(key)
   const control = view.control
@@ -489,61 +509,69 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
   const followsRef = useRef(true)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const [activeJumpEventId, setActiveJumpEventId] = useState<string | null>(null)
-  const blocks = useMemo(() => projectSessionEvents(history ?? []), [history])
+  const blocks = history ? state.project(key) : emptyDisplays
+  const committedEvents = state.committedEvents(key) ?? emptySessionEvents
   const jumpItems = useMemo(() => buildMessageJumpItems(blocks, projectId), [blocks, projectId])
-  /** 每次从当前投影计数，避免流式块和权威消息被当作两次调用。 */
-  const toolCallCounts = new Map<string, number>()
-  for (const display of blocks) {
-    const items = display.kind === "completed-turn" ? display.process : [display]
-    for (const item of items) if (item.kind === "assistant") for (const content of item.blocks) {
-      if (content.type !== "tool_call" || !content.toolCallId) continue
-      const identity = toolDisplayKey(item.turn, item.step, content.toolCallId)
-      toolCallCounts.set(identity, (toolCallCounts.get(identity) ?? 0) + 1)
+  const { toolResults, toolApprovals, mcpCalls, loadedToolsByCall, fileChangesByTurn, messageCount } = useMemo(() => {
+    /** null 表示结果身份存在歧义；保留这些事件的独立展示。 */
+    const toolResults = new Map<string, ToolResultEvent | null>()
+    for (const event of committedEvents) if (event.type === "tool/result") {
+      const identity = toolDisplayKey(event.turn, event.step, event.toolCallId)
+      toolResults.set(identity, toolResults.has(identity) ? null : event)
     }
-  }
-  /** null 表示结果身份存在歧义；保留这些事件的独立展示。 */
-  const toolResults = new Map<string, ToolResultEvent | null>()
-  for (const event of events) if (event.type === "tool/result") {
-    const identity = toolDisplayKey(event.turn, event.step, event.toolCallId)
-    toolResults.set(identity, toolResults.has(identity) ? null : event)
-  }
-  const pairedResultIds = new Set<string>()
-  for (const [identity, result] of toolResults) {
-    if (result && toolCallCounts.get(identity) === 1) pairedResultIds.add(result.eventId)
-    else toolResults.set(identity, null)
-  }
-  const approvalRequests = new Map(events.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
-  const toolApprovals = new Map<string, ApprovalDecision>()
-  for (const event of events) {
-    if (event.type !== "approval/result") continue
-    const request = approvalRequests.get(event.approvalId)
-    if (!request) continue
-    const identity = toolDisplayKey(request.turn, request.step, request.toolCallId)
-    if (toolCallCounts.get(identity) !== 1) continue
-    toolApprovals.set(identity, event.decision)
-  }
-  const activeMcpTools = new Map<string, string>()
-  const mcpCalls = new Map<string, string>()
-  const loadedToolsByCall = new Map<string, string[]>()
-  const fileChangesByTurn = new Map<number, Extract<SessionEvent, { type: "turn/file_changes" }>>()
-  for (const event of events) {
-    if (event.type === "mcp/tools_added") {
-      const names = loadedToolsByCall.get(event.toolCallEventId) ?? []
-      for (const { entry } of event.tools) {
-        const label = entry.serverId + " · " + entry.originalToolName
-        activeMcpTools.set(entry.name, label)
-        names.push(label)
+    const approvalRequests = new Map(committedEvents.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
+    const toolApprovals = new Map<string, ApprovalDecision>()
+    for (const event of committedEvents) {
+      if (event.type !== "approval/result") continue
+      const request = approvalRequests.get(event.approvalId)
+      if (!request) continue
+      const identity = toolDisplayKey(request.turn, request.step, request.toolCallId)
+
+      toolApprovals.set(identity, event.decision)
+    }
+    const activeMcpTools = new Map<string, string>()
+    const mcpCalls = new Map<string, string>()
+    const loadedToolsByCall = new Map<string, string[]>()
+    const fileChangesByTurn = new Map<number, Extract<SessionEvent, { type: "turn/file_changes" }>>()
+    for (const event of committedEvents) {
+      if (event.type === "mcp/tools_added") {
+        const names = loadedToolsByCall.get(event.toolCallEventId) ?? []
+        for (const { entry } of event.tools) {
+          const label = entry.serverId + " · " + entry.originalToolName
+          activeMcpTools.set(entry.name, label)
+          names.push(label)
+        }
+        loadedToolsByCall.set(event.toolCallEventId, names)
+      } else if (event.type === "mcp/tools_removed") {
+        for (const name of event.toolNames) activeMcpTools.delete(name)
+      } else if (event.type === "assistant/block_end" && event.block.type === "tool_call") {
+        const label = activeMcpTools.get(event.block.name)
+        if (label) mcpCalls.set(toolDisplayKey(event.turn, event.step, event.block.toolCallId), label)
+      } else if (event.type === "turn/file_changes") {
+        fileChangesByTurn.set(event.turn, event)
       }
-      loadedToolsByCall.set(event.toolCallEventId, names)
-    } else if (event.type === "mcp/tools_removed") {
-      for (const name of event.toolNames) activeMcpTools.delete(name)
-    } else if (event.type === "assistant/block_end" && event.block.type === "tool_call") {
-      const label = activeMcpTools.get(event.block.name)
-      if (label) mcpCalls.set(toolDisplayKey(event.turn, event.step, event.block.toolCallId), label)
-    } else if (event.type === "turn/file_changes") {
-      fileChangesByTurn.set(event.turn, event)
     }
-  }
+    return { toolResults, toolApprovals, mcpCalls, loadedToolsByCall, fileChangesByTurn,
+      messageCount: committedEvents.filter((event) => event.type === "user/message").length }
+  }, [committedEvents])
+  const { toolCallCounts, pairedResultIds } = useMemo(() => {
+    const toolCallCounts = new Map<string, number>()
+    for (const display of blocks) {
+      const items = display.kind === "completed-turn" ? display.process : [display]
+      for (const item of items) if (item.kind === "assistant") for (const content of item.blocks) {
+        if (content.type !== "tool_call" || !content.toolCallId) continue
+        const identity = toolDisplayKey(item.turn, item.step, content.toolCallId)
+        toolCallCounts.set(identity, (toolCallCounts.get(identity) ?? 0) + 1)
+      }
+    }
+    const pairedResultIds = new Set<string>()
+    for (const [identity, result] of toolResults) {
+      if (result && toolCallCounts.get(identity) === 1) pairedResultIds.add(result.eventId)
+    }
+    return { toolCallCounts, pairedResultIds }
+  }, [blocks, toolResults])
+  const completedNodes = useMemo(() => new WeakMap<CompletedTurnDisplay, ReactNode>(),
+    [committedEvents, key, projectId, onOpenFile, onOpenDiff, onOpenWeb, onOpenReplyFile])
 
   /**
    * 查询工具调用的结果和相关展示入口，沿用现有事件身份。
@@ -555,21 +583,21 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
   function toolContext(block: AssistantContentBlock, turn: number, step: number): ToolDisplayContext {
     if (block.type !== "tool_call") return {}
     const identity = toolDisplayKey(turn, step, block.toolCallId)
-    const toolResult = toolResults.get(identity) ?? undefined
+    const unique = toolCallCounts.get(identity) === 1
+    const toolResult = unique ? toolResults.get(identity) ?? undefined : undefined
     const changes = fileChangesByTurn.get(turn)
     // 文件工具结果的第一行使用解析后的路径，与轮次 Diff 的路径一致。
     const output = toolResult?.result.content.find((content) => content.type === "text")?.text
     const path = output?.split("\n", 1)[0]
     const file = (block.name === "write" || block.name === "edit") && toolResult?.result.status === "success"
       ? changes?.files.find((change) => change.path === path) : undefined
-    return { toolResult, approval: toolApprovals.get(identity), remote: mcpCalls.get(identity),
+    return { toolResult, approval: unique ? toolApprovals.get(identity) : undefined, remote: mcpCalls.get(identity),
       loadedTools: toolResult ? loadedToolsByCall.get(toolResult.toolCallEventId) : undefined,
       openTurnDiff: changes && file ? () => onOpenDiff(changes.eventId, file) : undefined }
   }
   const activeTurn = control?.phase === "running" ? control.currentTurn : undefined
-  const workingIndicator = control?.phase === "running" ? <div className="agent-working" key={JSON.stringify([key, "agent-working"])} role="status">{control.pendingAskUser
-    ? <>等待你的回答{view.activeTurnElapsedMs !== undefined && <span className="turn-duration turn-duration-live turn-duration-sep" data-turn-duration="live">正在工作 {formatTurnDuration(view.activeTurnElapsedMs, true)}</span>}</>
-    : <><span className="working-dots"><i /><i /><i /></span>{view.activeTurnElapsedMs !== undefined ? <span className="turn-duration turn-duration-live" data-turn-duration="live">正在工作 {formatTurnDuration(view.activeTurnElapsedMs, true)}</span> : "正在工作"}</>}</div> : null
+  const waitingForAnswer = Boolean(control?.pendingAskUser)
+  const showWorkingIndicator = control?.phase === "running"
   /**
    * 依据 `.chat-scroll` 当前滚动位置确定视口正在阅读的用户消息 ID。
    */
@@ -770,64 +798,79 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
     flushRun()
     return rows
   }
-  const transcriptNodes: ReactNode[] = []
-  let workingIndicatorPlaced = false
-  let runningTurn: number | undefined
-  let runningItems: ChatItem[] = []
-  /** 将已收集的未结束 Turn 过程条目按运行中形态（外层不折叠、组默认展开）输出到对话流。 */
-  function flushRunningTurn(): void {
-    if (runningItems.length === 0) return
-    const visible = runningItems.filter((item) => isVisibleProcessItem(item, false))
-    const turn = runningTurn
-    runningItems = []
-    runningTurn = undefined
-    if (visible.length === 0) return
-    if (workingIndicator && !workingIndicatorPlaced && turn !== undefined && turn === activeTurn) {
-      transcriptNodes.push(workingIndicator)
-      workingIndicatorPlaced = true
+  const transcriptNodes = useMemo(() => {
+    const workingIndicator = showWorkingIndicator
+      ? <WorkingIndicator key={JSON.stringify([key, "agent-working"])} state={state} session={key} waiting={waitingForAnswer} /> : null
+    const transcriptNodes: ReactNode[] = []
+    let workingIndicatorPlaced = false
+    let runningTurn: number | undefined
+    let runningItems: ChatItem[] = []
+    /** 将已收集的未结束 Turn 过程条目按运行中形态（外层不折叠、组默认展开）输出到对话流。 */
+    function flushRunningTurn(): void {
+      if (runningItems.length === 0) return
+      const visible = runningItems.filter((item) => isVisibleProcessItem(item, false))
+      const turn = runningTurn
+      runningItems = []
+      runningTurn = undefined
+      if (visible.length === 0) return
+      if (workingIndicator && !workingIndicatorPlaced && turn !== undefined && turn === activeTurn) {
+        transcriptNodes.push(workingIndicator)
+        workingIndicatorPlaced = true
+      }
+      transcriptNodes.push(...processView(visible, {
+        defaultGroupOpen: true,
+        anchorPrefix: JSON.stringify([key, "running", turn ?? "none"]),
+      }))
     }
-    transcriptNodes.push(...processView(visible, {
-      defaultGroupOpen: true,
-      anchorPrefix: JSON.stringify([key, "running", turn ?? "none"]),
-    }))
-  }
-  for (const block of blocks) {
-    if (block.kind === "completed-turn") {
-      flushRunningTurn()
-      const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes" && item.event.files.length > 0)
-      const process = block.process.filter((item) => isVisibleProcessItem(item, true))
-      const durationLabel = block.durationMs !== undefined ? `工作了 ${formatTurnDuration(block.durationMs)}` : undefined
-      transcriptNodes.push(<div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
-        {process.length > 0 ? <details className="chat-detail turn-process">
-          <summary>{durationLabel
-            ? <span className="turn-duration process-title" data-turn-duration="completed" title={durationLabel}>{durationLabel}</span>
-            : <span className="process-title">执行过程</span>}</summary>
-          {processView(process, {
-            defaultGroupOpen: false,
-            anchorPrefix: JSON.stringify([key, "completed", block.turn]),
-          })}
-        </details> : durationLabel && <div className="message-label"><span className="turn-duration" data-turn-duration="completed" title={durationLabel}>{durationLabel}</span></div>}
-        {block.finalAnswer.length > 0 && <div className="final-answer">
-          {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} />)}
-        </div>}
-        {fileChanges.map((item) => itemView(item))}
-        {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
-      </div>)
-      continue
+    for (const block of blocks) {
+      if (block.kind === "completed-turn") {
+        flushRunningTurn()
+        const saved = completedNodes.get(block)
+        if (saved) {
+          transcriptNodes.push(saved)
+          continue
+        }
+        const fileChanges = block.process.filter((item) => item.kind === "event" && item.event.type === "turn/file_changes" && item.event.files.length > 0)
+        const process = block.process.filter((item) => isVisibleProcessItem(item, true))
+        const durationLabel = block.durationMs !== undefined ? `工作了 ${formatTurnDuration(block.durationMs)}` : undefined
+        const node = <div className="chat-entry assistant-entry" key={JSON.stringify([key, block.id])} data-turn={block.turn}>
+          {process.length > 0 ? <details className="chat-detail turn-process">
+            <summary>{durationLabel
+              ? <span className="turn-duration process-title" data-turn-duration="completed" title={durationLabel}>{durationLabel}</span>
+              : <span className="process-title">执行过程</span>}</summary>
+            {processView(process, {
+              defaultGroupOpen: false,
+              anchorPrefix: JSON.stringify([key, "completed", block.turn]),
+            })}
+          </details> : durationLabel && <div className="message-label"><span className="turn-duration" data-turn-duration="completed" title={durationLabel}>{durationLabel}</span></div>}
+          {block.finalAnswer.length > 0 && <div className="final-answer">
+            {block.finalAnswer.map((content, index) => <AssistantBlock block={content} key={index} onOpenWeb={onOpenWeb} onOpenReplyFile={onOpenReplyFile} />)}
+          </div>}
+          {fileChanges.map((item) => itemView(item))}
+          {block.finalAnswer.some((content) => content.text.trim()) && <div className="message-actions"><MessageCopyButton text={block.finalAnswer.map((content) => content.text).join("\n\n")} label="复制AI回复" /></div>}
+        </div>
+        completedNodes.set(block, node)
+        transcriptNodes.push(node)
+        continue
+      }
+      if (block.kind === "event" && block.event.type === "user/message") {
+        flushRunningTurn()
+        transcriptNodes.push(itemView(block))
+        continue
+      }
+      const itemTurn = block.kind === "assistant" ? block.turn : block.event.turn
+      if (runningItems.length > 0 && itemTurn !== runningTurn) flushRunningTurn()
+      runningTurn = itemTurn
+      runningItems.push(block)
     }
-    if (block.kind === "event" && block.event.type === "user/message") {
-      flushRunningTurn()
-      transcriptNodes.push(itemView(block))
-      continue
-    }
-    const itemTurn = block.kind === "assistant" ? block.turn : block.event.turn
-    if (runningItems.length > 0 && itemTurn !== runningTurn) flushRunningTurn()
-    runningTurn = itemTurn
-    runningItems.push(block)
-  }
-  flushRunningTurn()
+    flushRunningTurn()
+    if (workingIndicator && !workingIndicatorPlaced) transcriptNodes.push(workingIndicator)
+    return transcriptNodes
+  }, [blocks, key, state, projectId, onOpenFile, onOpenDiff, onOpenWeb, onOpenReplyFile, activeTurn,
+    showWorkingIndicator, waitingForAnswer, pairedResultIds, toolCallCounts, toolResults, toolApprovals, mcpCalls,
+    loadedToolsByCall, fileChangesByTurn, completedNodes])
   return <section className="chat-page" ref={pageRef} data-project-id={projectId} data-session-id={sessionId}>
-    <div className="session-topline"><span>对话记录 <small>{events.filter((event) => event.type === "user/message").length} 条消息</small></span><span className={`session-phase phase-${control?.phase ?? "loading"}`} role="status"><i className="status-dot" />{!control ? "正在同步" : control.phase === "running" ? "正在运行" : control.phase === "stopping" ? "正在停止" : "准备就绪"}</span></div>
+    <div className="session-topline"><span>对话记录 <small>{messageCount} 条消息</small></span><span className={`session-phase phase-${control?.phase ?? "loading"}`} role="status"><i className="status-dot" />{!control ? "正在同步" : control.phase === "running" ? "正在运行" : control.phase === "stopping" ? "正在停止" : "准备就绪"}</span></div>
     <div className="chat-viewport">
       <div className="chat-scroll" ref={scrollingRef} onScroll={() => {
         const node = scrollingRef.current
@@ -839,7 +882,6 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
           {!footer && hasHistory && events.length === 0 && <p role="status">暂无对话记录。</p>}
           {view.loadError && <p className="chat-error" role="alert">{view.loadError} <button onClick={onRetry}>重试</button></p>}
           {transcriptNodes}
-          {workingIndicator && !workingIndicatorPlaced && workingIndicator}
           <div ref={endRef} />
         </div>
       </div>
@@ -858,10 +900,14 @@ export function SessionTranscript({ projectId, sessionId, state, onOpenDiff, onO
  * @param props 联合身份、工作区状态、模型选项与浏览器打开回调。
  * @returns 消息、审批、Queue、权限与固定在底部的输入区。
  */
-export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff, onOpenWeb, onOpenReplyFile, onOpenFile }: SessionPageProps) {
+export const SessionPage = memo(function SessionPage({ projectId, sessionId, state, providers, onOpenDiff, onOpenWeb, onOpenReplyFile, onOpenFile }: SessionPageProps) {
   const usageTooltipId = useId()
   const key = sessionKey(projectId, sessionId)
-  const events = state.sessionEventsByKey[key] ?? []
+  useSyncExternalStore(
+    useCallback((notify: () => void) => state.observe(key, notify), [state, key]),
+    () => state.version(key),
+  )
+  const events = state.committedEvents(key) ?? emptySessionEvents
   const hasHistory = state.has(key)
   const view = state.view(key)
   const control = view.control
@@ -905,13 +951,28 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
   const approvalRef = useRef<HTMLElement>(null)
   const [submittedApprovalId, setSubmittedApprovalId] = useState<string | null>(null)
   const [collapsedApprovalId, setCollapsedApprovalId] = useState<string | null>(null)
-  const committedMessageIds = new Set(events.filter((event) => event.type === "user/message").map((event) => event.message.id))
-  const pendingMessages = control?.pendingMessages.filter((message) => !committedMessageIds.has(message.messageId)) ?? []
-  const approvalRequests = new Map(events.filter((event) => event.type === "approval/request").map((event) => [event.approvalId, event]))
-  const approvalResults = new Set(events.filter((event) => event.type === "approval/result").map((event) => event.approvalId))
-  const turnEnded = events.some((event) => event.type === "turn/end" && event.turn === control?.currentTurn)
-  const pendingApproval = control?.phase === "running" && !turnEnded
-    ? [...approvalRequests.values()].find((event) => event.turn === control.currentTurn && !approvalResults.has(event.approvalId)) : undefined
+  const { committedMessageIds, pendingApprovals, endedTurns } = useMemo(() => {
+    const committedMessageIds = new Set<string>()
+    const approvalRequests = new Map<string, Extract<SessionEvent, { type: "approval/request" }>>()
+    const approvalResults = new Set<string>()
+    const endedTurns = new Set<number>()
+    for (const event of events) {
+      if (event.type === "user/message") committedMessageIds.add(event.message.id)
+      if (event.type === "approval/request") approvalRequests.set(event.approvalId, event)
+      if (event.type === "approval/result") approvalResults.add(event.approvalId)
+      if (event.type === "turn/end") endedTurns.add(event.turn)
+    }
+    const pendingApprovals = new Map<number, Extract<SessionEvent, { type: "approval/request" }>>()
+    for (const event of approvalRequests.values()) {
+      if (!approvalResults.has(event.approvalId) && !pendingApprovals.has(event.turn)) pendingApprovals.set(event.turn, event)
+    }
+    return { committedMessageIds, pendingApprovals, endedTurns }
+  }, [events])
+  const queued = control?.pendingMessages
+  const pendingMessages = useMemo(() => queued?.filter((message) => !committedMessageIds.has(message.messageId)) ?? [], [queued, committedMessageIds])
+  const turnEnded = control?.currentTurn !== undefined && endedTurns.has(control.currentTurn)
+  const pendingApproval = control?.phase === "running" && !turnEnded && control.currentTurn !== undefined
+    ? pendingApprovals.get(control.currentTurn) : undefined
   const approvalCollapsed = pendingApproval !== undefined && collapsedApprovalId === pendingApproval.approvalId
   const pendingQuestion = control?.phase === "running" && !turnEnded ? control.pendingAskUser : undefined
   const approvalArgs = pendingApproval?.arguments as { tty?: unknown; operation?: { tty?: unknown } } | undefined
@@ -1109,4 +1170,4 @@ export function SessionPage({ projectId, sessionId, state, providers, onOpenDiff
       </div>
       {control?.phase === "running" && <div className="composer-caption session-queue-caption"><span>发送的消息将加入队列</span></div>}
     </>} />
-}
+})

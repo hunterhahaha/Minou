@@ -1132,7 +1132,30 @@ async function main() {
     assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab').length"), changes.length + 2)
     for (let i = 0; i < 2; i++) await evaluate("document.querySelector('.chat-browser-tab:last-child button:last-child').click()")
     await until(() => views().length === 0)
-    console.log("聊天链接：收起时自动展开、Markdown 链接、自动链接、新标签与主窗口路由通过")
+    const linkedHistorySession = "browser-link-history-session"
+    const linkedHistoryBase = historyFixtures.get(historySession)
+    const linkedHistoryEvents = [
+      { type: "turn/start", turn: 1, model },
+      ...assistantReply(1, 1, "second-link", [{ type: "text", text: "[第二段对话的链接](" + base + "/from-history)" }]),
+      { type: "turn/end", turn: 1, reason: "completed" },
+    ].map((event, index) => ({ ...event, eventId: "second-browser-link-" + index, sessionId: linkedHistorySession,
+      seq: index + 1, createdAt: "2026-10-24T00:00:00.000Z" }))
+    historyFixtures.set(linkedHistorySession, { ...linkedHistoryBase, sessionId: linkedHistorySession,
+      summary: { ...linkedHistoryBase.summary, sessionId: linkedHistorySession },
+      events: linkedHistoryEvents, latestSeq: linkedHistoryEvents.length,
+      control: { ...linkedHistoryBase.control, throughSeq: linkedHistoryEvents.length, currentTurn: 1 } })
+    await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, linkedHistorySession)))
+    await until(() => evaluate("document.querySelector('.final-answer a')?.textContent === '第二段对话的链接'"))
+    assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab').length"), 0)
+    await evaluate("document.querySelector('.final-answer a').click()")
+    await until(() => views().some((view) => view.getVisible() && view.webContents.getURL() === base + "/from-history"))
+    assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab').length"), 1, "切换会话后 Markdown 历史链接只打开在当前会话")
+    await evaluate("document.querySelector('.chat-browser-tab button:last-child').click()")
+    await until(() => views().length === 0)
+    await evaluate("location.hash = " + JSON.stringify(route.replace(originalSession, finalOnlySession)))
+    await until(() => evaluate("document.querySelectorAll('.final-answer .markdown-content a').length === 2"))
+    assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab').length"), changes.length)
+    console.log("聊天链接：收起时自动展开、Markdown 链接、自动链接、切换会话后的历史链接、标签隔离与主窗口路由通过")
     const enterAddress = async (url) => {
       await evaluate(`(() => {
         const input = document.querySelector('.chat-browser-address')

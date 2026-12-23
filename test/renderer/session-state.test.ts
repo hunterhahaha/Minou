@@ -423,19 +423,30 @@ async function testTurnDurationsAndTimers(): Promise<void> {
   )
   const keyA = sessionKey("default", "session-a")
   const keyB = sessionKey("default", "session-b")
+  let pageNotifications = 0
+  const ticks: string[] = []
+  const unobserve = state.observe(keyA, () => { pageNotifications++ })
+  state.observe(keyA, () => { ticks.push(keyA) }, true)
+  state.observe(keyB, () => { ticks.push(keyB) }, true)
   const startA = { ...event(1, { type: "turn/start", turn: 1, model }, "session-a"), createdAt: "2026-10-08T00:00:00.000Z" }
   const msgA = { ...event(2, { type: "user/message", turn: 1, message: { id: "ua", role: "user", content: [{ type: "text", text: "A" }] } }, "session-a"), createdAt: "2026-10-08T00:00:00.000Z" }
   const startB = { ...event(1, { type: "turn/start", turn: 1, model }, "session-b"), createdAt: "2026-10-08T00:00:01.000Z" }
   const msgB = { ...event(2, { type: "user/message", turn: 1, message: { id: "ub", role: "user", content: [{ type: "text", text: "B" }] } }, "session-b"), createdAt: "2026-10-08T00:00:01.000Z" }
   state.applyData({ ...data([startA, msgA], 1, "session-a"), control: { ...control(1, 2), phase: "running", currentTurn: 1 } })
   state.applyData({ ...data([startB, msgB], 1, "session-b"), control: { ...control(1, 2), phase: "running", currentTurn: 1 } })
+  assert.equal(pageNotifications, 1, "后台会话快照不通知前台")
+  assert.equal(state.runningCount, 2)
+  const version = state.version(keyA)
   assert.equal(state.view(keyA).activeTurnElapsedMs, 2000, "对话 A 按 turn/start 初始化实时耗时")
   assert.equal(state.view(keyB).activeTurnElapsedMs, 1000, "对话 B 独立按各自 turn/start 初始化实时耗时")
 
+  ticks.length = 0
   nowMs = Date.parse("2026-10-08T00:00:05.000Z")
   await new Promise((resolve) => setTimeout(resolve, 1150))
   assert.equal(state.view(keyA).activeTurnElapsedMs, 5000, "对话 A 计时器自动刷新")
   assert.equal(state.view(keyB).activeTurnElapsedMs, 4000, "对话 B 计时器独立刷新")
+  assert.equal(state.version(keyA), version, "计时更新不使会话页面失效")
+  assert.ok(ticks.includes(keyA) && ticks.includes(keyB), "两个计时器分别通知自己的指示器")
 
   const endA = { ...event(3, { type: "turn/end", turn: 1, reason: "completed" }, "session-a"), createdAt: "2026-10-08T00:00:05.200Z" }
   state.receive({ kind: "event", projectId: "default", sessionId: "session-a", event: endA })
@@ -444,16 +455,86 @@ async function testTurnDurationsAndTimers(): Promise<void> {
   assert.equal(state.view(keyB).activeTurnElapsedMs, 4000, "清理对话 A 不影响仍在运行的对话 B")
 
   notified.length = 0
+  ticks.length = 0
   nowMs = Date.parse("2026-10-08T00:00:07.000Z")
   await new Promise((resolve) => setTimeout(resolve, 1150))
   assert.equal(notified.includes(keyA), false, "对话 A 计时器已停止，不再触发重绘")
+  assert.equal(ticks.includes(keyA), false)
+  assert.equal(ticks.includes(keyB), true)
   assert.equal(state.view(keyB).activeTurnElapsedMs, 6000, "对话 B 计时器继续推进")
 
   const endB = { ...event(3, { type: "turn/end", turn: 1, reason: "error" }, "session-b"), createdAt: "2026-10-08T00:00:07.500Z" }
   state.receive({ kind: "event", projectId: "default", sessionId: "session-b", event: endB })
   assert.equal(state.view(keyB).activeTurnElapsedMs, undefined, "error 终态同样清理计时器")
   assert.equal(projectSessionEvents(state.sessionEventsByKey[keyB]).find((item) => item.kind === "completed-turn")?.durationMs, undefined)
+  unobserve()
+  const before = pageNotifications
+  state.setDraft(keyA, { type: "doc" })
+  assert.equal(pageNotifications, before, "已卸载订阅不接收草稿更新")
+  state.forget(keyA)
+  assert.equal(state.runningCount, 1, "归档不再计入工作区运行数")
   state.dispose()
+}
+
+/** 用历史读取次数与投影身份验证正常追加、冲突以及旧轮次回填。 */
+function testIncrementalHistory(): void {
+  let historicalReads = 0
+  const trackedUser = new Proxy(second, {
+    get(target, property, receiver) {
+      historicalReads++
+      return Reflect.get(target, property, receiver)
+    },
+  })
+  let repairs = 0
+  const state = new WorkspaceSessionState({ getSessionData: async () => { repairs++; return data() } }, () => {})
+  const key = sessionKey("default", "s")
+  const step = event(5, { type: "step/start", turn: 2, step: 1 })
+  state.applyData(data([first, trackedUser, third, event(4, { type: "turn/start", turn: 2, model }), step]))
+  const previous = state.project(key)
+  const committed = state.committedEvents(key)
+  historicalReads = 0
+  const opening = { ...draftStart, turn: 2, afterSeq: 5 }
+  const sendStream = (streamEvent: AssistantBlockStreamEvent) => state.receive({
+    kind: "stream", projectId: "default", sessionId: "s", streamEvents: [streamEvent],
+  })
+  sendStream(opening)
+  for (let streamSeq = 2; streamSeq <= 100; streamSeq++) {
+    sendStream({ ...oldDelta, turn: 2, afterSeq: 5, streamSeq, eventId: "delta-" + streamSeq })
+    assert.equal(state.project(key)[1], previous[1], "完成轮次复用原投影对象")
+  }
+  assert.equal(state.committedEvents(key), committed, "流式片段保留持久化事件快照")
+  assert.equal(historicalReads, 0, "增量校验和投影不读取已完成轮次的历史事件")
+  assert.equal(state.sessionLoadsRef.has(key), false, "连续片段不发起补查")
+  assert.equal(repairs, 0)
+  assert.deepEqual(state.project(key), projectSessionEvents(state.sessionEventsByKey[key]))
+
+  const beforeConflict = state.sessionEventsByKey[key]
+  assert.throws(() => sendStream({ ...opening, eventId: "conflict" }), /对话事件身份冲突/)
+  assert.equal(state.sessionEventsByKey[key], beforeConflict)
+  sendStream(opening)
+  assert.deepEqual(state.sessionEventsByKey[key], beforeConflict, "同一身份和位置重复推送后只保留一条")
+  assert.equal(state.project(key)[1], previous[1], "历史未变的重叠快照可保留完成投影")
+
+  const late = event(6, { type: "user/message", turn: 1, message: { id: "late", role: "user", content: [{ type: "text", text: "late" }] } })
+  state.receive({ kind: "event", projectId: "default", sessionId: "s", event: late })
+  const repaired = state.project(key)
+  assert.notEqual(repaired.find((item) => item.kind === "completed-turn"), previous[1])
+  assert.deepEqual(repaired, projectSessionEvents(state.sessionEventsByKey[key]), "迟到的旧轮次事件重新参与分组")
+  state.dispose()
+
+  const restored = new WorkspaceSessionState({ getSessionData: async () => data() }, () => {})
+  restored.applyData(data([first, third]))
+  const incomplete = restored.project(key)[0]
+  restored.applyData(data())
+  assert.notEqual(restored.project(key)[1], incomplete, "快照补回旧轮次缺口时重建原完成投影")
+  assert.deepEqual(restored.project(key), projectSessionEvents([first, second, third]))
+
+  const scrambled = new WorkspaceSessionState({ getSessionData: async () => data() }, () => {})
+  scrambled.applyData({ ...data(), streamEvents: [{ ...opening, afterSeq: 1, streamSeq: 5 },
+    { ...oldDelta, turn: 2, afterSeq: 2, streamSeq: 3 }] })
+  assert.throws(() => scrambled.receive({ kind: "stream", projectId: "default", sessionId: "s", streamEvents: [
+    { ...opening, afterSeq: 3, streamSeq: 5, eventId: "conflicting-position-after-gap" },
+  ] }), /对话事件身份冲突/, "乱序快照不能掩盖先前占用的流式位置")
 }
 
 /** 验证侧边快速跳转索引派生、Markdown 摘要清洗与文件引用短名替换。 */
@@ -515,6 +596,7 @@ async function main(): Promise<void> {
   testProjection()
   testEmptyThinking()
   testCompletedTurns()
+  testIncrementalHistory()
   testMessageJumpItems()
   const summary = event(4, { type: "summary/end", summaryId: "summary-1", turn: 1, fromEventSeq: 2, throughEventSeq: 2, summary: "compressed",
     baseline: { mcp: [], agentsmd: { path: "G:/AGENTS.md", hash: "h", content: "rules" }, memorymd: { path: "G:/MEMORY.md", hash: "m", content: "" }, skills: { content: "", entries: [], descriptions: {} } } })

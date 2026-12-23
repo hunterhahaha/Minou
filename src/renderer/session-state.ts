@@ -174,11 +174,50 @@ export function formatTurnDuration(durationMs: number, live = false): string {
   return `${minutes}m ${pad(seconds)}s`
 }
 
+/** 合并事件的身份、持久化水位、流前缀与轮次计时索引。 */
+interface SessionEventIndex {
+  /** 当前合并结果中保留的事件身份。 */
+  ids: Set<string>
+  committed: SessionEvent[]
+  through: number
+  committedGap: boolean
+  streamSeqs: Map<string, number>
+  streamGap: boolean
+  endedSteps: Set<string>
+  starts: Map<number, Extract<SessionEvent, { type: "turn/start" }>>
+  latestStart?: Extract<SessionEvent, { type: "turn/start" }>
+  endedTurns: Set<number>
+}
+
 /**
- * Workspace 持有一个实例；路由卸载保留字典、草稿和未完成请求，工作区卸载取消订阅。
+ * 更新连续水位、Step 流前缀与计时所需的 Turn 索引。
+ * @param index 当前合并结果的索引。
+ * @param event 已通过合并或追加校验的新事件。
+ */
+function indexEvent(index: SessionEventIndex, event: SessionLiveEvent): void {
+  index.ids.add(event.eventId)
+  if ("streamSeq" in event) {
+    const step = JSON.stringify([event.turn, event.step])
+    if (event.type !== "assistant/stream_reset" && event.streamSeq !== (index.streamSeqs.get(step) ?? 0) + 1) index.streamGap = true
+    index.streamSeqs.set(step, event.streamSeq)
+    return
+  }
+  if (event.seq !== index.through + 1) index.committedGap = true
+  if (!index.committedGap) index.through = event.seq
+  if (event.type === "step/end") index.endedSteps.add(JSON.stringify([event.turn, event.step]))
+  if (event.type === "turn/start") {
+    index.starts.set(event.turn, event)
+    index.latestStart = event
+  } else if (event.type === "turn/end") index.endedTurns.add(event.turn)
+}
+
+/**
+ * Workspace 持有一个实例；路由卸载保留字典、草稿和未完成请求。
  * 变更通知携带对话键，首次加载和缺口修复共用同一个请求表。
  */
 export class WorkspaceSessionState {
+  private readonly eventIndexes = new Map<SessionKey, SessionEventIndex>()
+  private readonly projections = new Map<SessionKey, SessionProjection>()
   /** 只有完整初始化后才建立键，空数组同样属于有效缓存。 */
   readonly sessionEventsByKey: Record<SessionKey, SessionLiveEvent[]> = {}
   /** 各对话控制、加载和操作状态。 */
@@ -194,6 +233,50 @@ export class WorkspaceSessionState {
   private readonly api: Pick<MinouPreloadApi, "getSessionData">
   /** Workspace 的 React 更新通知。 */
   private readonly changed: (key: SessionKey) => void
+  /** 每个已订阅对话独立发布快照版本。 */
+  private readonly listeners = new Map<SessionKey, Set<() => void>>()
+  private readonly clockListeners = new Map<SessionKey, Set<() => void>>()
+  private readonly revisions = new Map<SessionKey, number>()
+  private readonly running = new Set<SessionKey>()
+
+  /** 返回运行或停止中的会话数，供工作区顶栏读取。 */
+  get runningCount(): number { return this.running.size }
+
+  /**
+   * @param key 对话或草稿身份。
+   * @returns 供 React 比较的稳定版本。
+   */
+  version(key: SessionKey): number { return this.revisions.get(key) ?? 0 }
+
+  /**
+   * @param key 对话或草稿身份。
+   * @param listener 该键变更后的通知。
+   * @param clock 只订阅秒级计时变化。
+   * @returns 解除监听的函数。
+   */
+  observe(key: SessionKey, listener: () => void, clock = false): () => void {
+    const subscriptions = clock ? this.clockListeners : this.listeners
+    const listeners = subscriptions.get(key) ?? new Set()
+    listeners.add(listener)
+    subscriptions.set(key, listeners)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) subscriptions.delete(key)
+    }
+  }
+
+  /**
+   * @param key 已更新的视图或草稿身份。
+   */
+  private publish(key: SessionKey): void {
+    const phase = this.sessionViewsByKey[key]?.control?.phase
+    if (phase === "running" || phase === "stopping") this.running.add(key)
+    else this.running.delete(key)
+    this.revisions.set(key, this.version(key) + 1)
+    this.listeners.get(key)?.forEach((listener) => listener())
+    this.clockListeners.get(key)?.forEach((listener) => listener())
+    this.changed(key)
+  }
   /** 读取当前毫秒时间戳的时钟函数，默认使用系统时间。 */
   private readonly now: () => number
   /** 每个正在运行对话各自维护的实时计时器。 */
@@ -228,11 +311,13 @@ export class WorkspaceSessionState {
    */
   forget(key: SessionKey): void {
     this.clearTimer(key)
+    this.eventIndexes.delete(key)
+    this.projections.delete(key)
     delete this.sessionEventsByKey[key]
     delete this.sessionViewsByKey[key]
     this.pendingEventsRef.delete(key)
     this.sessionLoadsRef.delete(key)
-    this.changed(key)
+    this.publish(key)
   }
   /**
    * 清理当前工作区维护的所有对话计时器；在工作区卸载时调用。
@@ -257,13 +342,13 @@ export class WorkspaceSessionState {
   setDraft(key: SessionKey, document?: JSONContent): void {
     if (document === undefined) delete this.draftsByKey[key]
     else this.draftsByKey[key] = document
-    this.changed(key)
+    this.publish(key)
   }
   /**
    * @param key 对话身份。
    * @param patch 操作或加载状态。
    */
-  setView(key: SessionKey, patch: Partial<SessionView>): void { Object.assign(this.view(key), patch); this.changed(key) }
+  setView(key: SessionKey, patch: Partial<SessionView>): void { Object.assign(this.view(key), patch); this.publish(key) }
   /**
    * @param projectId 分组。
    * @param sessionId 对话。
@@ -298,9 +383,11 @@ export class WorkspaceSessionState {
    */
   applyData(data: SessionData): void {
     const key = sessionKey(data.projectId, data.sessionId)
-    this.sessionEventsByKey[key] = mergeSessionEvents(
+    const merged = mergeSessionEvents(
       data.events, data.streamEvents, this.sessionEventsByKey[key] ?? [], this.pendingEventsRef.get(key) ?? [],
     )
+    this.reindex(key, merged)
+    this.sessionEventsByKey[key] = merged
     this.pendingEventsRef.delete(key)
     const view = this.view(key)
     view.kind = data.kind
@@ -311,7 +398,7 @@ export class WorkspaceSessionState {
     this.acceptControl(key, data.control)
     this.releaseControl(key)
     this.syncTurnTimer(key)
-    this.changed(key)
+    this.publish(key)
   }
   /**
    * @param update 工作区订阅到的整批流片段及随包到达的事件、控制或后台错误。
@@ -320,15 +407,18 @@ export class WorkspaceSessionState {
     const key = sessionKey(update.projectId, update.sessionId)
     if (update.kind === "event" || update.streamEvents !== undefined) {
       const event = update.kind === "event" ? update.event : undefined
-      const merged = mergeSessionEvents(this.sessionEventsByKey[key] ?? [], this.pendingEventsRef.get(key) ?? [],
-        update.streamEvents ?? [], event ? [event] : [])
-      if (update.kind === "event" && update.sessionKind !== undefined) this.view(key).kind = update.sessionKind
-      if (this.has(key) || event?.seq === 1) {
-        this.sessionEventsByKey[key] = merged
-        this.pendingEventsRef.delete(key)
-      } else {
-        this.pendingEventsRef.set(key, merged)
+      const incoming = event ? [...(update.streamEvents ?? []), event] : update.streamEvents ?? []
+      if (!this.appendEvents(key, incoming)) {
+        const merged = mergeSessionEvents(this.sessionEventsByKey[key] ?? [], this.pendingEventsRef.get(key) ?? [], incoming)
+        this.reindex(key, merged)
+        if (this.has(key) || event?.seq === 1) {
+          this.sessionEventsByKey[key] = merged
+          this.pendingEventsRef.delete(key)
+        } else {
+          this.pendingEventsRef.set(key, merged)
+        }
       }
+      if (update.kind === "event" && update.sessionKind !== undefined) this.view(key).kind = update.sessionKind
       this.releaseControl(key)
     }
     if (update.kind === "state") {
@@ -340,7 +430,7 @@ export class WorkspaceSessionState {
       this.acceptControl(key, update.control)
     } else if (update.kind === "error") this.view(key).operationError = update.error.message
     this.syncTurnTimer(key)
-    this.changed(key)
+    this.publish(key)
     if (this.needsRepair(key)) void this.load(update.projectId, update.sessionId, true).catch(() => {})
   }
   /**
@@ -360,25 +450,156 @@ export class WorkspaceSessionState {
    */
   private needsRepair(key: SessionKey): boolean {
     if (!this.has(key)) return false
-    const events = this.sessionEventsByKey[key]
-    const through = throughSeq(events)
-    const last = events.at(-1)
-    if (through < (last ? eventAnchor(last) : 0) || through < (this.view(key).pendingControl?.throughSeq ?? 0)) return true
-    const streamSeqs = new Map<string, number>()
-    for (const event of events) {
-      if (!("streamSeq" in event)) continue
-      const step = JSON.stringify([event.turn, event.step])
-      if (event.type !== "assistant/stream_reset" && event.streamSeq !== (streamSeqs.get(step) ?? 0) + 1) return true
-      streamSeqs.set(step, event.streamSeq)
+    const index = this.eventIndexes.get(key)!
+    const last = this.sessionEventsByKey[key].at(-1)
+    return index.streamGap || index.through < (last ? eventAnchor(last) : 0)
+      || index.through < (this.view(key).pendingControl?.throughSeq ?? 0)
+  }
+
+  /**
+   * @param key 会话身份。
+   * @param events 已排序并过滤失效片段的合并结果。
+   */
+  private reindex(key: SessionKey, events: readonly SessionLiveEvent[]): void {
+    const index: SessionEventIndex = {
+      ids: new Set(), committed: [], through: 0, committedGap: false, streamSeqs: new Map(), streamGap: false,
+      endedSteps: new Set(), starts: new Map(), endedTurns: new Set(),
     }
-    return false
+    for (const event of events) {
+      indexEvent(index, event)
+      if (!("streamSeq" in event)) index.committed.push(event)
+    }
+    const oldCommitted = this.eventIndexes.get(key)?.committed
+    if (oldCommitted && oldCommitted.length === index.committed.length && oldCommitted.every((event, i) => event === index.committed[i])) {
+      index.committed = oldCommitted
+    }
+    this.eventIndexes.set(key, index)
+    const projection = this.projections.get(key)
+    const previous = this.sessionEventsByKey[key]
+    if (projection && previous) {
+      for (let i = 0; i < projection.offset; i++) {
+        if (previous[i] !== events[i]) {
+          this.projections.delete(key)
+          break
+        }
+      }
+    }
+  }
+
+  /**
+   * @param key 会话身份。
+   * @returns 已加载的持久化事件；流式片段不会改变此快照。
+   */
+  committedEvents(key: SessionKey): readonly SessionEvent[] | undefined {
+    return this.has(key) ? this.eventIndexes.get(key)?.committed : undefined
+  }
+
+  /**
+   * 保留已闭合且与活动事件分离的轮次投影。回填旧轮次或更换历史前缀会使其失效。
+   * @param key 会话身份。
+   * @returns 已完成轮次和当前活动部分的展示序列。
+   */
+  project(key: SessionKey): readonly ChatDisplay[] {
+    const events = this.sessionEventsByKey[key]
+    if (!events) return []
+    let cached = this.projections.get(key)
+    if (cached?.source === events) return cached.display
+    let suffix = events.slice(cached?.offset ?? 0)
+    const previousMaxTurn = cached?.maxTurn ?? -Infinity
+    if (!cached || suffix.some((event) => event.turn !== undefined && event.turn <= previousMaxTurn)) {
+      cached = { offset: 0, maxTurn: -Infinity, prefix: [], display: [] }
+      suffix = events
+    }
+    const lastByTurn = new Map<number, number>()
+    suffix.forEach((event, i) => { if (event.turn !== undefined) lastByTurn.set(event.turn, i) })
+    const open = new Set<number>()
+    const closed = new Set<number>()
+    let boundary = 0
+    let furthest = -1
+    let maxTurn = cached.maxTurn
+    let sealedMaxTurn = maxTurn
+    for (let i = 0; i < suffix.length; i++) {
+      const event = suffix[i]
+      if (event.turn !== undefined) {
+        maxTurn = Math.max(maxTurn, event.turn)
+        furthest = Math.max(furthest, lastByTurn.get(event.turn)!)
+        if (event.type === "turn/end") {
+          open.delete(event.turn)
+          closed.add(event.turn)
+        } else if (!closed.has(event.turn)) open.add(event.turn)
+      }
+      if (open.size === 0 && i >= furthest) {
+        boundary = i + 1
+        sealedMaxTurn = maxTurn
+      }
+    }
+    const prefix = boundary ? cached.prefix.concat(projectSessionEvents(suffix.slice(0, boundary))) : cached.prefix
+    const display = boundary === suffix.length ? prefix : prefix.concat(projectSessionEvents(suffix.slice(boundary)))
+    this.projections.set(key, {
+      source: events, offset: cached.offset + boundary, maxTurn: sealedMaxTurn, prefix, display,
+    })
+    return display
+  }
+
+  /**
+   * 批量预检严格递增的尾部事件。重叠、乱序和流清理交给完整合并。
+   * @param key 会话身份。
+   * @param incoming 按接收顺序排列的批次。
+   * @returns 批次已追加，或为空且无需更改历史。
+   */
+  private appendEvents(key: SessionKey, incoming: readonly SessionLiveEvent[]): boolean {
+    const history = this.sessionEventsByKey[key]
+    const index = this.eventIndexes.get(key)
+    if (!history || !index) return false
+    if (incoming.length === 0) return true
+    // 有缺口时，排序末尾的流序号可能小于该 Step 之前已经见过的序号。
+    if (index.streamGap) return false
+    let last = history.at(-1)
+    const ids = new Set<string>()
+    const streamSeqs = new Map<string, number>()
+    for (const event of incoming) {
+      if (ids.has(event.eventId) || index.ids.has(event.eventId)) return false
+      const anchor = eventAnchor(event)
+      if (last && (anchor < eventAnchor(last) ||
+        (anchor === eventAnchor(last) && (!("streamSeq" in event) || ("streamSeq" in last && event.streamSeq <= last.streamSeq))))) return false
+      if ("streamSeq" in event) {
+        const step = JSON.stringify([event.turn, event.step])
+        if (event.type === "assistant/stream_reset" || index.endedSteps.has(step)) return false
+        const previous = streamSeqs.get(step) ?? index.streamSeqs.get(step) ?? 0
+        if (event.streamSeq <= previous) return false
+        streamSeqs.set(step, event.streamSeq)
+      } else if (event.type === "step/end") return false
+      ids.add(event.eventId)
+      last = event
+    }
+    const committed: SessionEvent[] = []
+    for (const event of incoming) {
+      indexEvent(index, event)
+      if (!("streamSeq" in event)) committed.push(event)
+    }
+    if (committed.length) index.committed = index.committed.concat(committed)
+    this.sessionEventsByKey[key] = history.concat(incoming)
+    return true
+  }
+
+  /**
+   * @param key 会话身份。
+   * @param turn 指定的 Turn；省略时取最后开始的 Turn。
+   * @returns 未结束轮次的开始时间。
+   */
+  private turnStartedAt(key: SessionKey, turn?: number): number | undefined {
+    const index = this.eventIndexes.get(key)
+    const start = turn === undefined ? index?.latestStart : index?.starts.get(turn)
+    if (!start || index?.endedTurns.has(start.turn)) return undefined
+    const time = Date.parse(start.createdAt)
+    return Number.isFinite(time) ? time : undefined
   }
   /**
    * @param key 身份；状态只在其 throughSeq 已取得时生效。
    */
   private releaseControl(key: SessionKey): void {
     const view = this.view(key)
-    if (this.has(key) && view.pendingControl && view.pendingControl.throughSeq <= throughSeq(this.sessionEventsByKey[key])) {
+    if (this.has(key) && view.pendingControl && view.pendingControl.throughSeq <= this.eventIndexes.get(key)!.through) {
       view.control = view.pendingControl
       view.pendingControl = undefined
       this.syncTurnTimer(key)
@@ -393,8 +614,7 @@ export class WorkspaceSessionState {
     const view = this.sessionViewsByKey[key]
     const control = view?.control
     const isRunning = control?.phase === "running" || control?.phase === "stopping"
-    const events = this.sessionEventsByKey[key] ?? this.pendingEventsRef.get(key) ?? []
-    const startedAt = isRunning ? activeTurnStartedAt(events, control.currentTurn) : undefined
+    const startedAt = isRunning ? this.turnStartedAt(key, control.currentTurn) : undefined
     if (startedAt === undefined || !view) {
       this.clearTimer(key)
       return
@@ -410,20 +630,28 @@ export class WorkspaceSessionState {
       const currentView = this.sessionViewsByKey[key]
       const currentControl = currentView?.control
       const stillRunning = currentControl?.phase === "running" || currentControl?.phase === "stopping"
-      const currentEvents = this.sessionEventsByKey[key] ?? this.pendingEventsRef.get(key) ?? []
-      if (!stillRunning || activeTurnStartedAt(currentEvents, currentControl?.currentTurn) !== startedAt) {
+      if (!stillRunning || this.turnStartedAt(key, currentControl?.currentTurn) !== startedAt) {
         this.clearTimer(key)
-        this.changed(key)
+        this.clockListeners.get(key)?.forEach((listener) => listener())
         return
       }
       currentView.activeTurnElapsedMs = Math.max(0, this.now() - startedAt)
-      this.changed(key)
+      this.clockListeners.get(key)?.forEach((listener) => listener())
     }, 1000)
     if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") {
       timer.unref()
     }
     this.turnTimers.set(key, { startedAt, timer })
   }
+}
+
+/** 已闭合的事件前缀及对应的展示快照。 */
+interface SessionProjection {
+  source?: readonly SessionLiveEvent[]
+  offset: number
+  maxTurn: number
+  prefix: ChatDisplay[]
+  display: ChatDisplay[]
 }
 
 /** 一个 Step 的流式或权威正文。 */

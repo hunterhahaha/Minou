@@ -1,5 +1,5 @@
 /** Electron 工作区：读取启动摘要，并由 hash 路由管理工作区与 Session 身份。 */
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useSidebarLayout } from "./sidebar-layout.tsx"
 import { BrowserWorkspace, TagManager } from "./chat-browser.tsx"
 import {
@@ -272,20 +272,34 @@ function SessionList({
 function SessionRoute() {
   const { projectId, sessionId } = useParams<"projectId" | "sessionId">()
   const { state, providers, browserTags } = useOutletContext<{ state: WorkspaceSessionState; providers: ProviderSummary[]; browserTags: TagManager }>()
+  const key = projectId !== undefined && sessionId !== undefined ? sessionKey(projectId, sessionId) : undefined
+  const kind = useSyncExternalStore(
+    useCallback((notify: () => void) => key ? state.observe(key, notify) : () => {}, [state, key]),
+    () => key ? state.view(key).kind : undefined,
+  )
+  const openFile = useCallback<React.ComponentProps<typeof SessionPage>["onOpenFile"]>((file) => {
+    if (sessionId !== undefined) browserTags.openFileReference(sessionId, file)
+  }, [browserTags, sessionId])
+  const openWeb = useCallback<React.ComponentProps<typeof SessionPage>["onOpenWeb"]>((url) => {
+    if (sessionId !== undefined) browserTags.openWeb(sessionId, url)
+  }, [browserTags, sessionId])
+  const openReplyFile = useCallback<React.ComponentProps<typeof SessionPage>["onOpenReplyFile"]>((href) => {
+    if (projectId !== undefined && sessionId !== undefined) browserTags.openReplyFile(sessionId, projectId, href)
+  }, [browserTags, projectId, sessionId])
+  const openDiff = useCallback<React.ComponentProps<typeof SessionPage>["onOpenDiff"]>((eventId, file) => {
+    if (sessionId !== undefined) browserTags.open(sessionId, { kind: "diff", id: JSON.stringify([eventId, file.path]), eventId, file })
+  }, [browserTags, sessionId])
   useEffect(() => {
     if (projectId === undefined || sessionId === undefined) return
     if (state.has(sessionKey(projectId, sessionId))) return
     void state.load(projectId, sessionId).catch(() => {})
   }, [state, projectId, sessionId])
   if (projectId === undefined || sessionId === undefined) return null
-  if (state.view(sessionKey(projectId, sessionId)).kind === "member") {
+  if (kind === "member") {
     return <p className="data-status">该成员会话由所属 Router 管理。</p>
   }
   return <SessionPage projectId={projectId} sessionId={sessionId} state={state} providers={providers}
-      onOpenFile={(file) => browserTags.openFileReference(sessionId, file)}
-      onOpenWeb={(url) => browserTags.openWeb(sessionId, url)}
-      onOpenReplyFile={(href) => browserTags.openReplyFile(sessionId, projectId, href)}
-      onOpenDiff={(eventId, file) => browserTags.open(sessionId, { kind: "diff", id: JSON.stringify([eventId, file.path]), eventId, file })} />
+      onOpenFile={openFile} onOpenWeb={openWeb} onOpenReplyFile={openReplyFile} onOpenDiff={openDiff} />
 }
 
 /**
@@ -416,8 +430,16 @@ function Workspace() {
   const [projects, setProjects] = useState<LoadState<ProjectSummary[]>>({ status: "loading" })
   const [defaultSessions, setDefaultSessions] = useState<LoadState<SessionSummary[]>>({ status: "loading" })
   const [providers, setProviders] = useState<LoadState<ProviderSummary[]>>({ status: "loading" })
-  const [, setSessionVersion] = useState(0)
-  const [sessionsState] = useState(() => new WorkspaceSessionState(window.minou, () => setSessionVersion((version) => version + 1)))
+  const [runningCount, setRunningCount] = useState(0)
+  const [sessionsState] = useState(() => {
+    let lastRunningCount = 0
+    const state = new WorkspaceSessionState(window.minou, () => {
+      if (state.runningCount === lastRunningCount) return
+      lastRunningCount = state.runningCount
+      setRunningCount(lastRunningCount)
+    })
+    return state
+  })
   const groupId = workspaceRoute.group === "project" ? workspaceRoute.projectId : "default"
   const [permissionStatus, setPermissionStatus] = useState<ProjectCommandPermissionsStatusSummary>()
   const [dismissedPermissionError, setDismissedPermissionError] = useState<string>()
@@ -445,10 +467,14 @@ function Workspace() {
     return () => { active = false; unsubscribe() }
   }, [groupId, permissionRoute])
   const draftMode: WorkspaceMode = searchParams.get("mode") === "work" ? "work" : "chat"
-  const currentKind = workspaceRoute.page === "session"
-    ? sessionsState.view(sessionKey(groupId, workspaceRoute.sessionId)).kind
-    : undefined
   const newDraftKey = sessionKey(groupId, draftMode === "work" ? "$new-work" : "$new-chat")
+  const activeSessionKey = workspaceRoute.page === "session" ? sessionKey(groupId, workspaceRoute.sessionId) : undefined
+  const workspaceKey = activeSessionKey ?? newDraftKey
+  const observeWorkspaceKey = useCallback((notify: () => void) => sessionsState.observe(workspaceKey, notify), [sessionsState, workspaceKey])
+  useSyncExternalStore(observeWorkspaceKey, () => activeSessionKey ? 0 : sessionsState.version(newDraftKey))
+  const currentKind = useSyncExternalStore(observeWorkspaceKey, () => activeSessionKey ? sessionsState.view(activeSessionKey).kind : undefined)
+  const cachedSummary = useSyncExternalStore(observeWorkspaceKey, () => activeSessionKey && sessionsState.has(activeSessionKey)
+    ? sessionsState.sessionViewsByKey[activeSessionKey]?.summary : undefined)
   const [, setBrowserVersion] = useState(0)
   const [teamSessions] = useState(() => new TeamSessionState(window.minou))
   const [teamMembersRouter, setTeamMembersRouter] = useState<string | null>(null)
@@ -1039,12 +1065,9 @@ function Workspace() {
     <IconLayoutSidebarRight size={17} stroke={1.6} aria-hidden="true" />
   </button>
   const currentRouteSessionId = workspaceRoute.page === "session" ? workspaceRoute.sessionId : undefined
-  const activeSessionKey = currentRouteSessionId ? sessionKey(groupId, currentRouteSessionId) : undefined
   const currentSession = workspaceRoute.page === "session"
-    ? (currentSessions.find((session) => session.sessionId === workspaceRoute.sessionId)
-      ?? (activeSessionKey && sessionsState.has(activeSessionKey) ? sessionsState.sessionViewsByKey[activeSessionKey]?.summary : undefined))
+    ? currentSessions.find((session) => session.sessionId === workspaceRoute.sessionId) ?? cachedSummary
     : undefined
-  const runningCount = Object.values(sessionsState.sessionViewsByKey).filter((view) => view.control?.phase === "running" || view.control?.phase === "stopping").length
 
   useEffect(() => {
     skipBreadcrumbBlurCommitRef.current = false
