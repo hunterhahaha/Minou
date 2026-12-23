@@ -634,6 +634,17 @@ async function main() {
       for (const type of ["keyDown", "keyUp"]) window.webContents.sendInputEvent({ type, keyCode: "Space" })
       await until(() => evaluate("document.querySelector('.thinking-detail').open"))
       assert.equal(await evaluate("document.querySelector('.thinking-detail .process-content code').textContent"), "先确认检查范围", "键盘展开后可阅读完整思考原文")
+      assert.equal(await evaluate(`(() => {
+        const lefts = [
+          document.querySelector('.thinking-detail > summary'),
+          document.querySelector('.assistant-text'),
+          document.querySelector('.process-group > summary'),
+        ].map(node => node.getBoundingClientRect().left)
+        const contentStyle = getComputedStyle(document.querySelector('.thinking-detail > .process-content'))
+        return Math.max(...lefts) - Math.min(...lefts) <= 0.5
+          && contentStyle.backgroundColor === 'rgba(0, 0, 0, 0)'
+          && contentStyle.borderRadius === '0px'
+      })()`), true, "运行中各内容块左侧对齐，且思考正文无外框背景")
       window.webContents.sendInputEvent({ type: "mouseMove", x: 5, y: 5 })
       await evaluate("document.activeElement.blur()")
       assert.equal(await evaluate("getComputedStyle(document.querySelector('.thinking-detail > summary'), '::after').opacity"), '1', "展开后离开按钮仍保留收起指示")
@@ -649,6 +660,16 @@ async function main() {
       await evaluate("document.querySelector('.turn-process > summary').click()")
       await until(() => evaluate("document.querySelector('.turn-process').open"))
       assert.deepEqual(await evaluate("[...document.querySelectorAll('.turn-process .assistant-text')].map(node => node.textContent)"), ["我先检查项目中的文件。", "改用文件读取工具继续检查。"], "过程正文保留在原有顺序")
+      assert.equal(await evaluate(`(() => {
+        const lefts = [
+          document.querySelector('.turn-process > summary'),
+          document.querySelector('.turn-process .thinking-detail > summary'),
+          document.querySelector('.turn-process .assistant-text'),
+          document.querySelector('.turn-process .process-group > summary'),
+          document.querySelector('.final-answer'),
+        ].map(node => node.getBoundingClientRect().left)
+        return Math.max(...lefts) - Math.min(...lefts) <= 0.5
+      })()`), true, "完成态顶部耗时按钮、过程块、正文与最终回答左侧对齐在同一竖线上")
       await evaluate("document.querySelector('[aria-label=\"复制AI回复\"]').click()")
       await until(() => evaluate("window.copiedMessages.at(-1) === '**检查完成**，这是最终结果。\\n\\n仅复制这两段最终正文。'"))
       await evaluate("document.querySelector('.thinking-detail > summary').click(); document.querySelectorAll('.process-group')[0].open = true; document.querySelector('.tool-detail > summary').click()")

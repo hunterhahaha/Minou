@@ -185,16 +185,17 @@
 @media (hover: none), (pointer: coarse) { .user-message-actions { opacity: 1; } }
 .assistant-text { white-space: pre-wrap; }
 .chat-detail { margin: 8px 0; padding: 0; border: 0; background: transparent; color: var(--secondary); font-size: var(--font-size-note); line-height: var(--line-height-note); }
-.chat-detail > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; padding: 7px 8px; border: 0; border-radius: 5px; color: color-mix(in srgb, var(--muted) 90%, var(--canvas)); background: transparent; list-style: none; cursor: pointer; line-height: 1.5; transition: color .15s; }
+.chat-detail > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; padding: 7px 0; border: 0; border-radius: 5px; color: color-mix(in srgb, var(--muted) 90%, var(--canvas)); background: transparent; list-style: none; cursor: pointer; line-height: 1.5; transition: color .15s; }
 .chat-detail > summary::-webkit-details-marker { display: none; }
 .chat-detail > summary::after { content: ""; order: 1; flex: none; width: 6px; height: 6px; margin-left: 4px; margin-right: 2px; border-right: 1.25px solid currentColor; border-bottom: 1.25px solid currentColor; opacity: 0; transform: rotate(-45deg); transition: opacity .15s, transform .15s; }
 .chat-detail[open] > summary::after { opacity: 1; transform: rotate(45deg); }
 .chat-detail > summary:hover, .chat-detail > summary:focus-visible { color: var(--text); }
 .chat-detail > summary:hover::after, .chat-detail > summary:focus-visible::after { opacity: 1; }
 .chat-detail > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
-/* 展开入口保持透明，只有详情代码块提供一层底色；原文不会再次被 Markdown 解析。 */
+/* 展开入口保持透明，工具详情代码块提供一层底色，思考正文直接无框融入画布；原文不会再次被 Markdown 解析。 */
 .process-content { max-width: 100%; max-height: 320px; margin: 6px 0 12px; padding: 12px 14px; overflow: auto; border: 0; border-radius: 7px; color: var(--code-text); background: var(--code-background); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--font-size-code)/var(--line-height-code) var(--font-code); }
 .process-content > code { padding: 0; border: 0; color: inherit; background: transparent; font: inherit; }
+.thinking-detail > .process-content { margin: 2px 0 8px; padding: 2px 8px 2px 22px; border-radius: 0; color: var(--muted); background: transparent; font: var(--font-size-ui)/1.65 var(--font-ui); }
 .tool-section-label { margin-top: var(--space-2); color: var(--secondary); font-size: var(--font-size-note); line-height: var(--line-height-note); font-weight: 500; }
 .turn-process { margin: 0 0 17px; }
 .turn-process > summary { font-size: var(--font-size-note); line-height: var(--line-height-note); }
@@ -207,7 +208,7 @@
 .process-group > summary { width: 100%; }
 .process-group > summary::after, .tool-detail > summary::after { margin-inline-start: auto; opacity: 1; }
 .process-group > summary > span { min-width: 0; overflow-wrap: anywhere; }
-.process-group-body { margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--border); }
+.process-group-body { margin-inline-start: 7px; padding-inline-start: 14px; border-inline-start: 1px solid var(--border); }
 /* Keep consecutive process rows equally spaced before and after the turn ends. */
 .process-group-body > .chat-entry,
 .process-group-body .chat-detail,
@@ -232,7 +233,7 @@
 .tool-result-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .shell-detail { --shell-command-text: #98411f; }
 :root[data-theme="dark"] .shell-detail { --shell-command-text: #e2a68b; }
-.shell-detail > :is(.shell-command, .shell-output, .shell-output-toggle) { margin-inline-start: 26px; }
+.shell-detail > :is(.shell-command, .shell-output, .shell-output-toggle) { margin-inline-start: 22px; }
 .shell-detail > :is(.shell-command, .shell-output) { border: 1px solid var(--border); border-radius: var(--radius-control); margin-block: 4px 6px; }
 .shell-command { color: var(--shell-command-text); }
 .shell-output { max-height: 320px; }
