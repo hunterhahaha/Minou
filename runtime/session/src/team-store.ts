@@ -1,6 +1,6 @@
 /** Team 身份、Issue 和未读存放在桌面运行期 SQLite。 */
 import { registerSessionStatus } from "./session-status.ts"
-import { isTeamMemberName } from "./team-issue-types.ts"
+import { isTeamMemberName, requireTeamConsoleEventsQuery } from "./team-issue-types.ts"
 import { randomUUID } from "node:crypto"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { requireProjectId } from "./project-id.ts"
@@ -10,6 +10,7 @@ import { sessionTransaction, withSessionDatabase } from "./message-queue.ts"
 import type { ProjectId } from "./project-id.ts"
 import type { SandboxMode } from "./session-state.ts"
 import type {
+  TeamConsoleSnapshot, TeamConsoleEventsQuery, TeamConsoleEventPage, TeamEventRecord, TeamEventPayload, TeamSessionStartTrigger,
   CreateIssueResultInput, IssuePage, IssuePreview, IssueWriteResult, ListedIssue, ListIssueFilters, ManageTaskInput,
   PublishIssueInput, ReadIssueResult, TaskPriority, TaskStatus, TeamIdentity, TeamInterruption, TeamIssue, TeamMemberInput,
   TeamMemberSettings, TeamMemberSummary, TeamStatus, TeamStatusChange, TeamStoreErrorCode, UnreadIssue,
@@ -114,7 +115,40 @@ CREATE TABLE IF NOT EXISTS team_issue_unread (
   PRIMARY KEY(workspace_id, recipient_id, issue_id),
   FOREIGN KEY(workspace_id, issue_id) REFERENCES team_issues(workspace_id, issue_id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS team_issue_unread_fifo ON team_issue_unread(workspace_id, recipient_id, enqueued_at, issue_id);`
+CREATE INDEX IF NOT EXISTS team_issue_unread_fifo ON team_issue_unread(workspace_id, recipient_id, enqueued_at, issue_id);
+CREATE TABLE IF NOT EXISTS team_events(
+  workspace_id TEXT NOT NULL REFERENCES team_workspaces(workspace_id),
+  seq INTEGER NOT NULL CHECK(seq BETWEEN 1 AND 9007199254740991),
+  created_at INTEGER NOT NULL,
+  type TEXT NOT NULL CHECK(type IN (
+    'member_created',
+    'member_closed',
+    'task_created',
+    'notification_created',
+    'submission_created',
+    'review_accepted',
+    'review_rejected',
+    'task_status_changed',
+    'task_reassigned',
+    'session_started',
+    'session_idle',
+    'session_interrupted',
+    'session_recovered'
+  )),
+  actor_id TEXT,
+  target_id TEXT,
+  issue_id INTEGER,
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND json_type(payload_json) = 'object'),
+  PRIMARY KEY(workspace_id, seq),
+  FOREIGN KEY(workspace_id, issue_id) REFERENCES team_issues(workspace_id, issue_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS team_events_by_issue
+  ON team_events(workspace_id, issue_id, seq) WHERE issue_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS team_events_by_actor
+  ON team_events(workspace_id, actor_id, seq) WHERE actor_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS team_events_by_target
+  ON team_events(workspace_id, target_id, seq) WHERE target_id IS NOT NULL;`
 
 /** 用于列表和提示词查找的 Router 保留名。 */
 const ROUTER_NAME = "Router"
@@ -219,6 +253,7 @@ export function insertTeamWorkspace(db: DatabaseSync, identity: TeamIdentity, st
   db.prepare(`INSERT INTO team_workspaces (workspace_id, project_id, router_id, sandbox_mode, status)
     VALUES (?, ?, ?, ?, ?)`).run(identity.workspaceId, identity.projectId, identity.routerId, identity.sandboxMode, status)
   registerSessionStatus(db, identity.projectId, identity.sessionId)
+  if (status === "running") appendEvent(db, identity.workspaceId, Date.now(), { type: "session_started", role: "router", trigger: "user" }, null, identity.sessionId)
 }
 
 /** 所有 Team 会话共享的持久化入口。 */
@@ -296,12 +331,13 @@ export class TeamStore {
    * @param identity 可信会话身份。
    * @param expected 宿主开始本次操作时确认的状态。
    * @param change 合法目标状态和必要的中断诊断。
+   * @param trigger 取得运行资格的来源。
    * @param recovery 最终恢复 CAS 的单调时钟截止时间及超时错误。
    * @returns 当前状态匹配且已提交时为 true。
    * @throws TeamStoreError 身份或状态转换无效时抛出。
    */
   transitionStatus(identity: TeamIdentity, expected: TeamStatus, change: TeamStatusChange,
-    recovery?: { deadline: number; timeout: Error }): boolean {
+    recovery?: { deadline: number; timeout: Error }, trigger: TeamSessionStartTrigger = "user"): boolean {
     return this.transaction((db) => {
       const row = requireIdentity(db, identity)
       if (row.status !== expected) return false
@@ -319,9 +355,15 @@ export class TeamStore {
       }
       const [table, idColumn] = row.role === "router" ? ["team_workspaces", "router_id"] : ["team_members", "session_id"]
       if (recovery && performance.now() >= recovery.deadline) throw recovery.timeout
+      const at = this.now()
       db.prepare(`UPDATE ${table} SET status = ?, interruption_reason = ?, interrupted_at = ?, interrupted_turn = ?
         WHERE workspace_id = ? AND ${idColumn} = ?`)
-        .run(change.status, reason, reason === null ? null : this.now(), turn, row.workspace_id, row.session_id)
+        .run(change.status, reason, reason === null ? null : at, turn, row.workspace_id, row.session_id)
+      const role = row.role
+      const payload: TeamEventPayload = change.status === "running" ? { type: "session_started", role, trigger }
+        : reason !== null ? { type: "session_interrupted", role, reason, source: "runtime", ...(turn === null ? {} : { turn }) }
+        : { type: expected === "interrupted" ? "session_recovered" : "session_idle", role }
+      appendEvent(db, row.workspace_id, at, payload, null, row.session_id)
       return true
     }, recovery)
   }
@@ -346,6 +388,10 @@ export class TeamStore {
         const result = db.prepare(`UPDATE ${table} SET status = 'interrupted', interruption_reason = ?,
           interrupted_at = ?, interrupted_turn = ? WHERE workspace_id = ? AND project_id = ?
           AND ${idColumn} = ? AND status = 'running'`).run(reason, at, turn, identity.workspaceId, identity.projectId, identity.sessionId)
+        if (result.changes) appendEvent(db, identity.workspaceId, at, {
+          type: "session_interrupted", role: identity.role, reason, source: "startup_settlement",
+          ...(turn === null ? {} : { turn }),
+        }, null, identity.sessionId)
         updated += Number(result.changes)
       }
       return updated
@@ -363,7 +409,8 @@ export class TeamStore {
       const removed = db.prepare(`DELETE FROM team_workspaces WHERE workspace_id = ? AND project_id = ? AND router_id = ?
         AND status IN ('idle', 'running')
         AND NOT EXISTS (SELECT 1 FROM team_members WHERE workspace_id = team_workspaces.workspace_id)
-        AND NOT EXISTS (SELECT 1 FROM team_issues WHERE workspace_id = team_workspaces.workspace_id)`)
+        AND NOT EXISTS (SELECT 1 FROM team_issues WHERE workspace_id = team_workspaces.workspace_id)
+        AND NOT EXISTS (SELECT 1 FROM team_events WHERE workspace_id = team_workspaces.workspace_id)`)
         .run(identity.workspaceId, identity.projectId, identity.sessionId)
       if (!removed.changes) return false
       db.prepare("DELETE FROM session_status WHERE project_id = ? AND session_id = ?").run(identity.projectId, identity.sessionId)
@@ -402,7 +449,7 @@ export class TeamStore {
         id, router.project_id, router.workspace_id, name, description, input.identityPrompt,
         JSON.stringify(settings.currentModel), settings.sandboxMode,
       )
-      db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at, delivery_id)
+      const backfilled = db.prepare(`INSERT INTO team_issue_unread (workspace_id, recipient_id, issue_id, mentioned, enqueued_at, delivery_id)
         SELECT i.workspace_id, ?, i.issue_id,
           CASE WHEN i.assignee_id = ? OR EXISTS (SELECT 1 FROM json_each(i.mentions) WHERE value = ?) THEN 1 ELSE 0 END, ?, lower(hex(randomblob(16)))
         FROM team_issues i WHERE i.workspace_id = ? AND (
@@ -410,6 +457,9 @@ export class TeamStore {
           (i.type = 'notification' AND (json_array_length(i.mentions) = 0 OR EXISTS (SELECT 1 FROM json_each(i.mentions) WHERE value = ?)))
         )`).run(id, id, id, this.now(), router.workspace_id, id, id)
       registerSessionStatus(db, router.project_id, id)
+      appendEvent(db, router.workspace_id, this.now(), {
+        type: "member_created", name, description, backfilledUnreadCount: Number(backfilled.changes),
+      }, router.session_id, id)
       return id
     }, undefined, db)
   }
@@ -445,6 +495,9 @@ export class TeamStore {
         throw new TeamStoreError("conflict", "只有空闲或异常中断的成员可以关闭")
       }
       db.prepare("UPDATE team_members SET status = 'closed' WHERE session_id = ?").run(member.session_id)
+      appendEvent(db, router.workspace_id, this.now(), {
+        type: "member_closed", name: member.name, previousStatus: member.status,
+      }, router.session_id, member.session_id)
       return toMemberSummary({ ...member, status: "closed" })
     }, undefined, db)
   }
@@ -551,6 +604,7 @@ export class TeamStore {
       const id = nextIssueId(db, author.workspace_id)
       const now = this.now()
       let directedRecipientIds: string[]
+      let event: TeamEventPayload
       if (input.type === "task") {
         const assignee = input.assignee == null ? null : requireMember(db, author.workspace_id, input.assignee).session_id
         const priority = input.priority ?? "normal"
@@ -559,14 +613,20 @@ export class TeamStore {
           assignee_id, task_status, priority, updated_at, rejection_count) VALUES (?, ?, 'task', ?, ?, ?, ?, ?, 'todo', ?, ?, 0)`)
           .run(author.workspace_id, id, author.session_id, title, content, now, assignee, priority, now)
         directedRecipientIds = assignee === null ? [] : [assignee]
+        event = { type: "task_created", title, assigneeId: assignee, priority, directedRecipientIds }
       } else if (input.type === "notification") {
         if (!Array.isArray(input.mentions)) throw new TeamStoreError("invalid_argument", "通知接收人必须为名称列表")
         directedRecipientIds = [...new Set(input.mentions.map((name) => resolveTarget(db, author, name)))]
         db.prepare(`INSERT INTO team_issues (workspace_id, issue_id, type, author_id, title, content, created_at, mentions)
           VALUES (?, ?, 'notification', ?, ?, ?, ?, ?)`)
           .run(author.workspace_id, id, author.session_id, title, content, now, JSON.stringify(directedRecipientIds))
+        const broadcast = directedRecipientIds.length === 0
+        const count = db.prepare("SELECT COUNT(*) AS n FROM team_members WHERE workspace_id = ? AND session_id <> ?")
+        event = { type: "notification_created", title, mentionIds: directedRecipientIds, broadcast,
+          deliveredCount: broadcast ? Number(count.get(author.workspace_id, author.session_id)?.n) : directedRecipientIds.length }
       } else throw new TeamStoreError("invalid_argument", "发布仅支持任务和普通通知")
       deliverIssue(db, author.workspace_id, id, now, directedRecipientIds, author.session_id)
+      appendEvent(db, author.workspace_id, now, event, author.session_id, event.type === "task_created" ? event.assigneeId : null, id)
       return { id, directedRecipientIds }
     }, undefined, db)
   }
@@ -595,6 +655,9 @@ export class TeamStore {
       const updated = { ...task, task_status: status, assignee_id: member.session_id, updated_at: this.now() }
       db.prepare(`UPDATE team_issues SET task_status = ?, assignee_id = ?, updated_at = ?
         WHERE workspace_id = ? AND issue_id = ?`).run(status, member.session_id, updated.updated_at, member.workspace_id, taskId)
+      appendEvent(db, member.workspace_id, updated.updated_at, {
+        type: "task_status_changed", fromStatus: task.task_status, toStatus: status, assigneeId: member.session_id,
+      }, member.session_id, member.session_id, taskId)
       return toTask(updated)
     }, undefined, db)
   }
@@ -656,6 +719,11 @@ export class TeamStore {
       )
       const directedRecipientIds = [recipientId]
       deliverIssue(db, actor.workspace_id, id, now, directedRecipientIds)
+      const result = { taskId: task.issue_id, title, recipientId }
+      const event: TeamEventPayload = input.type === "submission" ? { type: "submission_created", ...result }
+        : input.type === "acceptance" ? { type: "review_accepted", ...result, submissionId: input.submissionId }
+        : { type: "review_rejected", ...result, submissionId: input.submissionId, rejectionCount: rejectionCount === 1 ? 1 : 2 }
+      appendEvent(db, actor.workspace_id, now, event, actor.session_id, recipientId, id)
       return { id, directedRecipientIds }
     }, undefined, db)
   }
@@ -700,11 +768,17 @@ export class TeamStore {
           WHERE workspace_id = ? AND issue_id = ?`).run(assignee?.session_id ?? null, now, workspaceId, taskId)
         if (assignee) directedRecipientIds = [assignee.session_id]
         deliverIssue(db, workspaceId, taskId, now, directedRecipientIds, task.assignee_id)
+        appendEvent(db, workspaceId, now, {
+          type: "task_reassigned", fromAssigneeId: task.assignee_id, toAssigneeId: assignee?.session_id ?? null,
+        }, router.session_id, assignee?.session_id ?? null, taskId)
       } else if (input.action === "set_status" && (input.status === "todo" || input.status === "closed")) {
         db.prepare(`UPDATE team_issues SET task_status = ?, updated_at = ?, rejection_count = ?
           WHERE workspace_id = ? AND issue_id = ?`).run(
           input.status, now, input.status === "todo" ? 0 : task.rejection_count, workspaceId, taskId,
         )
+        appendEvent(db, workspaceId, now, {
+          type: "task_status_changed", fromStatus: task.task_status, toStatus: input.status, assigneeId: task.assignee_id,
+        }, router.session_id, task.assignee_id, taskId)
       } else throw new TeamStoreError("invalid_argument", "任务管理操作或目标状态无效")
       return { id: taskId, directedRecipientIds }
     }, undefined, db)
@@ -762,6 +836,82 @@ export class TeamStore {
         WHERE workspace_id = ? AND recipient_id = ? AND issue_id = ? AND delivery_id = ?`)
       for (const item of items) remove.run(row.workspace_id, row.session_id, item.id, item.deliveryId)
     })
+  }
+
+  /**
+   * Reads the current Workspace projection without consuming unread deliveries.
+   * @param identity Trusted Router identity.
+   * @param pollingInterval Current host configuration in seconds.
+   * @returns Workspace snapshot with at most five events.
+   * @throws TeamStoreError If the Router identity is invalid.
+   */
+  getConsoleSnapshot(identity: TeamIdentity, pollingInterval = 60): TeamConsoleSnapshot {
+    return this.transaction((db) => {
+      const router = requireIdentity(db, identity, "router")
+      const workspaceId = router.workspace_id
+      const members = db.prepare(`SELECT m.*,
+        (SELECT COUNT(*) FROM team_issue_unread u WHERE u.workspace_id = m.workspace_id AND u.recipient_id = m.session_id) AS unread
+        FROM team_members m WHERE m.workspace_id = ? ORDER BY m.name COLLATE NOCASE`).all(workspaceId) as unknown as
+        (IdentityRow & MemberRow & MemberRuntimeRow & { unread: number })[]
+      const names = new Map(members.map((member) => [member.session_id, member.name]))
+      names.set(router.router_id, ROUTER_NAME)
+      const inProgress = new Map<string, number[]>()
+      const issues = (db.prepare("SELECT * FROM team_issues WHERE workspace_id = ? ORDER BY issue_id DESC")
+        .all(workspaceId) as unknown as IssueRow[]).map((row) => {
+        const issue = toIssue(row)
+        const base = { ...issue, authorName: names.get(issue.authorId) ?? issue.authorId }
+        if (issue.type === "task") {
+          if (issue.status === "in_progress" && issue.assigneeId) {
+            const ids = inProgress.get(issue.assigneeId) ?? []
+            ids.push(issue.id)
+            inProgress.set(issue.assigneeId, ids)
+          }
+          return { ...base, assigneeName: issue.assigneeId === null ? null : names.get(issue.assigneeId) ?? issue.assigneeId }
+        }
+        if (issue.type === "notification") return {
+          ...base, mentionIds: issue.mentions, mentionNames: issue.mentions.map((id) => names.get(id) ?? id),
+        }
+        return { ...base, recipientName: names.get(issue.recipientId) ?? issue.recipientId }
+      })
+      const page = readConsoleEvents(db, router, { pageSize: 5 })
+      return {
+        workspaceId, projectId: router.project_id, routerId: router.router_id,
+        routerStatus: router.status as TeamConsoleSnapshot["routerStatus"], routerSandboxMode: router.sandbox_mode,
+        routerUnreadCount: Number(db.prepare(
+          "SELECT COUNT(*) AS n FROM team_issue_unread WHERE workspace_id = ? AND recipient_id = ?",
+        ).get(workspaceId, router.session_id)?.n),
+        routerInterruption: consoleInterruption(router), pollingInterval,
+        members: members.map((member) => ({
+          ...toMemberSummary(member), identityPrompt: member.identity_prompt,
+          initialModel: JSON.parse(member.initial_model) as ModelRef, sandboxMode: member.sandbox_mode,
+          unreadCount: member.unread, inProgressTaskIds: inProgress.get(member.session_id) ?? [],
+          interruption: consoleInterruption(member),
+        })),
+        issues, totalEventCount: page.totalCount, latestEventSeq: page.latestEventSeq, overviewEvents: page.events,
+      }
+    })
+  }
+
+  /**
+   * Queries one server-filtered page for a trusted Router.
+   * @param identity Trusted Router identity.
+   * @param query Pagination and optional SQL filters.
+   * @returns The page and the Workspace high-water sequence.
+   * @throws Error If query parameters or the Router identity are invalid.
+   */
+  listConsoleEvents(identity: TeamIdentity, query?: TeamConsoleEventsQuery): TeamConsoleEventPage {
+    const validated = requireTeamConsoleEventsQuery(query)
+    return this.transaction((db) => readConsoleEvents(db, requireIdentity(db, identity, "router"), validated))
+  }
+
+  /**
+   * @param identity Trusted Router or member identity.
+   * @returns Latest committed Workspace sequence, or zero for an empty log.
+   */
+  latestConsoleEventSeq(identity: TeamIdentity): number {
+    return withSessionDatabase(this.path, (db) => Number(db.prepare(
+      "SELECT COALESCE(MAX(seq), 0) AS seq FROM team_events WHERE workspace_id = ?",
+    ).get(requireIdentity(db, identity).workspace_id)?.seq))
   }
 
   /**
@@ -1033,4 +1183,81 @@ function toIssue(row: IssueRow): TeamIssue {
   return row.type === "submission"
     ? { ...result, type: row.type }
     : { ...result, type: row.type, submissionId: row.submission_id }
+}
+
+
+/**
+ * Appends a Workspace event within the caller's write transaction.
+ * @param db Existing write connection.
+ * @param workspaceId Event owner.
+ * @param at Event timestamp.
+ * @param payload Typed lightweight metadata.
+ * @param actorId Initiator, if applicable.
+ * @param targetId Target, if applicable.
+ * @param issueId Issue written or updated by the operation.
+ * @throws Error SQLite constraint failures abort the enclosing write.
+ */
+function appendEvent(db: DatabaseSync, workspaceId: string, at: number, payload: TeamEventPayload,
+  actorId: string | null, targetId: string | null, issueId: number | null = null): void {
+  db.prepare(`INSERT INTO team_events (workspace_id, seq, created_at, type, actor_id, target_id, issue_id, payload_json)
+    SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ? FROM team_events WHERE workspace_id = ?`)
+    .run(workspaceId, at, payload.type, actorId, targetId, issueId, JSON.stringify(payload), workspaceId)
+}
+
+/**
+ * @param row Session status fields.
+ * @returns The current interruption, when persisted.
+ */
+function consoleInterruption(row: IdentityRow): TeamInterruption | undefined {
+  if (row.status !== "interrupted" || row.interruption_reason === null || row.interrupted_at === null) return
+  return { reason: row.interruption_reason, at: row.interrupted_at,
+    ...(row.interrupted_turn === null ? {} : { turn: row.interrupted_turn }) }
+}
+
+/** SQL category expression shared by count and page queries. */
+const COLLABORATION = "('task_created','notification_created','submission_created','review_accepted','review_rejected','task_status_changed','task_reassigned')"
+
+/**
+ * @param db Snapshot transaction connection.
+ * @param router Verified Workspace identity.
+ * @param query Validated page selector.
+ * @returns A single page with display names resolved from persistent identities.
+ */
+function readConsoleEvents(db: DatabaseSync, router: IdentityRow, query: TeamConsoleEventsQuery): TeamConsoleEventPage {
+  const { page = 1, pageSize = PAGE_SIZE, category, participantId, issueId } = query
+  const conditions = ["e.workspace_id = ?"]
+  const args: (string | number)[] = [router.workspace_id]
+  if (category && category !== "all") conditions.push(`e.type ${category === "dispatch" ? "NOT IN" : "IN"} ${COLLABORATION}`)
+  if (participantId !== undefined) {
+    conditions.push("(e.actor_id = ? OR e.target_id = ?)")
+    args.push(participantId, participantId)
+  }
+  if (issueId !== undefined) {
+    conditions.push(`(e.issue_id = ? OR EXISTS (
+      SELECT 1 FROM team_issues child
+      WHERE child.workspace_id = e.workspace_id AND child.issue_id = e.issue_id AND child.task_id = ?
+    ))`)
+    args.push(issueId, issueId)
+  }
+  const where = conditions.join(" AND ")
+  const totalCount = Number(db.prepare(`SELECT COUNT(*) AS n FROM team_events e WHERE ${where}`).get(...args)?.n)
+  const latestEventSeq = Number(db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM team_events WHERE workspace_id = ?")
+    .get(router.workspace_id)?.seq)
+  const totalPages = Math.ceil(totalCount / pageSize)
+  const rows = page > totalPages ? [] : db.prepare(`SELECT e.*,
+    CASE WHEN e.actor_id = ? THEN 'Router' ELSE a.name END AS actor_name,
+    CASE WHEN e.target_id = ? THEN 'Router' ELSE t.name END AS target_name
+    FROM team_events e
+    LEFT JOIN team_members a ON a.workspace_id = e.workspace_id AND a.session_id = e.actor_id
+    LEFT JOIN team_members t ON t.workspace_id = e.workspace_id AND t.session_id = e.target_id
+    WHERE ${where} ORDER BY e.seq DESC LIMIT ? OFFSET ?`)
+    .all(router.router_id, router.router_id, ...args, pageSize, (page - 1) * pageSize)
+  const events = rows.map((row): TeamEventRecord => ({
+    workspaceId: router.workspace_id, seq: Number(row.seq), createdAt: Number(row.created_at),
+    type: row.type as TeamEventRecord["type"], actorId: row.actor_id as string | null,
+    actorName: row.actor_name as string | null, targetId: row.target_id as string | null,
+    targetName: row.target_name as string | null, issueId: row.issue_id as number | null,
+    payload: JSON.parse(row.payload_json as string) as TeamEventPayload,
+  }))
+  return { events, page, pageSize, totalCount, totalPages, latestEventSeq }
 }

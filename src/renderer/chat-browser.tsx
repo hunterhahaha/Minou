@@ -1,3 +1,4 @@
+import { TeamConsole } from "./team-console.tsx"
 import { Component, lazy, Suspense, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode } from "react"
 import { IconArrowLeft, IconArrowRight, IconFile, IconFileDiff, IconFolderOpen, IconMaximize, IconMessage, IconMinimize, IconPlus, IconRefresh, IconUsers, IconWorld, IconX } from "@tabler/icons-react"
 import type { FileChange, FileReference } from "../../runtime/session/src/events.ts"
@@ -28,6 +29,7 @@ interface SplitDrag {
 /** 标签只持有重新渲染所需的数据。 */
 export type BrowserTag =
   | { kind: "blank"; id: string }
+  | { kind: "team-console"; id: string; projectId: string; routerId: string }
   | { kind: "team-session"; id: string; target: TeamSessionTarget }
   | { kind: "diff"; id: string; eventId: string; file: FileChange }
   | { kind: "file-explorer"; id: string; projectId: string }
@@ -68,7 +70,7 @@ export class TagManager {
   open(sessionId: string, tag: BrowserTag): void {
     const state = this.get(sessionId)
     const existing = state.tags.find((item) => item.id === tag.id)
-    const tags = !existing ? [...state.tags, tag] : tag.kind === "team-session"
+    const tags = !existing ? [...state.tags, tag] : (tag.kind === "team-session" || tag.kind === "team-console")
       ? state.tags.map((item) => item === existing ? tag : item)
       : state.tags
     this.set(sessionId, { tags, activeTagId: tag.id, narrowPanel: "browser" })
@@ -257,12 +259,15 @@ function TeamSessionPage({ target, state, manager }: { target: TeamSessionTarget
   }, [state, key])
   useSyncExternalStore(subscribe, () => state.version(key))
   const openWeb = useCallback((url: string) => manager.openWeb(routerId, url), [manager, routerId])
+  const openReplyFile = useCallback((href: string) => manager.openReplyFile(routerId, projectId, href),
+    [manager, routerId, projectId])
+  const openFile = useCallback((file: FileReference) => manager.openFileReference(routerId, file), [manager, routerId])
+  const openDiff = useCallback((eventId: string, file: FileChange) => {
+    manager.open(routerId, { kind: "diff", id: JSON.stringify([sessionId, eventId, file.path]), eventId, file })
+  }, [manager, routerId, sessionId])
   return <SessionTranscript projectId={projectId} sessionId={sessionId} state={state.history}
-    onRetry={() => state.retry(target)}
-    onOpenWeb={openWeb}
-    onOpenReplyFile={(href) => manager.openReplyFile(routerId, projectId, href)}
-    onOpenFile={(file) => manager.openFileReference(routerId, file)}
-    onOpenDiff={(eventId, file) => manager.open(routerId, { kind: "diff", id: JSON.stringify([sessionId, eventId, file.path]), eventId, file })} />
+    onRetry={() => state.retry(target)} onOpenWeb={openWeb} onOpenReplyFile={openReplyFile}
+    onOpenFile={openFile} onOpenDiff={openDiff} />
 }
 
 /** 聊天路由提供身份、弹层可见性和已有聊天节点。 */
@@ -303,6 +308,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   const project = projects.find((item) => item.projectId === projectId)
   // Draft routes share browser tabs, so project file tabs also require a project match.
   const visibleTags = browser.tags.filter((tag) => {
+    if (tag.kind === "team-console") return tag.projectId === projectId && tag.routerId === sessionId
     if (tag.kind === "team-session") return tag.target.projectId === projectId && tag.target.routerId === sessionId
     if (tag.kind === "file-explorer") return tag.projectId === projectId
     if (tag.kind === "reply-file") return tag.projectId === projectId
@@ -312,6 +318,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
   })
   const active = visibleTags.find((tag) => tag.id === browser.activeTagId) ?? visibleTags.at(-1)
   const activeFile = active?.kind === "file-reference" ? active : undefined
+  const activeConsole = active?.kind === "team-console" ? active : undefined
   const activeTeam = active?.kind === "team-session" ? active : undefined
   const web = active?.kind === "web" ? active : undefined
   const webId = web?.id
@@ -336,7 +343,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
 
   useLayoutEffect(() => {
     setChatTabSelected(false)
-  }, [sessionId, showBrowser, showDivider, active?.id, activeFile, activeTeam])
+  }, [sessionId, showBrowser, showDivider, active?.id, activeFile, activeTeam, activeConsole])
 
   useLayoutEffect(() => {
     drag.current = null
@@ -514,7 +521,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
           </button></div>}
             {visibleTags.map((tag) => {
               const label = tag.kind === "diff" ? tag.file.path : tag.kind === "web" ? tag.title || tag.localFile?.name || tag.url
-                : tag.kind === "team-session" ? tag.target.name
+                : tag.kind === "team-console" ? "团队控制台" : tag.kind === "team-session" ? tag.target.name
                 : tag.kind === "file-explorer" ? "项目文件" : tag.kind === "file-reference" ? tag.file.name : tag.kind === "reply-file" ? tag.name : "新标签页"
               return <div className="chat-browser-tab chat-browser-tab-item" data-active={!showChatTabContent && active?.id === tag.id} key={tag.id}>
                 <button type="button" title={tag.kind === "file-reference" ? tag.file.absolutePath : tag.kind === "reply-file" ? tag.href : label} aria-pressed={!showChatTabContent && active?.id === tag.id} onClick={() => {
@@ -522,7 +529,7 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
                   manager.open(sessionId, tag)
                 }}>
                   {tag.kind === "diff" ? <IconFileDiff size={15} aria-hidden="true" />
-                    : tag.kind === "team-session" ? <IconUsers size={15} aria-hidden="true" />
+                    : (tag.kind === "team-session" || tag.kind === "team-console") ? <IconUsers size={15} aria-hidden="true" />
                     : tag.kind === "file-explorer" ? <IconFolderOpen size={15} aria-hidden="true" />
                       : (tag.kind === "file-reference" || tag.kind === "reply-file") ? <IconFile size={15} aria-hidden="true" /> : <IconWorld size={15} aria-hidden="true" />}
                   <span>{label}</span>
@@ -557,7 +564,16 @@ export function BrowserWorkspace({ manager, teamSessions, sessionId, projectId, 
           <button className="chat-browser-submit" type="submit" aria-label="打开" title="打开网址" disabled={!address.trim() || !api}><IconArrowRight size={16} aria-hidden="true" /></button>
         </form>}
         {error && <p className="chat-browser-message" role="alert">{error}</p>}
-        {active?.kind === "team-session" ? showBrowser && !showChatTabContent &&
+        {active?.kind === "team-console" ? showBrowser && !showChatTabContent &&
+          <BrowserPageBoundary key={active.id} message="无法显示团队控制台。">
+            <TeamConsole projectId={active.projectId} routerId={active.routerId} onOpenMember={(member) => {
+              const target = { projectId, routerId: sessionId, sessionId: member.sessionId, name: member.name }
+              manager.open(sessionId, { kind: "team-session", id: JSON.stringify(["team-session", projectId, member.sessionId]), target })
+              teamSessions.open(target)
+              requestAnimationFrame(() => tabList.current?.querySelector<HTMLElement>('[data-active="true"] > button')?.focus())
+            }} />
+          </BrowserPageBoundary>
+        : active?.kind === "team-session" ? showBrowser && !showChatTabContent &&
           <BrowserPageBoundary key={active.id} message="无法显示团队成员对话。">
             <TeamSessionPage target={active.target} state={teamSessions} manager={manager} />
           </BrowserPageBoundary>

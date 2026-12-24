@@ -11,12 +11,13 @@ import { DEFAULT_SESSION_SANDBOX_MODE, SANDBOX_MODES, type SandboxMode, type Ses
 import { SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
 import { listRunnableQueues, SessionMessageQueue } from "../../runtime/session/src/message-queue.ts"
 import { insertTeamWorkspace, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
+import { requireTeamConsoleEventsQuery, type TeamConsoleUpdate, type TeamSessionStartTrigger } from "../../runtime/session/src/team-issue-types.ts"
 import type { TeamMode } from "./team-mode.ts"
 import { join } from "node:path"
 import { SessionRuntime } from "../../runtime/agent/src/session-runtime.ts"
 import type { SessionRuntimeProcessing, SessionRuntimeSnapshot, StartNewSessionInput } from "../../runtime/agent/src/session-runtime.ts"
 import { INITIAL_SESSION_NAME, updateSessionMetaNameIfDefault } from "../../runtime/session/src/meta-store.ts"
-import { SESSION_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS, TEAM_WAKEUP_CHANNELS } from "../preload/session-api.ts"
+import { SESSION_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS, TEAM_WAKEUP_CHANNELS, TEAM_CONSOLE_CHANNELS } from "../preload/session-api.ts"
 import type { SessionControl, SessionData, SessionKind, SessionSummary, SessionUpdate } from "../preload/session-api.ts"
 import type { ConfigFilePaths } from "./config-files.ts"
 import { isSessionArchived, listArchivedSessionIds, updateSessionStatus } from "../../runtime/session/src/session-status.ts"
@@ -73,7 +74,9 @@ export interface SessionDispatch {
   /** 开始或继续某个可消费队列，已经有活动实例时交给该实例。 */
   kick(projectId: ProjectId, sessionId: string): void
   /** 尝试为 Team 会话的持久未读开启一个 Turn。 */
-  wake(identity: TeamIdentity): void
+  wake(identity: TeamIdentity, trigger?: TeamSessionStartTrigger): void
+  /** @param identity Origin of a Workspace change, or undefined for polling configuration. */
+  onWorkspaceChange?(identity?: TeamIdentity): void
   /** 使用临时 Runtime 修复指定会话，不启动 Turn。 */
   repairTeamSession(identity: TeamIdentity, signal: AbortSignal): Promise<void>
   /** 恢复应用关闭前未暂停的队列。 */
@@ -164,6 +167,7 @@ export function registerSessionIpcHandlers(
   function keyOf(projectId: string, sessionId: string): string { return JSON.stringify([projectId, sessionId]) }
   /** 按成员联合身份索引订阅窗口。 */
   const memberSubscribers = new Map<string, Set<number>>()
+  const consoleSubscribers = new Map<string, { recipients: Set<WebContents>; update: TeamConsoleUpdate }>()
   /** 每个文档只注册一次生命周期清理。 */
   const watchedSenders = new Set<number>()
 
@@ -181,6 +185,10 @@ export function registerSessionIpcHandlers(
       for (const [key, recipients] of memberSubscribers) {
         recipients.delete(senderId)
         if (recipients.size === 0) memberSubscribers.delete(key)
+      }
+      for (const [key, { recipients }] of consoleSubscribers) {
+        recipients.delete(sender)
+        if (!recipients.size) consoleSubscribers.delete(key)
       }
       sender.removeListener("destroyed", clear)
       sender.removeListener("render-process-gone", clear)
@@ -462,11 +470,11 @@ export function registerSessionIpcHandlers(
    * 将空闲通知唤醒送入同一会话串行入口，取得持久运行资格后再创建 Runtime。
    * @param identity 持久化的 Router 或成员会话身份。
    */
-  function wake(identity: TeamIdentity): void {
+  function wake(identity: TeamIdentity, trigger: TeamSessionStartTrigger = "polling"): void {
     const { projectId, sessionId } = identity
     const key = keyOf(projectId, sessionId)
     void serial(key, async () => {
-      if (exiting || activeSessions.has(key) || !team?.acquire(identity, true)) return
+      if (exiting || activeSessions.has(key) || !team?.acquire(identity, true, trigger)) return
       let runtime: SessionRuntime | undefined
       try {
         runtime = createActive(projectId, sessionId, identity)
@@ -570,6 +578,7 @@ export function registerSessionIpcHandlers(
         committed = true
         observe(projectId, runtime, runtime.processMessageQueue(started), identity)
         await index(projectId, runtime)
+        if (identity) mode?.emitWorkspaceChange(identity)
         return { sessionId, turn: started.turn, ...(identity && { workspaceId: identity.workspaceId }) }
       } catch (error) {
         activeSessions.delete(key)
@@ -630,6 +639,32 @@ export function registerSessionIpcHandlers(
       const identity = team.store.identity(projectId, requireSessionId(routerId))
       if (identity?.role !== "router") throw new Error("团队 Router 不存在")
       return identity
+    }
+    ipcMain.handle(TEAM_CONSOLE_CHANNELS.snapshot, (_event, projectId, routerId) =>
+      team.store.getConsoleSnapshot(requireRouter(requireProjectId(projectId), routerId), team.readConfig().pollingInterval))
+    ipcMain.handle(TEAM_CONSOLE_CHANNELS.events, (_event, projectId, routerId, query) => {
+      const router = requireRouter(requireProjectId(projectId), routerId)
+      return team.store.listConsoleEvents(router, requireTeamConsoleEventsQuery(query))
+    })
+    for (const channel of [TEAM_CONSOLE_CHANNELS.subscribe, TEAM_CONSOLE_CHANNELS.unsubscribe]) {
+      ipcMain.handle(channel, (event, projectId, routerId) => {
+        const router = requireRouter(requireProjectId(projectId), routerId)
+        const sender = (event as IpcMainInvokeEvent | undefined)?.sender
+        if (!sender || sender.isDestroyed()) throw new Error("订阅窗口不可用")
+        const key = keyOf(router.projectId, router.routerId)
+        const subscription = consoleSubscribers.get(key)
+        if (channel === TEAM_CONSOLE_CHANNELS.subscribe) {
+          const { projectId, routerId, workspaceId } = router
+          const entry = subscription ?? { recipients: new Set<WebContents>(),
+            update: { projectId, routerId, workspaceId, latestEventSeq: team.store.latestConsoleEventSeq(router) } }
+          watchSender(sender)
+          entry.recipients.add(sender)
+          consoleSubscribers.set(key, entry)
+        } else if (subscription) {
+          subscription.recipients.delete(sender)
+          if (!subscription.recipients.size) consoleSubscribers.delete(key)
+        }
+      })
     }
     ipcMain.handle(TEAM_SESSION_CHANNELS.list, (_event, rawProjectId, routerId) => {
       const router = requireRouter(requireProjectId(rawProjectId), routerId)
@@ -820,6 +855,20 @@ export function registerSessionIpcHandlers(
     }))
   })
   return {
+    onWorkspaceChange(identity) {
+      const selected = identity && consoleSubscribers.get(keyOf(identity.projectId, identity.routerId))
+      if (identity) {
+        if (!selected || !team) return
+        selected.update.latestEventSeq = team.store.latestConsoleEventSeq(identity)
+      }
+      for (const { recipients, update } of selected ? [selected] : consoleSubscribers.values()) {
+        for (const sender of recipients) {
+          if (sender.isDestroyed()) continue
+          try { sender.send(TEAM_CONSOLE_CHANNELS.update, update) }
+          catch (error) { onCompletionFailure({ sessionId: update.routerId, turn: 0, error }) }
+        }
+      }
+    },
     kick,
     wake,
     repairTeamSession,

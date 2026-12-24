@@ -121,6 +121,117 @@ async function main(): Promise<void> {
       return store.identity(parent.projectId, id)!
     }
 
+    {
+      const path = join(root, "console-runtime.sqlite")
+      await initializeSessionRuntimeDatabase(path)
+      const store = new TeamStore(path, () => now)
+      const router = (label: string): TeamIdentity => {
+        const identity = { role: "router", projectId: "default", workspaceId: label, routerId: label,
+          sessionId: label, sandboxMode: SETTINGS.sandboxMode } satisfies TeamIdentity
+        withSessionDatabase(path, (db) => sessionTransaction(db, () => insertTeamWorkspace(db, identity, "idle")))
+        return identity
+      }
+      const member = (identity: TeamIdentity, name: string): TeamIdentity => {
+        const id = store.createMember(identity, { name, description: "控制台成员", identityPrompt: "" }, SETTINGS)
+        return store.identity(identity.projectId, id)!
+      }
+      // TC-01 through TC-04: event ordering, metadata, restart, and rollback.
+      const consoleRouter = router("console")
+      const consoleMember = member(consoleRouter, "控制台成员")
+      const assignment = store.publishIssue(consoleRouter, { type: "task", title: "验收", content: "私有正文" }).id
+      store.updateTaskStatus(consoleMember, assignment, "in_progress")
+      const submit = () => store.createIssueResult(consoleMember, {
+        type: "submission", taskId: assignment, title: "交付", content: "私有正文",
+      }).id
+      const review = (type: "acceptance" | "rejection", submissionId: number) =>
+        store.createIssueResult(consoleRouter, { type, taskId: assignment, submissionId, title: "评审", content: "私有正文" })
+      review("rejection", submit())
+      review("acceptance", submit())
+      store.closeMember(consoleRouter, "控制台成员")
+      const events = store.listConsoleEvents(consoleRouter).events.reverse()
+      assert.deepEqual(events.map(({ seq, type }) => [seq, type]), [
+        [1, "member_created"], [2, "task_created"], [3, "task_status_changed"], [4, "submission_created"],
+        [5, "review_rejected"], [6, "submission_created"], [7, "review_accepted"], [8, "member_closed"],
+      ])
+      assert.deepEqual(events[2]?.payload, { type: "task_status_changed", fromStatus: "todo", toStatus: "in_progress",
+        assigneeId: consoleMember.sessionId })
+      assert.equal(events[2]?.actorId, consoleMember.sessionId)
+      assert.equal(events[2]?.targetId, consoleMember.sessionId)
+      assert.equal(events[2]?.issueId, assignment)
+      assert.ok(!JSON.stringify(events).includes("私有正文"))
+      assert.deepEqual(new TeamStore(path).listConsoleEvents(consoleRouter).events, [...events].reverse())
+      assert.deepEqual(store.listConsoleEvents(consoleRouter, { issueId: assignment }).events.map(({ type }) => type), [
+        "review_accepted", "submission_created", "review_rejected", "submission_created", "task_status_changed", "task_created",
+      ])
+      assert.deepEqual(store.listConsoleEvents(consoleRouter, { issueId: events[3]!.issueId! }).events.map(({ type }) => type),
+        ["submission_created"])
+
+      const acceptedRouter = router("console-accepted")
+      const acceptedMember = member(acceptedRouter, "验收成员")
+      const acceptedTaskId = store.publishIssue(acceptedRouter, { type: "task", title: "首次通过", content: "任务正文" }).id
+      store.updateTaskStatus(acceptedMember, acceptedTaskId, "in_progress")
+      const acceptedSubmissionId = store.createIssueResult(acceptedMember, {
+        type: "submission", taskId: acceptedTaskId, title: "交付", content: "交付正文",
+      }).id
+      store.createIssueResult(acceptedRouter, {
+        type: "acceptance", taskId: acceptedTaskId, submissionId: acceptedSubmissionId, title: "通过", content: "验收正文",
+      })
+      const acceptedEvents = store.listConsoleEvents(acceptedRouter, { issueId: acceptedTaskId })
+      assert.equal(acceptedEvents.totalCount, 4)
+      assert.deepEqual(acceptedEvents.events.map(({ type }) => type),
+        ["review_accepted", "submission_created", "task_status_changed", "task_created"])
+      const firstAcceptedPage = store.listConsoleEvents(acceptedRouter, { issueId: acceptedTaskId, pageSize: 2 })
+      const secondAcceptedPage = store.listConsoleEvents(acceptedRouter, { issueId: acceptedTaskId, page: 2, pageSize: 2 })
+      assert.equal(firstAcceptedPage.totalPages, 2)
+      assert.deepEqual([...firstAcceptedPage.events, ...secondAcceptedPage.events], acceptedEvents.events)
+      assert.throws(() => member(consoleRouter, "控制台成员"), /已存在/)
+      withSessionDatabase(path, (db) => db.exec(`CREATE TRIGGER console_event_test_failure
+        BEFORE INSERT ON team_events WHEN NEW.type = 'notification_created'
+        BEGIN SELECT RAISE(ABORT, 'simulated event failure'); END`))
+      assert.throws(() => store.publishIssue(consoleRouter, { type: "notification", title: "失败", content: "失败", mentions: [] }),
+        /simulated event failure/)
+      assert.equal(store.getConsoleSnapshot(consoleRouter).issues.length, 5)
+      assert.equal(store.latestConsoleEventSeq(consoleRouter), 8)
+      withSessionDatabase(path, (db) => db.exec("DROP TRIGGER console_event_test_failure"))
+      for (const trigger of ["user", "directed_wakeup", "polling"] as const) {
+        assert.ok(store.transitionStatus(consoleRouter, "idle", { status: "running" }, undefined, trigger))
+        assert.ok(store.transitionStatus(consoleRouter, "running", { status: "idle" }))
+        assert.deepEqual(store.listConsoleEvents(consoleRouter, { pageSize: 2 }).events.map(({ payload }) => payload), [
+          { type: "session_idle", role: "router" }, { type: "session_started", role: "router", trigger },
+        ])
+      }
+      store.transitionStatus(consoleRouter, "idle", { status: "interrupted", reason: "运行异常", turn: 2 })
+      store.transitionStatus(consoleRouter, "interrupted", { status: "idle" })
+      store.transitionStatus(consoleRouter, "idle", { status: "running" })
+      assert.equal(await store.settleOnStartup(async () => 3), 1)
+      assert.deepEqual(store.listConsoleEvents(consoleRouter, { pageSize: 4 }).events.map(({ payload }) => payload), [
+        { type: "session_interrupted", role: "router", reason: "应用在 Team 会话运行期间退出", turn: 3, source: "startup_settlement" },
+        { type: "session_started", role: "router", trigger: "user" }, { type: "session_recovered", role: "router" },
+        { type: "session_interrupted", role: "router", reason: "运行异常", turn: 2, source: "runtime" },
+      ])
+
+      // TC-05: SQL filtering, bounded snapshots and strict offset paging.
+      const paging = router("paging")
+      const recipient = member(paging, "分页成员")
+      for (let index = 0; index < 54; index++) {
+        store.publishIssue(paging, { type: "notification", title: "分页", content: "正文", mentions: [] })
+      }
+      const consoleSnapshot = store.getConsoleSnapshot(paging)
+      assert.equal(consoleSnapshot.totalEventCount, 55)
+      assert.deepEqual(consoleSnapshot.overviewEvents.map(({ seq }) => seq), [55, 54, 53, 52, 51])
+      assert.equal(consoleSnapshot.members[0]?.unreadCount, 54)
+      for (const page of [1, 2, 3]) {
+        const result = store.listConsoleEvents(paging, { page })
+        assert.equal(result.totalPages, 3)
+        assert.deepEqual(result.events.map(({ seq }) => seq),
+          Array.from({ length: page === 3 ? 15 : 20 }, (_, index) => 55 - (page - 1) * 20 - index))
+      }
+      assert.equal(store.listConsoleEvents(paging, { category: "collaboration" }).totalCount, 54)
+      assert.equal(store.listConsoleEvents(paging, { participantId: recipient.sessionId, category: "dispatch" }).totalCount, 1)
+      assert.equal(store.listConsoleEvents(paging, { issueId: 0, participantId: paging.routerId }).events[0]?.seq, 2)
+      for (const pageSize of [0, 51]) assert.throws(() => store.listConsoleEvents(paging, { pageSize }), TypeError)
+    }
+
     const archiveRouter = router("archive")
     const archiveMember = member(archiveRouter, "归档成员")
     const secondMember = member(archiveRouter, "第二成员")
@@ -429,10 +540,12 @@ async function main(): Promise<void> {
     }
     const latest = store.createIssueResult(b7, { ...TEXT, type: "submission", taskId: managed }).id
     const atLimit = snapshot(r7)
+    const beforeThirdRejection = store.latestConsoleEventSeq(r7)
     assert.throws(() => store.createIssueResult(m7, { ...TEXT, type: "rejection", taskId: managed, submissionId: latest }),
       /^TeamStoreError: 打回次数达到上限，请向router反馈异常$/)
     assert.throws(() => store.createIssueResult(m7, { ...TEXT, type: "acceptance", taskId: managed, submissionId: firstSubmission }), /失效/)
     assert.deepEqual(snapshot(r7), atLimit)
+    assert.equal(store.latestConsoleEventSeq(r7), beforeThirdRejection)
     assert.equal(task(store, m7, managed).rejectionCount, 2)
     assert.equal(task(store, m7, managed).activeSubmissionId, latest)
     assert.throws(() => store.manageTask(r7, managed, { action: "reassign", assignee: "A" }), /新负责人/)

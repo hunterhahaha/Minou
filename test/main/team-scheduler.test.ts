@@ -32,8 +32,8 @@ async function main(): Promise<void> {
   let repairCount = 0
   mode.connect({
     kick() {}, async restore() {}, async shutdown() {},
-    wake(identity) {
-      if (mode.acquire(identity, true)) wakes.push(identity.sessionId)
+    wake(identity, trigger) {
+      if (mode.acquire(identity, true, trigger)) wakes.push(identity.sessionId)
     },
     repairTeamSession(identity, signal) {
       repairCount++
@@ -46,9 +46,11 @@ async function main(): Promise<void> {
     await writeFile(config, JSON.stringify({ version: 2, mcpServers: [], runtime: { userMessageMode: "queue" } }))
     const router = mode.router("default", "router-test", settings.sandboxMode)
     const crash = mode.router("default", "crashed-router", settings.sandboxMode)
+    const startedWithoutLog = mode.router("default", "started-without-log", settings.sandboxMode)
     withSessionDatabase(database, (db) => sessionTransaction(db, () => {
       insertTeamWorkspace(db, router, "idle")
-      insertTeamWorkspace(db, crash)
+      insertTeamWorkspace(db, crash, "idle")
+      insertTeamWorkspace(db, startedWithoutLog)
     }))
     let failWrite = false
     const commit: CommitTeamToolResult = async () => {
@@ -72,6 +74,9 @@ async function main(): Promise<void> {
     assert.equal(mode.acquire(bob), true)
     await mode.restore()
     assert.equal(mode.store.identity(crash.projectId, crash.sessionId), undefined)
+    assert.equal(mode.store.status(startedWithoutLog), "interrupted")
+    assert.deepEqual(mode.store.listConsoleEvents(startedWithoutLog).events.map(({ type }) => type),
+      ["session_interrupted", "session_started"])
     assert.equal(mode.isInterrupted(bob), true)
     assert.deepEqual(mode.readConfig(), { pollingInterval: 60 })
     assert.equal(tools(router).estimateTokens, estimateLocalTokens)
@@ -143,6 +148,10 @@ async function main(): Promise<void> {
     assert.equal(wakes.length, baseline)
     mock.timers.tick(1)
     assert.deepEqual(wakes.slice(baseline).sort(), [alice.sessionId, router.sessionId].sort())
+    for (const awake of [alice, router]) {
+      const { payload } = mode.store.listConsoleEvents(router, { participantId: awake.sessionId, pageSize: 1 }).events[0]!
+      assert.deepEqual(payload, { type: "session_started", role: awake.role, trigger: "polling" })
+    }
     assert.equal(mode.store.hasUnread(bob), true)
     assert.ok(read(router))
     mode.settled(router)

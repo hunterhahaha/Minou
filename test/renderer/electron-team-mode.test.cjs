@@ -11,7 +11,7 @@ const { startElectronApp } = require("../../dist/src/main/index.js")
 const { saveModel, saveProvider } = require("../../dist/src/main/provider-store.js")
 const { SessionRuntimeGlobal } = require("../../dist/src/main/session-runtime-global.js")
 const { registerWindowIpcHandlers } = require("../../dist/src/main/window-ipc.js")
-const { SESSION_IPC_CHANNELS, STARTUP_DATA_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS } = require("../../dist/src/preload/session-api.js")
+const { SESSION_IPC_CHANNELS, STARTUP_DATA_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS, TEAM_CONSOLE_CHANNELS } = require("../../dist/src/preload/session-api.js")
 const { SessionRuntime } = require("../../dist/runtime/agent/src/session-runtime.js")
 const { TeamStore, teamSessionDirectory } = require("../../dist/runtime/session/src/team-store.js")
 const { ToolRegistry, RenderRegistry } = require("../../dist/runtime/tools/src/tool-registry.js")
@@ -37,6 +37,12 @@ const evaluate = (code) => window.webContents.executeJavaScript(code)
 const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
 const clickText = (selector, text) => evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})]
   .find((node) => node.textContent.trim() === ${JSON.stringify(text)}).click()`)
+/** Opens the Router console and waits for its members section. */
+async function openMembers() {
+  await click('.panel-header [aria-label="团队控制台"]')
+  await until("控制台加载", () => evaluate("!!document.querySelector('.team-console-nav')"))
+  await click('.team-console-nav [aria-label="成员"]')
+}
 const draftKind = (kind) => evaluate(`(() => {
   if (document.querySelector('.workspace-mode') || document.querySelector('.composer-context-mode')) return false
   const expected = ${JSON.stringify(kind)} === 'work' ? '团队对话' : '标准对话'
@@ -50,7 +56,7 @@ const draftKind = (kind) => evaluate(`(() => {
 })()`)
 const sessionKind = (kind) => evaluate(`(() => {
   if (!document.querySelector('.chat-page')) return false
-  const hasMembers = Boolean(document.querySelector('.panel-header [aria-label="团队成员"]'))
+  const hasMembers = Boolean(document.querySelector('.panel-header [aria-label="团队控制台"]'))
   return ${JSON.stringify(kind)} === 'router' ? hasMembers : !hasMembers
 })()`)
 const selectDefaultCreate = async (selector, kind) => {
@@ -82,7 +88,7 @@ async function send(projectId, kind, checkStreaming) {
   return sessionId
 }
 
-/** 确认已移除切换器与底边线，页头独立于主面板上方且控件互不遮挡、顶栏保持简洁。 */
+/** 确认已移除切换器与底边线，页头位于聊天内容上方且控件互不遮挡、顶栏保持简洁。 */
 async function assertCleanHeader() {
   const diagnostic = await evaluate(`(() => {
     if (document.querySelector('.workspace-mode')) return { ok: false, reason: 'workspace-mode present' }
@@ -95,8 +101,10 @@ async function assertCleanHeader() {
       return { ok: true }
     }
     if (!header) return { ok: false, reason: 'missing header' }
-    if (panel.contains(header) || header.getBoundingClientRect().bottom > panel.getBoundingClientRect().top + 0.5) {
-      return { ok: false, reason: 'header not separated above main-panel' }
+    const body = document.querySelector('.chat-browser-chat:not([hidden]) .chat-page') ||
+      document.querySelector('.chat-browser-pane:not([hidden]) .chat-browser-tabs')
+    if (!body || !panel.contains(header) || header.getBoundingClientRect().bottom > body.getBoundingClientRect().top + 0.5) {
+      return { ok: false, reason: 'header overlaps the chat content' }
     }
     if (getComputedStyle(header).borderBottomWidth !== '0px') return { ok: false, reason: 'header border: ' + getComputedStyle(header).borderBottomWidth }
     const items = [...document.querySelectorAll('.panel-header-context, .panel-header-actions, .panel-header-actions button, .browser-toggle')]
@@ -136,12 +144,12 @@ async function assertMemberRecovery({ projectMember, projectChat, store, databas
   const { projectId, routerId, sessionId } = projectMember
   const recoverArgs = [projectId, routerId, sessionId]
   const openDialog = async () => {
-    await click('[aria-label="团队成员"]')
+    await openMembers()
     await until("中断成员恢复按钮", () => evaluate("!!document.querySelector('.team-member-recover')"))
     assert.deepEqual(await evaluate(`(() => {
       const row = document.querySelector('.team-member-row')
       const status = row.querySelector('[data-status]')
-      return [row.querySelector('.team-member-open').textContent, row.querySelector('.team-member-info p').textContent,
+      return [row.querySelector('.team-member-info h3').textContent, row.querySelector('.team-member-info p').textContent,
         status.dataset.status, status.textContent, row.querySelector('.team-member-recover').getAttribute('aria-label')]
     })()`), [memberName, memberDescription, "interrupted", "异常中断", `恢复成员 ${memberName}`])
   }
@@ -189,7 +197,7 @@ async function assertMemberRecovery({ projectMember, projectChat, store, databas
     releaseRepair()
     SessionRuntime.prototype.repairSession = originalRepair
   }
-  await click('[aria-label="关闭团队成员"]')
+  await click('[aria-label="关闭 团队控制台"]')
 
   assert.equal(store.transitionStatus(projectMember, "idle", { status: "interrupted", reason: "日志损坏夹具" }), true)
   const logPath = join(teamSessionDirectory(join(dirname(databasePath), "sessions"), projectMember), "events.jsonl")
@@ -210,7 +218,7 @@ async function assertMemberRecovery({ projectMember, projectChat, store, databas
     window.setContentSize(480, 680)
     try {
       await until("窄窗恢复错误与操作完整可见", () => evaluate(`(() => {
-        const dialog = document.querySelector('[aria-labelledby="team-members-title"]')
+        const dialog = document.querySelector('.team-console')
         const error = dialog.querySelector('[role=alert]')
         const action = dialog.querySelector('.team-member-recover')
         return innerWidth === 480 && error.scrollWidth <= error.clientWidth + 1 &&
@@ -218,7 +226,7 @@ async function assertMemberRecovery({ projectMember, projectChat, store, databas
       })()`))
       await capture("team-member-recovery-error")
     } finally { window.setContentSize(...originalSize) }
-    await click('[aria-label="关闭团队成员"]')
+    await click('[aria-label="关闭 团队控制台"]')
   } finally {
     await writeFile(logPath, logText)
   }
@@ -244,7 +252,7 @@ async function assertMemberRecovery({ projectMember, projectChat, store, databas
   await until("隔离场景 Router 已完成", () => store.status(otherIdentity) === "idle")
 }
 
-async function main() {
+async function main(verifyConsole) {
   profile = await mkdtemp(join(tmpdir(), "minou-electron-team-"))
   app.setPath("userData", join(profile, "electron"))
   const { paths, config } = await initializeConfigFilesSnapshot(profile)
@@ -321,6 +329,10 @@ async function main() {
     },
   })
   let rejectFirstTeamStart = true
+  const consoleCalls = { snapshots: 0, events: [], subscribe: 0, unsubscribe: 0 }
+  let failSnapshot = false
+  let holdSnapshot
+  let clampNextPage = false
   const trusted = createTrustedIpcMain(ipcMain, (event) => event.sender === window?.webContents && event.senderFrame === window.webContents.mainFrame)
   registerWindowIpcHandlers(trusted, BrowserWindow)
   let loaded
@@ -332,11 +344,35 @@ async function main() {
           rejectFirstTeamStart = false
           throw new Error("预期的首发失败")
         }
-        if (channel === TEAM_SESSION_CHANNELS.list && memberListOverride) {
+        if (channel === TEAM_CONSOLE_CHANNELS.snapshot) {
+          consoleCalls.snapshots++
+          if (holdSnapshot) {
+            const hold = holdSnapshot
+            holdSnapshot = undefined
+            const result = await handler(event, ...args)
+            await hold()
+            return result
+          }
+          if (failSnapshot) {
+            failSnapshot = false
+            throw new Error("控制台刷新夹具错误")
+          }
+        }
+        if (channel === TEAM_CONSOLE_CHANNELS.events) {
+          consoleCalls.events.push(args[2])
+          if (clampNextPage) {
+            clampNextPage = false
+            const result = await handler(event, ...args)
+            return { ...result, totalPages: 1, totalCount: 1, events: [] }
+          }
+        }
+        if (channel === TEAM_CONSOLE_CHANNELS.subscribe) consoleCalls.subscribe++
+        if (channel === TEAM_CONSOLE_CHANNELS.unsubscribe) consoleCalls.unsubscribe++
+        if (channel === TEAM_CONSOLE_CHANNELS.snapshot && memberListOverride) {
           const override = memberListOverride
           memberListOverride = undefined
           if (override === "error") throw new Error("成员列表夹具错误")
-          return []
+          return { ...(await handler(event, ...args)), members: [] }
         }
         if (channel === TEAM_SESSION_CHANNELS.recover) recoveryRequests.push(args)
         if ([STARTUP_DATA_IPC_CHANNELS.listProjects, STARTUP_DATA_IPC_CHANNELS.listDefaultSessions].includes(channel)) indexQueries++
@@ -391,6 +427,7 @@ async function main() {
   await click(".browser-toggle")
   await until("聊天与浏览器分栏", () => evaluate("!!document.querySelector('.chat-browser-divider')"))
   await assertCleanHeader()
+  assert.ok(await evaluate("!!document.querySelector('.chat-browser-address') && !document.querySelector('.team-console')"))
   await click(".browser-toggle")
   await selectDefaultCreate(".new-team-chat", "work")
   assert.equal(await editorText(), "独立工作，创建成员")
@@ -399,8 +436,8 @@ async function main() {
   await until("首发失败提示", () => evaluate("document.querySelector('.chat-error')?.textContent.includes('预期的首发失败')"))
   assert.equal(await editorText(), "独立工作，创建成员")
   const databasePath = join(paths.rootDir, "session-runtime.sqlite")
-  const durableEvents = (sessionId) => {
-    const identity = new TeamStore(databasePath).identity("default", sessionId)
+  const durableEvents = (sessionId, projectId = "default") => {
+    const identity = new TeamStore(databasePath).identity(projectId, sessionId)
     assert.ok(identity)
     const text = readFileSync(join(teamSessionDirectory(join(paths.rootDir, "sessions"), identity), "events.jsonl"), "utf8")
     const rows = text.trimEnd().split("\n").map((line) => JSON.parse(line))
@@ -421,13 +458,27 @@ async function main() {
     await until("成员首次定向通知 Turn 执行完成", () => {
       const identity = findMember(routerId)
       return identity && store.status(identity) === "idle" &&
-        durableEvents(identity.sessionId).some(({ type }) => type === "turn/end")
+        durableEvents(identity.sessionId, identity.projectId).some(({ type }) => type === "turn/end")
     })
   }
   await waitForInitialMemberTurn(router)
+  await click('[aria-label="展开内置浏览器"]')
+  await until("Router 默认打开控制台", () => evaluate("!!document.querySelector('.team-console-nav')"))
+  await click('.panel-header [aria-label="团队控制台"]')
+  assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab-item button[title=团队控制台]').length"), 1)
+  await click('[aria-label="关闭 团队控制台"]')
   assert.deepEqual(new Set((await evaluate("window.minou.listDefaultSessions()")).map((session) => session.sessionId)), new Set([chat, router]))
 
   const member = findMember(router)
+  if (verifyConsole) {
+    await click(".sidebar-toggle")
+    await verifyConsole({ window, evaluate, click, clickText, until, store, projectMember: member, consoleCalls,
+      rejectNextSnapshot: () => { failSnapshot = true },
+      holdNextSnapshot: (hold) => { holdSnapshot = hold },
+      clampNextEventsPage: () => { clampNextPage = true } })
+    assert.deepEqual(failures, [])
+    return
+  }
   const memberUpdates = () => delivered.filter((update) => update.sessionId === member.sessionId)
   const deltaCount = (updates) => updates.flatMap((update) => update.streamEvents ?? [])
     .filter((event) => event.type === "assistant/block_delta").length
@@ -436,9 +487,9 @@ async function main() {
   const hasMemberPage = () => evaluate("!!document.querySelector(" + JSON.stringify(memberPage) + ")")
   const memberHas = (label) => evaluate("document.querySelector(" + JSON.stringify(memberPage) + ")?.textContent.includes(" + JSON.stringify(label) + ")")
   const listMembers = async () => {
-    await evaluate("(() => { const entry = document.querySelector('[aria-label=团队成员]'); entry.focus(); entry.click() })()")
+    await openMembers()
     await until("成员选择按钮", () => evaluate("!!document.querySelector('.team-member-open')"))
-    assert.equal(await evaluate("document.querySelector('.team-member-open').textContent"), member.name)
+    assert.equal(await evaluate("document.querySelector('.team-member-info h3').textContent"), member.name)
     assert.equal(await evaluate("document.querySelector('.team-member-open').title"), member.name)
   }
   const openMember = async () => {
@@ -468,8 +519,8 @@ async function main() {
     ({ type, block }) => type === "assistant/block_end" && block.type === "text" && block.text === "**离线成员任务**" + "流".repeat(200)))
   await listMembers()
   assert.equal(memberUpdates().length, 0)
-  await evaluate("document.querySelector('[aria-labelledby=team-members-title]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
-  await until("Escape 关闭成员列表并恢复焦点", () => evaluate("document.activeElement?.getAttribute('aria-label') === '团队成员'"))
+  await click('[aria-label="关闭 团队控制台"]')
+  await until("关闭控制台释放成员卡", () => evaluate("!document.querySelector('.team-console')"))
 
   await runMember("首屏交错")
   gatedMembers.get("首屏交错")()
@@ -499,7 +550,7 @@ async function main() {
 
   await runMember("后台缓存")
   // Count React DOM prop commits on the existing Router record and Markdown nodes.
-  // First verify the counters advance on a deliberate workspace render.
+  // Verify both hooks directly. A layout-only update may skip memoized transcript nodes.
   await evaluate(`(() => {
     window.routerRenders = { transcript: 0, markdown: 0 }
     const track = (node, counter) => {
@@ -510,6 +561,7 @@ async function main() {
         get: () => props,
         set: (value) => { props = value; window.routerRenders[counter]++ },
       })
+      node[key] = props
     }
     track(document.querySelector(".chat-browser-chat .chat-page"), "transcript")
     for (const node of document.querySelectorAll(".chat-browser-chat .markdown-content")) track(node, "markdown")
@@ -697,13 +749,15 @@ async function main() {
   await until("深色窄窗", () => evaluate("innerWidth === 420 && document.documentElement.dataset.theme === 'dark'"))
   await capture("team-mode-router-dark-narrow")
   memberListOverride = "empty"
-  await click('[aria-label="团队成员"]')
-  await until("成员列表为空", () => evaluate("document.querySelector('[aria-labelledby=team-members-title]')?.textContent.includes('当前团队暂无成员')"))
-  await click('[aria-label="关闭团队成员"]')
+  await openMembers()
+  await until("成员列表为空", () => evaluate("document.querySelector('.team-console')?.textContent.includes('当前团队暂无成员')"))
+  await click('[aria-label="关闭 团队控制台"]')
   memberListOverride = "error"
-  await click('[aria-label="团队成员"]')
-  await until("成员查询失败提供重试", () => evaluate("[...document.querySelectorAll('[aria-labelledby=team-members-title] button')].some((node) => node.textContent === '重试')"))
-  await clickText('[aria-labelledby=team-members-title] button', "重试")
+  await click('[aria-label="团队控制台"]')
+  await until("成员查询失败提供重试", () => evaluate("[...document.querySelectorAll('.team-console button')].some((node) => node.textContent === '重试')"))
+  await clickText('.team-console button', "重试")
+  await until("控制台重试成功", () => evaluate("!!document.querySelector('.team-console-nav')"))
+  await click('.team-console-nav [aria-label="成员"]')
   await until("窄窗成员列表", () => evaluate("!!document.querySelector('.team-member-open')"))
   await click(".team-member-open")
   await until("窄窗成员记录可见", () => evaluate("!!document.querySelector('.chat-browser-pane .chat-page .final-answer')"))
@@ -711,11 +765,11 @@ async function main() {
   await writeFile(join(process.cwd(), "dist", "team-member-dark-narrow.png"), (await window.webContents.capturePage()).toPNG())
   await click(".chat-browser-chat-tab")
   await until("窄窗切回聊天卸载成员页", () => evaluate("!document.querySelector('.chat-browser-pane .chat-page')"))
-  await click('[aria-label="团队成员"]')
+  await openMembers()
   await until("窄窗再次显示成员列表", () => evaluate("!!document.querySelector('.team-member-open')"))
   await click(".team-member-open")
   await until("窄窗从聊天重开原成员标签", () => evaluate("!!document.querySelector('.chat-browser-pane .chat-page .final-answer')"))
-  assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab-item button[title]:not(.chat-browser-chat-tab)').length"), 1)
+  assert.equal(await evaluate("document.querySelectorAll('.chat-browser-tab-item button[title]:not([title=团队控制台]):not(.chat-browser-chat-tab)').length"), 1)
   window.setContentSize(1200, 820)
   await until("成员恢复截图使用宽窗", () => evaluate("innerWidth >= 900"))
   await assertMemberRecovery({ projectMember, projectChat, store, databasePath, recoveryRequests })
@@ -723,16 +777,21 @@ async function main() {
   console.log("electron-team-mode: 模式、真实首发、成员流与历史、订阅与索引隔离、草稿、轮询设置和成员恢复通过")
 }
 
-const watchdog = setTimeout(() => { console.error("Team Mode Electron 夹具超过 60 秒"); app.exit(1) }, 60_000)
-void main().catch((error) => { console.error(error); failed = true }).finally(async () => {
-  try {
-    if (window && !window.isDestroyed()) window.destroy()
-    if (profile) {
-      assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep))
-      await rm(profile, { recursive: true, force: true })
-    }
-  } catch (error) {
-    if (process.platform === "win32" && ["EPERM", "EBUSY"].includes(error.code)) console.warn("Electron 临时目录仍被占用")
-    else { console.error(error); failed = true }
-  } finally { clearTimeout(watchdog); app.exit(failed ? 1 : 0) }
-})
+/** Runs the real Electron fixture, optionally adding console-focused checks. */
+function run(verifyConsole) {
+  const watchdog = setTimeout(() => { console.error("Team Mode Electron 夹具超过 60 秒"); app.exit(1) }, 60_000)
+  void main(verifyConsole).catch((error) => { console.error(error); failed = true }).finally(async () => {
+    try {
+      if (window && !window.isDestroyed()) window.destroy()
+      if (profile) {
+        assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep))
+        await rm(profile, { recursive: true, force: true })
+      }
+    } catch (error) {
+      if (process.platform === "win32" && ["EPERM", "EBUSY"].includes(error.code)) console.warn("Electron 临时目录仍被占用")
+      else { console.error(error); failed = true }
+    } finally { clearTimeout(watchdog); app.exit(failed ? 1 : 0) }
+  })
+}
+module.exports = { run }
+if (!module.parent?.filename.endsWith("electron-team-console.test.cjs")) run()

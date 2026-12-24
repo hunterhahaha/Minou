@@ -244,3 +244,153 @@ export function isTeamMemberName(value: unknown): value is string {
   return name.length > 0 && name.toLowerCase() !== "router" &&
     !name.endsWith(".") && !/[\\/:*?"<>|\u0000-\u001f\u007f]/u.test(name)
 }
+
+/** 取得运行资格的调度来源。 */
+export type TeamSessionStartTrigger= "user" | "directed_wakeup" | "polling"
+
+/** 控制台时间线的筛选类别。 */
+export type TeamEventCategory = "all" | "collaboration" | "dispatch"
+
+/** 与事件类型对应的轻量持久元数据。 */
+export type TeamEventPayload =
+  | { type: "member_created"; name: string; description: string; backfilledUnreadCount: number }
+  | { type: "member_closed"; name: string; previousStatus: "idle" | "interrupted" }
+  | { type: "task_created"; title: string; priority: TaskPriority; assigneeId: string | null; directedRecipientIds: string[] }
+  | { type: "notification_created"; title: string; mentionIds: string[]; broadcast: boolean; deliveredCount: number }
+  | { type: "submission_created"; taskId: number; title: string; recipientId: string }
+  | { type: "review_accepted"; taskId: number; submissionId: number; title: string; recipientId: string }
+  | { type: "review_rejected"; taskId: number; submissionId: number; title: string; recipientId: string; rejectionCount: 1 | 2 }
+  | { type: "task_status_changed"; fromStatus: TaskStatus; toStatus: TaskStatus; assigneeId: string | null }
+  | { type: "task_reassigned"; fromAssigneeId: string | null; toAssigneeId: string | null }
+  | { type: "session_started"; role: "router" | "member"; trigger: TeamSessionStartTrigger }
+  | { type: "session_idle"; role: "router" | "member" }
+  | { type: "session_interrupted"; role: "router" | "member"; reason: string; turn?: number; source: "runtime" | "startup_settlement" }
+  | { type: "session_recovered"; role: "router" | "member" }
+
+/** 包含显示名称的 Workspace 历史事件。 */
+export interface TeamEventRecord {
+  workspaceId: string
+  seq: number
+  createdAt: number
+  type: TeamEventPayload["type"]
+  actorId: string | null
+  actorName: string | null
+  targetId: string | null
+  targetName: string | null
+  issueId: number | null
+  payload: TeamEventPayload
+}
+
+/** 按 Workspace 查询一页事件的条件。 */
+export interface TeamConsoleEventsQuery {
+  /** 从 1 开始的页码，默认 1（按 seq 降序，第 1 页为最新事件）。 */
+  page?: number
+  /** 每页条数，整数 1..50，默认 20。 */
+  pageSize?: number
+  /** 事件分组筛选：all（默认）/ collaboration（7 类 Issue 事件）/ dispatch（成员与调度 6 类事件）。 */
+  category?: TeamEventCategory
+  /** 按参与者筛选（匹配 actor_id 或 target_id，支持 Router 或成员 sessionId）。 */
+  participantId?: string
+  /** 按单个 Issue 编号筛选（用于 Issue 详情抽屉）。 */
+  issueId?: number
+}
+
+/** 按序号倒序查询得到的一页事件。 */
+export interface TeamConsoleEventPage {
+  events: TeamEventRecord[]
+  page: number
+  pageSize: number
+  totalCount: number
+  totalPages: number
+  latestEventSeq: number
+}
+
+/** 控制台成员状态及未读任务摘要。 */
+export interface TeamConsoleMember{
+  sessionId: string
+  name: string
+  description: string
+  identityPrompt: string
+  status: TeamStatus
+  sandboxMode: SandboxMode
+  initialModel: ModelRef
+  unreadCount: number
+  inProgressTaskIds: number[]
+  interruption?: TeamInterruption
+}
+
+/** 控制台可读取的完整 Issue 和关联字段。 */
+export interface TeamConsoleIssue {
+  id: number
+  type: TeamIssueType
+  title: string
+  content: string
+  authorId: string
+  authorName: string
+  createdAt: number
+  // type === "task"
+  status?: TaskStatus
+  priority?: TaskPriority
+  assigneeId?: string | null
+  assigneeName?: string | null
+  updatedAt?: number
+  rejectionCount?: 0 | 1 | 2
+  latestSubmissionId?: number | null
+  activeSubmissionId?: number | null
+  // type === "notification"
+  mentionIds?: string[]
+  mentionNames?: string[]
+  // type === "submission" | "rejection" | "acceptance"
+  taskId?: number
+  recipientId?: string
+  recipientName?: string
+  submissionId?: number
+}
+
+/** Workspace 当前状态和最多五条最近事件。 */
+export interface TeamConsoleSnapshot {
+  workspaceId: string
+  projectId: string
+  routerId: string
+  routerStatus: Exclude<TeamStatus, "closed">
+  routerSandboxMode: SandboxMode
+  routerUnreadCount: number
+  routerInterruption?: TeamInterruption
+  pollingInterval: number
+  members: TeamConsoleMember[]
+  issues: TeamConsoleIssue[]
+  totalEventCount: number
+  latestEventSeq: number
+  /** 仅用于「总览」视图的固定最近 5 条事件，严禁承载全量历史。 */
+  overviewEvents: TeamEventRecord[]
+}
+
+/** 通知订阅方重新读取 Workspace 的轻量消息。 */
+export interface TeamConsoleUpdate {
+  projectId: string
+  routerId: string
+  workspaceId: string
+  latestEventSeq: number
+}
+
+/**
+ * @param value Untrusted optional console query.
+ * @returns Validated pagination and filters.
+ * @throws TypeError On unknown keys or out-of-range parameters.
+ */
+export function requireTeamConsoleEventsQuery(value: unknown): TeamConsoleEventsQuery {
+  if (value === undefined) return {}
+  if (value === null || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some((key) => !["page", "pageSize", "category", "participantId", "issueId"].includes(key))) {
+    throw new TypeError("控制台事件查询无效")
+  }
+  const query = value as TeamConsoleEventsQuery
+  if ((query.page !== undefined && (!Number.isSafeInteger(query.page) || query.page < 1)) ||
+      (query.pageSize !== undefined && (!Number.isSafeInteger(query.pageSize) || query.pageSize < 1 || query.pageSize > 50)) ||
+      (query.category !== undefined && !["all", "collaboration", "dispatch"].includes(query.category)) ||
+      (query.participantId !== undefined && (typeof query.participantId !== "string" || !query.participantId.trim())) ||
+      (query.issueId !== undefined && (!Number.isSafeInteger(query.issueId) || query.issueId < 0))) {
+    throw new TypeError("控制台事件分页或筛选参数无效")
+  }
+  return query
+}

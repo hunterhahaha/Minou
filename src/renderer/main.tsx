@@ -41,7 +41,6 @@ import type {
   ProjectSummary,
   ProviderSummary,
   SessionSummary,
-  TeamMemberSummary,
 } from "../preload/session-api.ts"
 import type { ProjectCommandPermissionsRepairAction, ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import { preferredReasoningLevel } from "../../runtime/model/src/reasoning.ts"
@@ -58,112 +57,6 @@ import { ComposerModelPicker } from "./composer-model-picker.tsx"
 import { WindowControls } from "./window-controls.tsx"
 import productLogo from "../../resources/minou.png"
 import "./workspace.css"
-
-/** 成员列表使用持久调度状态对应的界面文案。 */
-const TEAM_MEMBER_STATUS = {
-  idle: "空闲", running: "忙中", closed: "关闭", interrupted: "异常中断",
-}
-
-/**
- * 按需查询 Router 的成员。弹窗关闭时释放查询视图和焦点边界。
- * @param props Router 身份和选择、关闭回调。
- * @returns 使用现有弹窗样式的成员列表。
- */
-function TeamMembersDialog({ projectId, routerId, onOpen, onClose }: {
-  projectId: string; routerId: string; onOpen(member: TeamMemberSummary): void; onClose(): void
-}) {
-  const dialog = useRef<HTMLElement>(null)
-  useDialogFocus(dialog)
-  const [attempt, setAttempt] = useState(0)
-  const [members, setMembers] = useState<LoadState<TeamMemberSummary[]>>({ status: "loading" })
-  const recoveries = useRef(new Set<string>())
-  const [recovering, setRecovering] = useState<ReadonlySet<string>>(new Set())
-  const [recoveryErrors, setRecoveryErrors] = useState<ReadonlyMap<string, string>>(new Map())
-  useEffect(() => {
-    let active = true
-    void window.minou.listTeamMembers(projectId, routerId).then(
-      (value) => { if (active) setMembers({ status: "ready", value }) },
-      () => { if (active) setMembers({ status: "error" }) },
-    )
-    return () => { active = false }
-  }, [projectId, routerId, attempt])
-
-  /**
-   * 请求恢复后读取宿主最新状态。请求失败时保留成员并允许重试。
-   * @param sessionId 本行成员的持久会话 ID。
-   * @param button 触发恢复的按钮，成功移除前用于交接焦点。
-   */
-  async function recover(sessionId: string, button: HTMLButtonElement): Promise<void> {
-    if (recoveries.current.has(sessionId)) return
-    recoveries.current.add(sessionId)
-    setRecovering(new Set(recoveries.current))
-    setRecoveryErrors((previous) => {
-      const next = new Map(previous)
-      next.delete(sessionId)
-      return next
-    })
-    try {
-      try {
-        await window.minou.recoverTeamMember(projectId, routerId, sessionId)
-      } catch (error) {
-        const reason = errorMessage(error).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "")
-        setRecoveryErrors((previous) => new Map(previous).set(sessionId, `恢复失败。${reason}`))
-        return
-      }
-      if (document.activeElement === button) button.closest("li")?.querySelector<HTMLButtonElement>(".team-member-open")?.focus()
-      const updated = (await window.minou.listTeamMembers(projectId, routerId)).find((member) => member.sessionId === sessionId)
-      if (updated) {
-        setMembers((previous) => previous.status === "ready"
-          ? { status: "ready", value: previous.value.map((member) => member.sessionId === sessionId ? updated : member) }
-          : previous)
-      } else {
-        setAttempt((value) => value + 1)
-      }
-    } catch {
-      setMembers({ status: "error" })
-    } finally {
-      recoveries.current.delete(sessionId)
-      setRecovering(new Set(recoveries.current))
-    }
-  }
-
-  return <div className="project-dialog-backdrop" role="presentation" onMouseDown={(event) => {
-    if (event.target === event.currentTarget) onClose()
-  }}>
-    <section className="project-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="team-members-title" tabIndex={-1}
-      onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose() } }}>
-      <div className="project-dialog-header">
-        <h2 id="team-members-title">团队成员</h2>
-        <button type="button" className="settings-icon-button" aria-label="关闭团队成员" onClick={onClose}><IconX size={17} /></button>
-      </div>
-      <DataStatus state={members} retry={() => {
-        setMembers({ status: "loading" })
-        setAttempt((value) => value + 1)
-      }} />
-      {members.status === "ready" && (members.value.length === 0 ? <p role="status">当前团队暂无成员。</p> :
-        <ul className="team-members-list">{members.value.map((member) => {
-          const busy = recovering.has(member.sessionId)
-          const error = recoveryErrors.get(member.sessionId)
-          return <li className="team-member-row" key={member.sessionId}>
-            <div className="team-member-info">
-              <button type="button" className="settings-secondary-button team-member-open" title={member.name}
-                onClick={() => onOpen(member)}>{member.name}</button>
-              <p>{member.description}</p>
-            </div>
-            <div className="team-member-actions">
-              <span role="status" data-status={member.status}>{TEAM_MEMBER_STATUS[member.status]}</span>
-              {member.status === "interrupted" && <button type="button" className="settings-secondary-button team-member-recover"
-                aria-disabled={busy} aria-busy={busy} aria-label={`恢复成员 ${member.name}`}
-                onClick={(event) => { void recover(member.sessionId, event.currentTarget) }}>
-                {busy ? "恢复中…" : "恢复成员"}
-              </button>}
-            </div>
-            {error && <p className="project-dialog-error team-member-recovery-error" role="alert">{error}</p>}
-          </li>
-        })}</ul>)}
-    </section>
-  </div>
-}
 
 /** 一项启动数据的加载、成功或失败状态。 */
 type LoadState<T> = { status: "loading" } | { status: "ready"; value: T } | { status: "error" }
@@ -477,7 +370,6 @@ function Workspace() {
     ? sessionsState.sessionViewsByKey[activeSessionKey]?.summary : undefined)
   const [, setBrowserVersion] = useState(0)
   const [teamSessions] = useState(() => new TeamSessionState(window.minou))
-  const [teamMembersRouter, setTeamMembersRouter] = useState<string | null>(null)
   useEffect(() => window.minou.onTeamSessionUpdate((update) => teamSessions.receive(update)), [teamSessions])
   useEffect(() => () => { sessionsState.dispose(); teamSessions.dispose() }, [sessionsState, teamSessions])
   const [browserTags] = useState(() => new TagManager(() => setBrowserVersion((version) => version + 1)))
@@ -1039,7 +931,14 @@ function Workspace() {
     : activeProject?.sessions ?? []
   // 新会话预览按模式区分，使用独立于会话 UUID 的标识。
   const browserOwner = workspaceRoute.page === "session" ? workspaceRoute.sessionId : draftMode === "work" ? "new-work" : "new-chat"
-  const teamMembersOpen = currentKind === "router" && teamMembersRouter === browserOwner
+  const openTeamConsole = () => {
+    browserTags.open(browserOwner, {
+      kind: "team-console", id: JSON.stringify(["team-console", groupId, browserOwner]), projectId: groupId, routerId: browserOwner,
+    })
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.chat-browser-tab-item[data-active="true"] > button')?.focus()
+    })
+  }
   const browserState = browserTags.get(browserOwner)
   const browserExpanded = browserState.narrowPanel === "browser"
   const browserToggleFocusTarget = useRef<boolean | null>(null)
@@ -1057,7 +956,8 @@ function Workspace() {
         browserToggleFocusTarget.current = !browserExpanded
       }
       if (!browserExpanded && browserState.activeTagId === null) {
-        browserTags.open(browserOwner, { kind: "blank", id: crypto.randomUUID() })
+        if (currentKind === "router") openTeamConsole()
+        else browserTags.open(browserOwner, { kind: "blank", id: crypto.randomUUID() })
         return
       }
       browserTags.set(browserOwner, { ...browserState, narrowPanel: browserExpanded ? "chat" : "browser" })
@@ -1391,7 +1291,7 @@ function Workspace() {
         <main className="main-panel">
           <BrowserWorkspace manager={browserTags} teamSessions={teamSessions} sessionId={browserOwner} projectId={groupId}
             projects={projects.status === "ready" ? projects.value : []} theme={theme}
-            obscured={teamMembersOpen || settingsDialogOpen || projectDialogOpen || searchOpen || openMenu !== null || sidebarMenu !== null || sidebarDialog !== null}
+            obscured={settingsDialogOpen || projectDialogOpen || searchOpen || openMenu !== null || sidebarMenu !== null || sidebarDialog !== null}
             collapseControl={browserExpanded && browserToggle}
             header={workspaceRoute.page === "session" && <header className="panel-header">
           <div className="panel-header-row">
@@ -1426,8 +1326,8 @@ function Workspace() {
             <div className="panel-header-actions">
               {permissionError && <button className="command-permissions-warning" type="button" aria-haspopup="dialog"
                 onClick={() => setDismissedPermissionError(undefined)}>权限表异常</button>}
-              {currentKind === "router" && <button className="settings-icon-button" type="button" aria-label="团队成员" title="团队成员"
-                aria-haspopup="dialog" onClick={() => setTeamMembersRouter(browserOwner)}><IconUsers size={17} aria-hidden="true" /></button>}
+              {currentKind === "router" && <button className="settings-icon-button" type="button" aria-label="团队控制台" title="团队控制台"
+                onClick={openTeamConsole}><IconUsers size={17} aria-hidden="true" /></button>}
               {!sidebarOpen && <>
                 <button className="settings-icon-button" type="button" aria-label="设置" title="设置 · Ctrl ," onClick={() => openSettingsDialog()}><IconAdjustmentsHorizontal size={17} stroke={1.6} aria-hidden="true" /></button>
                 <button className="settings-icon-button" type="button" aria-label={theme === "light" ? "切换深色外观" : "切换浅色外观"} title={theme === "light" ? "深色外观" : "浅色外观"} onClick={() => setAppearance((current) => ({ ...current, themeMode: theme === "light" ? "dark" : "light" }))}>{theme === "light" ? <IconMoon size={17} stroke={1.6} aria-hidden="true" /> : <IconSun size={17} stroke={1.6} aria-hidden="true" />}</button>
@@ -1556,23 +1456,13 @@ function Workspace() {
     </div>
     {openMenu !== null && <div className="menu-backdrop" role="presentation" onClick={() => setOpenMenu(null)} />}
     {permissionError && permissionDialogOpen && !settingsDialogOpen && !projectDialogOpen && !sidebarDialog &&
-      !teamMembersOpen && !searchOpen && <CommandPermissionsDialog key={permissionErrorKey} status={permissionError}
+      !searchOpen && <CommandPermissionsDialog key={permissionErrorKey} status={permissionError}
       onRepaired={next => {
         setPermissionStatus(next)
         if (next.status === "ready") setDismissedPermissionError(undefined)
       }}
       onClose={() => setDismissedPermissionError(permissionErrorKey)} />}
     {searchOpen && <WorkspaceSearch projects={projects.status === "ready" ? projects.value : []} sessions={defaultSessions.status === "ready" ? defaultSessions.value : []} status={projects.status === "error" || defaultSessions.status === "error" ? "部分摘要加载失败，可在侧栏重试；下方显示已加载结果。" : projects.status === "loading" || defaultSessions.status === "loading" ? "正在加载更多摘要…" : undefined} onClose={() => setSearchOpen(false)} onProject={navigateToNewChat} onSession={navigateToSession} />}
-    {teamMembersOpen && <TeamMembersDialog key={browserOwner} projectId={groupId} routerId={browserOwner}
-      onClose={() => setTeamMembersRouter(null)} onOpen={(member) => {
-        const target = { projectId: groupId, routerId: browserOwner, sessionId: member.sessionId, name: member.name }
-        browserTags.open(browserOwner, { kind: "team-session", id: JSON.stringify(["team-session", groupId, member.sessionId]), target })
-        teamSessions.open(target)
-        setTeamMembersRouter(null)
-        requestAnimationFrame(() => {
-          document.querySelector<HTMLElement>('.chat-browser-pane .chat-browser-tab-item[data-active="true"] > button')?.focus()
-        })
-      }} />}
     {sidebarMenu && createPortal(<>
       <div className="menu-backdrop sidebar-menu-backdrop" onPointerDown={() => setSidebarMenu(null)} />
       <div ref={sidebarMenuRef} className="selector-menu sidebar-action-menu" role="menu" aria-label="更多操作"

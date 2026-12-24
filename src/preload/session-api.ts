@@ -1,3 +1,5 @@
+import { requireTeamConsoleEventsQuery } from "../../runtime/session/src/team-issue-types.ts"
+import type { TeamConsoleSnapshot, TeamConsoleEventPage, TeamConsoleEventsQuery, TeamConsoleUpdate } from "../../runtime/session/src/team-issue-types.ts"
 /**
  * Renderer 可调用的 Session 入口与启动页面查询，以及 preload 与主进程之间的 IPC 契约。
  *
@@ -23,7 +25,7 @@ import { hasValidTeamDelivery, isDynamicMcpToolName, isMcpToolApprovalPayload, i
 import type { ProjectCommandPermissionsRepairAction, ProjectCommandPermissionsStatusSummary } from "../../runtime/tools/src/shell/project-permission-store.ts"
 import type { AppError } from "../../runtime/error/src/types.ts"
 import type { MCPConfig, MCPConnection } from "../../runtime/mcp/src/types.ts"
-import type { SandboxMode, SessionSettingsPatch } from "../../runtime/session/src/session-state.ts"
+import { SANDBOX_MODES, type SandboxMode, type SessionSettingsPatch } from "../../runtime/session/src/session-state.ts"
 import { isProjectId } from "../../runtime/session/src/project-id.ts"
 import type { TeamMemberSummary } from "../../runtime/session/src/team-store.ts"
 import { isTeamWakeupConfig, type TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
@@ -99,6 +101,15 @@ function requireWebSearchConfirmation(value: unknown): void {
 export const MINOU_PRELOAD_GLOBAL = "minou"
 
 /** 团队成员查询、恢复与独立更新通道。 */
+export const TEAM_CONSOLE_CHANNELS = {
+  snapshot: "minou:team:console-snapshot",
+  events: "minou:team:console-events",
+  subscribe: "minou:team:console-subscribe",
+  unsubscribe: "minou:team:console-unsubscribe",
+  update: "minou:team:console-update",
+} as const
+
+/** Existing member session channels. */
 export const TEAM_SESSION_CHANNELS = {
   list: "minou:team:list-members",
   recover: "minou:team:recover-member",
@@ -513,6 +524,16 @@ export interface MinouPreloadApi {
    * @throws Error 当团队不存在、查询失败或结果无效时拒绝。
    */
   listTeamMembers(projectId: string, routerId: string): Promise<TeamMemberSummary[]>
+  /** Reads the current Router Workspace projection. */
+  getTeamConsoleSnapshot(projectId: string, routerId: string): Promise<TeamConsoleSnapshot>
+  /** Reads one filtered page of persisted events. */
+  listTeamConsoleEvents(projectId: string, routerId: string, query?: TeamConsoleEventsQuery): Promise<TeamConsoleEventPage>
+  /** Registers the calling window for Workspace updates. */
+  subscribeTeamConsole(projectId: string, routerId: string): Promise<void>
+  /** Removes the calling window's Workspace subscription. */
+  unsubscribeTeamConsole(projectId: string, routerId: string): Promise<void>
+  /** Registers a validated update listener and returns its cleanup. */
+  onTeamConsoleUpdate(listener: (update: TeamConsoleUpdate) => void): () => void
   /**
    * 由所属 Router 页面请求修复中断成员。
    * @param projectId Router 所属项目或 default。
@@ -1004,6 +1025,51 @@ export function createSessionApi(ipcRenderer: IpcRendererInvokePort): MinouPrelo
       const data = requireSessionData(await ipcRenderer.invoke(SESSION_IPC_CHANNELS.getSessionData, projectId, sessionId))
       if (data.projectId !== projectId || data.sessionId !== sessionId) throw new TypeError("历史结果属于其他对话")
       return data
+    },
+    /** @see MinouPreloadApi.getTeamConsoleSnapshot */
+    async getTeamConsoleSnapshot(projectId: string, routerId: string) {
+      requireConsoleTarget(projectId, routerId)
+      const value = await ipcRenderer.invoke(TEAM_CONSOLE_CHANNELS.snapshot, projectId, routerId)
+      if (!isConsoleSnapshot(value) || value.projectId !== projectId || value.routerId !== routerId) {
+        throw new TypeError("团队控制台快照无效")
+      }
+      return value
+    },
+    /** @see MinouPreloadApi.listTeamConsoleEvents */
+    async listTeamConsoleEvents(projectId: string, routerId: string, query?: TeamConsoleEventsQuery) {
+      requireConsoleTarget(projectId, routerId)
+      const validated = requireTeamConsoleEventsQuery(query)
+      const value = await ipcRenderer.invoke(TEAM_CONSOLE_CHANNELS.events, projectId, routerId, validated)
+      if (!isConsolePage(value) || value.page !== (validated.page ?? 1) || value.pageSize !== (validated.pageSize ?? 20)) {
+        throw new TypeError("团队控制台事件页无效")
+      }
+      return value
+    },
+    /** @see MinouPreloadApi.subscribeTeamConsole */
+    async subscribeTeamConsole(projectId: string, routerId: string) {
+      requireConsoleTarget(projectId, routerId)
+      if (await ipcRenderer.invoke(TEAM_CONSOLE_CHANNELS.subscribe, projectId, routerId) !== undefined) {
+        throw new TypeError("团队控制台订阅响应无效")
+      }
+    },
+    /** @see MinouPreloadApi.unsubscribeTeamConsole */
+    async unsubscribeTeamConsole(projectId: string, routerId: string) {
+      requireConsoleTarget(projectId, routerId)
+      if (await ipcRenderer.invoke(TEAM_CONSOLE_CHANNELS.unsubscribe, projectId, routerId) !== undefined) {
+        throw new TypeError("团队控制台取消订阅响应无效")
+      }
+    },
+    /** @see MinouPreloadApi.onTeamConsoleUpdate */
+    onTeamConsoleUpdate(listener: (update: TeamConsoleUpdate) => void) {
+      if (typeof listener !== "function" || !ipcRenderer.on || !ipcRenderer.removeListener) {
+        throw new TypeError("团队控制台更新监听器无效")
+      }
+      const receive = (_event: unknown, value: unknown) => {
+        if (!isConsoleUpdate(value)) throw new TypeError("团队控制台更新无效")
+        listener(value)
+      }
+      ipcRenderer.on(TEAM_CONSOLE_CHANNELS.update, receive)
+      return () => { ipcRenderer.removeListener!(TEAM_CONSOLE_CHANNELS.update, receive) }
     },
     /** @see MinouPreloadApi.listTeamMembers */
     async listTeamMembers(projectId: string, routerId: string) {
@@ -2094,4 +2160,115 @@ function isTextContent(value: unknown): value is EnqueueSessionMessageInput["con
     "text" in block &&
     typeof block.text === "string"
   )
+}
+
+/**
+ * @param projectId Requested project.
+ * @param routerId Requested Router.
+ * @throws TypeError If either identity is malformed.
+ */
+function requireConsoleTarget(projectId: unknown, routerId: unknown): void {
+  if (!isProjectId(projectId) || typeof routerId !== "string" || !routerId.trim()) throw new TypeError("团队控制台身份无效")
+}
+
+/** @param value Value expected to be a safe nonnegative integer. */
+function consoleCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+/** @param value Candidate update received across IPC. */
+function isConsoleUpdate(value: unknown): value is TeamConsoleUpdate {
+  return isRecord(value) && isProjectId(value.projectId) && typeof value.routerId === "string" && !!value.routerId.trim() &&
+    isProjectId(value.workspaceId) && value.workspaceId !== "default" && consoleCount(value.latestEventSeq)
+}
+
+/** @param value Candidate nullable identifier or display name. */
+function consoleNullableText(value: unknown): boolean { return value === null || typeof value === "string" }
+
+/** @param value Candidate text list. */
+function consoleTexts(value: unknown): boolean { return Array.isArray(value) && value.every((item) => typeof item === "string") }
+
+const consoleTaskStatuses = ["todo", "in_progress", "pending_review", "closed"]
+const consolePriorities = ["low", "normal", "high"]
+const consoleStatuses = ["idle", "running", "interrupted"]
+/** @param value Candidate enum value. @param choices Allowed values. */
+function consoleEnum(value: unknown, choices: string[]): boolean { return typeof value === "string" && choices.includes(value) }
+
+/** @param value Candidate console event record. */
+function isConsoleEvent(value: unknown): boolean {
+  if (!isRecord(value) || !isProjectId(value.workspaceId) || !consoleCount(value.seq) || value.seq === 0 ||
+      !consoleCount(value.createdAt) || !consoleNullableText(value.actorId) || !consoleNullableText(value.actorName) ||
+      !consoleNullableText(value.targetId) || !consoleNullableText(value.targetName) ||
+      !(value.issueId === null || consoleCount(value.issueId)) || !isRecord(value.payload) || value.payload.type !== value.type) return false
+  const p = value.payload
+  const role = consoleEnum(p.role, ["router", "member"])
+  const result = consoleCount(p.taskId) && typeof p.title === "string" && typeof p.recipientId === "string"
+  switch (p.type) {
+    case "member_created": return typeof p.name === "string" && typeof p.description === "string" && consoleCount(p.backfilledUnreadCount)
+    case "member_closed": return typeof p.name === "string" && consoleEnum(p.previousStatus, ["idle", "interrupted"])
+    case "task_created": return typeof p.title === "string" && consoleEnum(p.priority, consolePriorities) &&
+      consoleNullableText(p.assigneeId) && consoleTexts(p.directedRecipientIds)
+    case "notification_created": return typeof p.title === "string" && consoleTexts(p.mentionIds) &&
+      typeof p.broadcast === "boolean" && consoleCount(p.deliveredCount)
+    case "submission_created": return result
+    case "review_accepted": return result && consoleCount(p.submissionId)
+    case "review_rejected": return result && consoleCount(p.submissionId) && (p.rejectionCount === 1 || p.rejectionCount === 2)
+    case "task_status_changed": return consoleEnum(p.fromStatus, consoleTaskStatuses) &&
+      consoleEnum(p.toStatus, consoleTaskStatuses) && consoleNullableText(p.assigneeId)
+    case "task_reassigned": return consoleNullableText(p.fromAssigneeId) && consoleNullableText(p.toAssigneeId)
+    case "session_started": return role && consoleEnum(p.trigger, ["user", "directed_wakeup", "polling"])
+    case "session_idle":
+    case "session_recovered": return role
+    case "session_interrupted": return role && typeof p.reason === "string" &&
+      (p.turn === undefined || (consoleCount(p.turn) && p.turn > 0)) && consoleEnum(p.source, ["runtime", "startup_settlement"])
+    default: return false
+  }
+}
+
+/** @param value Candidate events page. */
+function isConsolePage(value: unknown): value is TeamConsoleEventPage {
+  return isRecord(value) && consoleCount(value.page) && value.page > 0 &&
+    consoleCount(value.pageSize) && value.pageSize > 0 && value.pageSize <= 50 && consoleCount(value.totalCount) &&
+    value.totalPages === Math.ceil(value.totalCount / value.pageSize) && consoleCount(value.latestEventSeq) &&
+    Array.isArray(value.events) && value.events.length <= value.pageSize && value.events.every(isConsoleEvent)
+}
+
+/** @param value Candidate optional diagnostic. */
+function isConsoleInterruption(value: unknown): boolean {
+  return value === undefined || (isRecord(value) && typeof value.reason === "string" && consoleCount(value.at) &&
+    (value.turn === undefined || (consoleCount(value.turn) && value.turn > 0)))
+}
+
+/** @param value Candidate member projection. */
+function isConsoleMember(value: unknown): boolean {
+  return isRecord(value) && typeof value.sessionId === "string" && typeof value.name === "string" &&
+    typeof value.description === "string" && typeof value.identityPrompt === "string" &&
+    consoleEnum(value.status, [...consoleStatuses, "closed"]) && SANDBOX_MODES.includes(value.sandboxMode as SandboxMode) &&
+    isModelReference(value.initialModel) && consoleCount(value.unreadCount) &&
+    Array.isArray(value.inProgressTaskIds) && value.inProgressTaskIds.every(consoleCount) && isConsoleInterruption(value.interruption)
+}
+
+/** @param value Candidate Issue projection. */
+function isConsoleIssue(value: unknown): boolean {
+  if (!isRecord(value) || !consoleCount(value.id) || !consoleCount(value.createdAt) || typeof value.title !== "string" ||
+      typeof value.content !== "string" || typeof value.authorId !== "string" || typeof value.authorName !== "string") return false
+  if (value.type === "task") return consoleEnum(value.status, consoleTaskStatuses) && consoleEnum(value.priority, consolePriorities) &&
+    consoleNullableText(value.assigneeId) && consoleNullableText(value.assigneeName) && consoleCount(value.updatedAt) &&
+    consoleCount(value.rejectionCount) && value.rejectionCount <= 2 &&
+    (value.latestSubmissionId === null || consoleCount(value.latestSubmissionId)) &&
+    (value.activeSubmissionId === null || consoleCount(value.activeSubmissionId))
+  if (value.type === "notification") return consoleTexts(value.mentionIds) && consoleTexts(value.mentionNames)
+  return consoleEnum(value.type, ["submission", "rejection", "acceptance"]) && consoleCount(value.taskId) &&
+    typeof value.recipientId === "string" && typeof value.recipientName === "string" &&
+    (value.type === "submission" || consoleCount(value.submissionId))
+}
+
+/** @param value Candidate snapshot payload. */
+function isConsoleSnapshot(value: unknown): value is TeamConsoleSnapshot {
+  return isConsoleUpdate(value) && isRecord(value) &&
+    consoleEnum(value.routerStatus, consoleStatuses) && SANDBOX_MODES.includes(value.routerSandboxMode as SandboxMode) &&
+    consoleCount(value.routerUnreadCount) && isConsoleInterruption(value.routerInterruption) && consoleCount(value.pollingInterval) &&
+    consoleCount(value.totalEventCount) && Array.isArray(value.members) && value.members.every(isConsoleMember) &&
+    Array.isArray(value.issues) && value.issues.every(isConsoleIssue) && Array.isArray(value.overviewEvents) &&
+    value.overviewEvents.length <= 5 && value.overviewEvents.every(isConsoleEvent)
 }

@@ -20,7 +20,7 @@ import type { SessionCompletionFailure } from "../../src/main/session-ipc.ts"
 import { SessionRuntimeGlobal } from "../../src/main/session-runtime-global.ts"
 import { MEMBER_PROMPT, ROUTER_PROMPT } from "../../src/main/team-mode.ts"
 import { insertProjectWorkspace, readDefaultWorkspace, readProjectWorkspace } from "../../src/main/workspace-store.ts"
-import { SESSION_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS, TEAM_WAKEUP_CHANNELS, type SessionData, type SessionUpdate } from "../../src/preload/session-api.ts"
+import { SESSION_IPC_CHANNELS, START_TEAM_SESSION_CHANNEL, TEAM_SESSION_CHANNELS, TEAM_WAKEUP_CHANNELS, TEAM_CONSOLE_CHANNELS, type SessionData, type SessionUpdate } from "../../src/preload/session-api.ts"
 
 const MODEL: ModelRef = { providerId: "offline", protocol: "responses", modelId: "script", name: "Fake model", reasoningLevel: "medium" }
 const ORDINARY_PROMPT = "Offline"
@@ -417,6 +417,24 @@ async function main(): Promise<void> {
     await assert.rejects(invoke(SESSION_IPC_CHANNELS.continueSession, "default", memberId, message("invalid")), /Router/)
     await assert.rejects(invoke(TEAM_SESSION_CHANNELS.list, "default", memberId), /Router/)
 
+    // TC-07: reject ordinary/cross-project identities and route updates only to subscribers.
+    await assert.rejects(invoke(TEAM_CONSOLE_CHANNELS.snapshot, "default", ordinary.sessionId), /Router/)
+    await assert.rejects(invoke(TEAM_CONSOLE_CHANNELS.events, otherProject, team.sessionId), /Router/)
+    await assert.rejects(invoke(TEAM_CONSOLE_CHANNELS.events, "default", team.sessionId, { pageSize: 51 }), /分页/)
+    const pushed: unknown[][] = []
+    const consoleSender = Object.assign(new EventEmitter(), {
+      id: 2, isDestroyed: () => false, send: (...args: unknown[]) => pushed.push(args),
+    })
+    const otherUpdates: unknown[][] = []
+    const otherSender = Object.assign(new EventEmitter(), {
+      id: 3, isDestroyed: () => false, send: (...args: unknown[]) => otherUpdates.push(args),
+    })
+    const subscribeConsole = handlers.get(TEAM_CONSOLE_CHANNELS.subscribe)!
+    subscribeConsole({ sender: consoleSender }, "default", team.sessionId)
+    subscribeConsole({ sender: otherSender }, otherProject, otherRouter.sessionId)
+    const starts = store.listConsoleEvents(router!, { category: "dispatch", pageSize: 50 }).events
+    assert.ok(starts.some(({ payload }) => payload.type === "session_started" && payload.role === "router" && payload.trigger === "user"))
+    assert.ok(starts.some(({ payload }) => payload.type === "session_started" && payload.role === "member" && payload.trigger === "directed_wakeup"))
     const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false })
     const subscribe = handlers.get(TEAM_SESSION_CHANNELS.subscribe)!
     assert.throws(() => subscribe({ sender }, "default", team.sessionId, ordinary.sessionId), /不属于/)
@@ -436,6 +454,9 @@ async function main(): Promise<void> {
     assert.deepEqual(await invoke(SESSION_IPC_CHANNELS.decideSessionApproval,
       "default", team.sessionId, shellApproval.event.approvalId, "approved"), { accepted: true })
     await until("Router 权限回归收尾", () => store.status(router!) === "idle")
+    assert.ok(pushed.length >= 2, "Router 启动和空闲均已推送")
+    assert.deepEqual(otherUpdates, [], "A 的状态变化不会推送给只订阅 B 的窗口")
+    otherSender.emit("destroyed")
 
     const goodId = store.createMember(router, { name: "恢复成功成员", description: "有开放运行", identityPrompt: "" }, SETTINGS)
     const badId = store.createMember(router, { name: "恢复失败成员", description: "日志损坏", identityPrompt: "" }, SETTINGS)
@@ -558,6 +579,10 @@ async function main(): Promise<void> {
     await invoke(TEAM_WAKEUP_CHANNELS.update, { pollingInterval: 30 })
     assert.deepEqual((await readConfigFile(paths.configPath)).teamWakeup, { pollingInterval: 30 })
 
+    assert.ok(pushed.some(([channel, update]) => channel === TEAM_CONSOLE_CHANNELS.update &&
+      typeof update === "object" && update !== null && "routerId" in update && update.routerId === team.sessionId))
+    assert.deepEqual(otherUpdates, [])
+    consoleSender.emit("destroyed")
     withSessionDatabase(databasePath, (db) => db.exec("ALTER TABLE team_members DROP COLUMN name"))
     const ordinaryHistory = await invoke<SessionData>(SESSION_IPC_CHANNELS.getSessionData, "default", ordinary.sessionId)
     assert.equal(ordinaryHistory.kind, "ordinary")

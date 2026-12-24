@@ -10,7 +10,7 @@ import { createAbortError, isAbortError } from "../../runtime/error/src/abort.ts
 import { normalizeError } from "../../runtime/error/src/normalizer.ts"
 import type { ProjectId } from "../../runtime/session/src/project-id.ts"
 import { TeamStore, TeamStoreError, teamSessionDirectory, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
-import type { TeamIssue, UnreadIssue } from "../../runtime/session/src/team-issue-types.ts"
+import type { TeamSessionStartTrigger, TeamIssue, UnreadIssue } from "../../runtime/session/src/team-issue-types.ts"
 import type { TeamWakeupConfig } from "../../runtime/session/src/team-wakeup-config.ts"
 import type { SandboxMode } from "../../runtime/session/src/session-state.ts"
 import type { CommitTeamToolResult, TeamIssueDetail, TeamToolInput, TeamToolOutput } from "../../runtime/tools/src/team/types.ts"
@@ -117,7 +117,10 @@ export class TeamMode {
         execute: (input, signal, commit) => this.execute(identity, readSettings, input, signal, commit),
       }),
       peekUnread: (limit) => this.store.peekUnread(identity, limit),
-      ackUnread: (items) => this.store.ackUnread(identity, items),
+      ackUnread: (items) => {
+        this.store.ackUnread(identity, items)
+        if (items.length) this.emitWorkspaceChange(identity)
+      },
       formatNotifications,
       ...(identity.role === "router" && { beforeUserTurn: (signal: AbortSignal) => this.recoverMembers(identity, signal) }),
     }
@@ -126,15 +129,19 @@ export class TeamMode {
   /**
    * @param identity IPC 串行入口当前的 Team 会话。
    * @param requireUnread 通知唤醒需要确有未读。
+   * @param trigger 取得运行资格的来源。
    * @returns 本次持久 CAS 是否获得唯一运行资格。
    */
-  acquire(identity: TeamIdentity, requireUnread = false): boolean {
+  acquire(identity: TeamIdentity, requireUnread = false, trigger: TeamSessionStartTrigger = "user"): boolean {
     const key = sessionKey(identity)
     if (this.exiting || this.pending.has(key)) return false
     try {
       if (requireUnread && !this.store.hasUnread(identity)) return false
-      const acquired = this.store.transitionStatus(identity, "idle", { status: "running" })
-      if (acquired) this.clearTimer(key)
+      const acquired = this.store.transitionStatus(identity, "idle", { status: "running" }, undefined, trigger)
+      if (acquired) {
+        this.clearTimer(key)
+        this.emitWorkspaceChange(identity)
+      }
       return acquired
     } catch (error) {
       this.fail(identity, "无法获取 Team 运行资格", error)
@@ -154,7 +161,10 @@ export class TeamMode {
     }
     if (this.pending.has(sessionKey(identity))) return
     try {
-      if (this.store.transitionStatus(identity, "running", { status: "idle" })) this.refresh(identity)
+      if (this.store.transitionStatus(identity, "running", { status: "idle" })) {
+        this.emitWorkspaceChange(identity)
+        this.refresh(identity)
+      }
     } catch (error) { this.fail(identity, "无法结算 Team 运行状态", error) }
   }
 
@@ -212,6 +222,7 @@ export class TeamMode {
         if (error === timeout) controller.abort(timeout)
         throw error
       }
+      this.emitWorkspaceChange(identity)
       this.refresh(identity, wake)
     })
     const result = Promise.race([repairing, cancelled]).finally(() => {
@@ -234,10 +245,13 @@ export class TeamMode {
       for (const identity of this.store.identities()) {
         if (identity.role === "router") await this.cleanupOrphanWorkspace(identity)
       }
-      await this.store.settleOnStartup(async (identity) => {
+      const settlingWorkspaces = new Map<string, TeamIdentity>()
+      const settled = await this.store.settleOnStartup(async (identity) => {
+        settlingWorkspaces.set(identity.workspaceId, identity)
         const events = await this.readStartupEvents(identity)
         return events?.filter((event) => event.type === "turn/start").at(-1)?.turn ?? null
       })
+      if (settled) for (const identity of settlingWorkspaces.values()) this.emitWorkspaceChange(identity)
       this.startupSettled = true
     }
     if (this.exiting) return
@@ -294,6 +308,7 @@ export class TeamMode {
       this.clearTimer(key)
       this.arm(identity, this.config.pollingInterval)
     }
+    this.emitWorkspaceChange()
     return this.readConfig()
   }
 
@@ -336,7 +351,10 @@ export class TeamMode {
         return { error: { source: "storage" as const, code: "EXECUTION_STATE_UNKNOWN",
           message: "Team 操作已提交，但结果写入会话日志失败。请先检查实际状态，再决定是否重试。" } }
       } finally {
-        if ("data" in result) await afterCommit?.()
+        if ("data" in result) {
+          this.emitWorkspaceChange(identity)
+          await afterCommit?.()
+        }
       }
     }
     try {
@@ -435,7 +453,7 @@ export class TeamMode {
     for (const sessionId of ids) {
       try {
         const target = this.store.identity(source.projectId, sessionId)
-        if (target?.workspaceId === source.workspaceId) this.refresh(target)
+        if (target?.workspaceId === source.workspaceId) this.refresh(target, true, "directed_wakeup")
       } catch (error) { this.reportFailure({ sessionId, turn: 0, error }) }
     }
   }
@@ -473,14 +491,15 @@ export class TeamMode {
   /**
    * @param identity 待检查的 Router 或成员。
    * @param immediate 是否立即检查未读，改配置时仅重排。
+   * @param trigger 本次未读检查的触发来源。
    */
-  private refresh(identity: TeamIdentity, immediate = true): void {
+  private refresh(identity: TeamIdentity, immediate = true, trigger: TeamSessionStartTrigger = "polling"): void {
     const key = sessionKey(identity)
     if (this.exiting || this.pending.has(key)) return
     try {
       if (isSessionArchived(this.databasePath, identity.projectId, identity.sessionId) || this.store.status(identity) !== "idle") return
       if (!this.timers.has(key)) this.arm(identity, this.config.pollingInterval)
-      if (immediate && this.dispatch && this.store.hasUnread(identity)) this.dispatch.wake(identity)
+      if (immediate && this.dispatch && this.store.hasUnread(identity)) this.dispatch.wake(identity, trigger)
     } catch (error) { this.fail(identity, "Team 未读检查或唤醒失败", error) }
   }
 
@@ -521,6 +540,7 @@ export class TeamMode {
           this.store.transitionStatus(identity, status, { status: "interrupted", ...diagnostic })) {
         this.pending.delete(key)
         this.clearTimer(key)
+        if (status !== "closed" && status !== "interrupted") this.emitWorkspaceChange(identity)
         return true
       }
     } catch (error) { this.reportFailure({ sessionId: identity.sessionId, turn: diagnostic.turn ?? 0, error }) }
@@ -545,6 +565,15 @@ export class TeamMode {
     }, delay * 1000)
     timer.unref()
     this.timers.set(key, { identity, timer })
+  }
+
+  /**
+   * Publishes one committed Workspace change without affecting the operation result.
+   * @param identity Changed Workspace, or undefined after a global polling configuration change.
+   */
+  emitWorkspaceChange(identity?: TeamIdentity): void {
+    try { this.dispatch?.onWorkspaceChange?.(identity) }
+    catch (error) { this.reportFailure({ sessionId: identity?.sessionId ?? "team", turn: 0, error }) }
   }
 
   /** @param key 计时所属会话的内存键。 */
