@@ -50,7 +50,7 @@ async function main(): Promise<void> {
   const global = new SessionRuntimeGlobal(paths, tools, renders, null)
   const terminalInput = tools.listDefinitions().find(({ name }) => name === "shell_input")
   assert.deepEqual(Object.keys((terminalInput?.inputSchema as { properties: object }).properties), ["sessionId", "chars", "maxBytes", "yieldTimeMs"])
-  let activeCalls = calls
+  let activeCalls: Array<{ name: string; arguments: Record<string, unknown> }> = calls
   global.createTurnModelAdapter = async () => {
     let step = 0
     return { contextWindow: 128_000, maxOutputTokens: 4096, reasoningLevels: ["none", "high"], stream: async function* () {
@@ -161,6 +161,24 @@ async function main(): Promise<void> {
     assert.deepEqual(restored.map((event) => event.result.status === "success" ? "success" : event.result.error.code),
       ["success", "FILE_PERMISSION_DENIED"])
     assert.equal(after.filter((event) => event.type === "approval/request").length, approvals.length)
+
+    await resumed.updateSettings({ sandboxMode: "full-access" })
+    const beforeFullAccessGrants = loadAccess("default", sessionId).permissions
+    activeCalls = [
+      { name: "read", arguments: { path: blocked } },
+      { name: "read", arguments: { path: blocked, mode: "unrestricted" } },
+      { name: "read", arguments: { path: blocked, mode: "temporary", permissions: grants } },
+      { name: "request_permissions", arguments: grants },
+      { name: "shell", arguments: { command: "exit 0", mode: "unrestricted" } },
+    ]
+    const fullTurn = await resumed.continueSession({ content: [{ type: "text", text: "test full access" }] })
+    await fullTurn.completion
+    const afterFull = await resumed.readEvents() as SessionEvent[]
+    const fullResults = afterFull.filter((event) => event.type === "tool/result").filter((event) => event.turn === 3)
+      .sort((a, b) => a.toolCallId.localeCompare(b.toolCallId))
+    assert.deepEqual(fullResults.map((event) => event.result.status), ["success", "success", "success", "success", "success"])
+    assert.equal(afterFull.filter((event) => event.type === "approval/request").length, approvals.length)
+    assert.deepEqual(loadAccess("default", sessionId).permissions, beforeFullAccessGrants)
   } finally {
     runtime.close()
     resumed?.close()

@@ -113,13 +113,14 @@ export async function authorizeSandboxedProcess(
   if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
   const read = () => load(runtime.projectId, runtime.sessionId)
   const unrestricted = execution.mode === "unrestricted"
-  if (unrestricted && !commandPermissionHandled) await authorizeUnrestricted(name, { command, tty }, context)
+  const sessionFullAccess = read().sandboxMode === "full-access"
+  if (unrestricted && !sessionFullAccess && !commandPermissionHandled) await authorizeUnrestricted(name, { command, tty }, context)
   if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
   if (!backend) {
     if (!unrestricted) throw processException("SANDBOX_BLOCKED", "当前沙箱模式受限，无法使用该模式，请使用 unrestricted 模式")
     return { runtime, cwd: read().cwd }
   }
-  const full = unrestricted || (execution.mode === "default" && read().sandboxMode === "full-access")
+  const full = unrestricted || sessionFullAccess
   if (full) {
     const { cwd } = read()
     if (tty && backend === "bubblewrap") {

@@ -77,7 +77,7 @@ export class SessionRuntimeGlobal {
     }
     this.commandPermissions = new ProjectCommandPermissionStore(paths.rootDir)
     registerShellTools(toolRegistry, renderRegistry, this.shellRouter, loadProcessAccess, sandbox, this.commandPermissions)
-    if (sandbox !== undefined) registerPermissionTool(toolRegistry, renderRegistry)
+    if (sandbox !== undefined) registerPermissionTool(toolRegistry, renderRegistry, loadProcessAccess)
     registerMCPTools(toolRegistry, renderRegistry, this.mcpManager)
     registerSkillTools(toolRegistry, renderRegistry, this.skillManager)
     registerTeamTools(toolRegistry, renderRegistry)

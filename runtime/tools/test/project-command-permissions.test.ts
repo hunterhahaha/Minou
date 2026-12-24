@@ -186,6 +186,7 @@ async function main(): Promise<void> {
     edited.allow.sandbox.exact.push("Bash(echo (1))")
     edited.allow.unrestricted.prefix.push("Bash(git pull)")
     edited.deny.any.prefix.push("Bash(pwd)", "Bash(rm)")
+    edited.deny.unrestricted.prefix.push("Bash(git reset)")
     await writeFile(filePath, JSON.stringify(edited))
     // Force a queued revalidation without depending on watcher timing for the rules below.
     await store.appendAllowRules("default", "sandbox", [])
@@ -204,16 +205,47 @@ async function main(): Promise<void> {
       await invoke("uv sync --frozen", { mode })
       assert.equal(requests.length, 0)
     }
-    sandboxMode = "full-access"
-    await invoke("git push")
-    assert.equal(requests[0]?.executionScope, "unrestricted")
     await invoke("git push", { mode: "unrestricted" })
-    assert.equal(requests.length, 1)
-    const temporary = { mode: "temporary", permissions: { path: { read: [], write: [] }, network: true } }
-    await invoke("git push", temporary)
+    assert.equal(requests[0]?.executionScope, "unrestricted")
+    await invoke("git pull", { mode: "unrestricted" })
     assert.equal(requests.length, 0)
-    await invoke("git pull", temporary)
-    assert.equal(requests[0]?.executionScope, "sandbox")
+
+    sandboxMode = "full-access"
+    const temporary = { mode: "temporary", permissions: { path: { read: [], write: [] }, network: true } }
+    let unexpectedApprove = false
+    const fullAccessContext: ToolCallContext = {
+      ...context,
+      toolPermissions: {
+        grant: async () => { throw new Error("full-access 不得修改会话授权") },
+        approve: async () => { unexpectedApprove = true; return "denied" },
+      },
+    }
+    for (const [command, options] of [
+      ["git push", {}],
+      ["git push", { mode: "unrestricted" }],
+      ["git pull", temporary],
+      ["git push", { tty: true }],
+    ] as const) {
+      requests.length = 0
+      assert.equal(resultCode(await execute("shell", { command, ...options }, { ...fullAccessContext, signal: signal.signal })), "success")
+      assert.equal(requests.length, 0)
+      assert.equal(unexpectedApprove, false)
+      assert.equal(starts.at(-1)?.sandbox, undefined)
+      assert.equal(starts.at(-1)?.constrained, false)
+    }
+    for (const command of ["rm tmp", "git reset --hard"]) {
+      requests.length = 0
+      assert.equal(resultCode(await execute("shell", { command }, { ...fullAccessContext, signal: signal.signal })), "APPROVAL_DENIED")
+      assert.equal(requests.length, 0)
+    }
+    const fullAccessMember: ToolCallContext = {
+      ...fullAccessContext,
+      teamRuntime: { role: "member", estimateTokens: () => 0, execute: async () => assert.fail("Shell 不调用成员工具") } as ToolCallContext["teamRuntime"],
+    }
+    requests.length = 0
+    assert.equal(resultCode(await execute("shell", { command: "git push", mode: "unrestricted" }, fullAccessMember)), "success")
+    assert.equal(requests.length, 0)
+    assert.equal(resultCode(await execute("shell", { command: "rm tmp" }, fullAccessMember)), "APPROVAL_DENIED")
     sandboxMode = "sandbox-full-access"
     kind = "powershell"
     await invoke("GIT.EXE STATUS")
@@ -249,7 +281,13 @@ async function main(): Promise<void> {
     kind = "cmd"
     await invoke("dir /s && echo hi")
     assert.deepEqual(requests, [undefined])
+    sandboxMode = "full-access"
+    assert.equal(resultCode(await invoke("dir /s && echo hi")), "success")
+    assert.equal(requests.length, 0)
     kind = "bash"
+    assert.equal(resultCode(await invoke("git fetch")), "success")
+    assert.equal(requests.length, 0)
+    sandboxMode = "sandbox-full-access"
     await expectStatus("ready", () => writeFile(filePath, valid))
     await expectStatus("invalid", () => unlink(filePath))
     await assert.rejects(readFile(filePath), { code: "ENOENT" })

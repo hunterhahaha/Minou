@@ -246,30 +246,34 @@ async function authorizedPath<T extends object>(
     const execution = (context.validatedArguments as { execution?: ExecutionPermission }).execution
     if (!execution) throw coded("INVALID_TOOL_ARGUMENTS", "mode: Validated execution mode is missing.")
     const { execution: _mode, ...operation } = context.validatedArguments as { execution?: ExecutionPermission }
-    if (execution.mode === "unrestricted") {
-      await authorizeUnrestricted(name, { ...operation, path }, context)
-    } else {
-      if (execution.mode === "temporary" && dependencies.sandbox === null) {
-        throw coded("SANDBOX_BLOCKED", "当前沙箱模式受限，无法使用该模式")
-      }
-      const approved = execution.mode === "temporary"
-        ? (await reviewPermissions(name, execution.permissions, "temporary", context, { ...operation, path })).approved : []
-      const { sandboxMode, roots, permissions } = dependencies.loadAccess(runtime.projectId, runtime.sessionId)
-      if (sandboxMode !== "full-access") {
-        const base = await workspacePermissions(sandboxMode, roots, permissions ?? { paths: [], network: false })
-        if (context.processRuntime) {
-          const output = await canonicalPath(context.processRuntime.outputDirectory)
-          if (pathPermission(base.paths, output) === "DENY" && !base.paths.some((rule) => isWithinRoot(output, rule.path))) {
-            setPathPermission(base.paths, { path: output, access: "READ" })
-          }
+    const initial = dependencies.loadAccess(runtime.projectId, runtime.sessionId)
+    if (initial.sandboxMode !== "full-access") {
+      if (execution.mode === "unrestricted") {
+        await authorizeUnrestricted(name, { ...operation, path }, context)
+      } else {
+        if (execution.mode === "temporary" && dependencies.sandbox === null) {
+          throw coded("SANDBOX_BLOCKED", "当前沙箱模式受限，无法使用该模式")
         }
-        const policy = grantPermissions(base, approved)
-        const access = pathPermission(policy.paths, path)
-        const write = name === "write" || name === "edit"
-        const recursive = name === "glob" || name === "grep"
-        if (access === "DENY" || (write && access !== "WRITE") ||
-            (recursive && policy.paths.some((rule) => rule.access === "DENY" && isWithinRoot(rule.path, path)))) {
-          throw coded("FILE_PERMISSION_DENIED", "文件访问超出当前权限。可用 request_permissions 申请所需路径")
+        const approved = execution.mode === "temporary"
+          ? (await reviewPermissions(name, execution.permissions, "temporary", context, { ...operation, path })).approved : []
+        const { sandboxMode, roots, permissions } = execution.mode === "temporary"
+          ? dependencies.loadAccess(runtime.projectId, runtime.sessionId) : initial
+        if (sandboxMode !== "full-access") {
+          const base = await workspacePermissions(sandboxMode, roots, permissions ?? { paths: [], network: false })
+          if (context.processRuntime) {
+            const output = await canonicalPath(context.processRuntime.outputDirectory)
+            if (pathPermission(base.paths, output) === "DENY" && !base.paths.some((rule) => isWithinRoot(output, rule.path))) {
+              setPathPermission(base.paths, { path: output, access: "READ" })
+            }
+          }
+          const policy = grantPermissions(base, approved)
+          const access = pathPermission(policy.paths, path)
+          const write = name === "write" || name === "edit"
+          const recursive = name === "glob" || name === "grep"
+          if (access === "DENY" || (write && access !== "WRITE") ||
+              (recursive && policy.paths.some((rule) => rule.access === "DENY" && isWithinRoot(rule.path, path)))) {
+            throw coded("FILE_PERMISSION_DENIED", "文件访问超出当前权限。可用 request_permissions 申请所需路径")
+          }
         }
       }
     }

@@ -101,19 +101,19 @@ export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry,
         const runtime = context.processRuntime
         if (!runtime) throw processException("PROCESS_RUNTIME_MISSING", "当前 Session 缺少进程工具上下文")
         const explicit = input.execution.mode === "unrestricted"
-        if (explicit && context.teamRuntime?.role === "member") {
-          throw processException("APPROVAL_DENIED", "团队成员不能显式申请完全访问")
-        }
         const read = () => loadAccess(runtime.projectId, runtime.sessionId)
         const state = read()
+        const fullAccess = state.sandboxMode === "full-access"
+        if (explicit && !fullAccess && context.teamRuntime?.role === "member") {
+          throw processException("APPROVAL_DENIED", "团队成员不能显式申请完全访问")
+        }
         const verifyAccess = () => {
           if (context.signal.aborted) throw processException("CANCELLED", "工具调用已取消")
           if (!isDeepStrictEqual(state, read())) {
             throw processException("SHELL_ACCESS_CHANGED", "命令检查期间会话权限或工作目录发生变化，请重新发起调用")
           }
         }
-        const executionScope = explicit || (input.execution.mode === "default" && state.sandboxMode === "full-access")
-          ? "unrestricted" : "sandbox"
+        const executionScope = explicit || fullAccess ? "unrestricted" : "sandbox"
         const permissions = sandbox === null && !explicit ? undefined : await permissionStore?.getOrLoad(runtime.projectId)
         const ready = permissions?.status === "ready"
         const launch = await authorizeSandboxedProcess("shell", input.command, input.execution, context, loadAccess, sandbox, input.tty, ready)
@@ -128,47 +128,49 @@ export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry,
               (matchesCommandRule(rule, whole) || segments.some(segment => matchesCommandRule(rule, segment))))) {
             throw processException("APPROVAL_DENIED", "命令命中项目权限表的拒绝规则")
           }
-          const staticPolicy = inspect && !input.tty && !explicit
-            ? launch.access?.policy ?? await workspacePermissions(state.sandboxMode, state.roots ?? [launch.cwd],
-              state.permissions ?? { paths: [], network: false })
-            : undefined
-          const reason = staticPolicy ? await commandApprovalReason(shell.kind, input.command, false, launch.cwd,
-            staticPolicy, launch.access !== undefined)
-            : input.tty ? "启动交互终端，授权持续到终端退出" : "执行 Shell 命令需要授权"
-          constrained = reason === false
-          const allow = rules.filter(rule => rule.effect === "allow")
-          const wholeAllowed = allow.some(rule => matchesCommandRule(rule, whole))
-          const candidates = new Map<string, ReturnType<typeof commandCandidate>>()
-          let autoAllowedCount = 0
-          for (const [index, segment] of segments.entries()) {
-            const needsSandbox = segment.piped || segments[index + 1]?.piped || segment.conditional
-            const staticallyAllowed = constrained || (staticPolicy && segment.prefixEligible &&
-              (!needsSandbox || (launch.access && !launch.access.policy.network)) &&
-              await commandApprovalReason(shell.kind, segment.text, false, launch.cwd,
-                staticPolicy, launch.access !== undefined, true, segment.piped) === false)
-            if (wholeAllowed || staticallyAllowed || allow.some(rule => matchesCommandRule(rule, segment))) {
-              autoAllowedCount++
-            } else {
-              const candidate = commandCandidate(shell.kind, segment)
-              candidates.set(commandRuleKey(candidate), candidate)
+          if (!fullAccess) {
+            const staticPolicy = inspect && !input.tty && !explicit
+              ? launch.access?.policy ?? await workspacePermissions(state.sandboxMode, state.roots ?? [launch.cwd],
+                state.permissions ?? { paths: [], network: false })
+              : undefined
+            const reason = staticPolicy ? await commandApprovalReason(shell.kind, input.command, false, launch.cwd,
+              staticPolicy, launch.access !== undefined)
+              : input.tty ? "启动交互终端，授权持续到终端退出" : "执行 Shell 命令需要授权"
+            constrained = reason === false
+            const allow = rules.filter(rule => rule.effect === "allow")
+            const wholeAllowed = allow.some(rule => matchesCommandRule(rule, whole))
+            const candidates = new Map<string, ReturnType<typeof commandCandidate>>()
+            let autoAllowedCount = 0
+            for (const [index, segment] of segments.entries()) {
+              const needsSandbox = segment.piped || segments[index + 1]?.piped || segment.conditional
+              const staticallyAllowed = constrained || (staticPolicy && segment.prefixEligible &&
+                (!needsSandbox || (launch.access && !launch.access.policy.network)) &&
+                await commandApprovalReason(shell.kind, segment.text, false, launch.cwd,
+                  staticPolicy, launch.access !== undefined, true, segment.piped) === false)
+              if (wholeAllowed || staticallyAllowed || allow.some(rule => matchesCommandRule(rule, segment))) {
+                autoAllowedCount++
+              } else {
+                const candidate = commandCandidate(shell.kind, segment)
+                candidates.set(commandRuleKey(candidate), candidate)
+              }
+            }
+            if (candidates.size) {
+              const degradedToFullCommand = candidates.size > 4
+              const selected = degradedToFullCommand ? [commandCandidate(shell.kind, whole)] : [...candidates.values()]
+              verifyAccess()
+              const persist = await approveProcessCommand("shell", (reason || "执行 Shell 命令需要授权") +
+                "。待审规则：" + selected.map(candidate => candidate.entry).join("，"), context, {
+                command: input.command, shell: shell.kind, executionScope, candidates: selected, degradedToFullCommand, autoAllowedCount,
+              }, explicit)
+              verifyAccess()
+              if (persist) await permissionStore!.appendAllowRules(runtime.projectId, executionScope, selected, verifyAccess)
             }
           }
-          if (candidates.size) {
-            const degradedToFullCommand = candidates.size > 4
-            const selected = degradedToFullCommand ? [commandCandidate(shell.kind, whole)] : [...candidates.values()]
-            verifyAccess()
-            const persist = await approveProcessCommand("shell", (reason || "执行 Shell 命令需要授权") +
-              "。待审规则：" + selected.map(candidate => candidate.entry).join("，"), context, {
-              command: input.command, shell: shell.kind, executionScope, candidates: selected, degradedToFullCommand, autoAllowedCount,
-            }, explicit)
-            verifyAccess()
-            if (persist) await permissionStore!.appendAllowRules(runtime.projectId, executionScope, selected, verifyAccess)
-          }
-        } else if (inspect && !explicit) {
+        } else if (!fullAccess && inspect && !explicit) {
           const reason = await check({ ...state, cwd: launch.cwd }, launch.access)
           constrained = reason === false
           if (reason !== false) await approveProcessCommand("shell", reason, context)
-        } else if (permissions?.status === "invalid" && !explicit) {
+        } else if (!fullAccess && permissions?.status === "invalid" && !explicit) {
           await approveProcessCommand("shell", input.tty ? "启动交互终端，授权持续到终端退出" : "执行 Shell 命令需要授权", context)
         }
         verifyAccess()

@@ -57,15 +57,17 @@ async function main(): Promise<void> {
             },
           },
         }
-        registerShellTools(tools, renders, router, () => ({ sandboxMode: "full-access", cwd }), sandbox)
+        let sandboxMode: "full-access" | "sandbox-full-access" = "full-access"
+        registerShellTools(tools, renders, router, () => ({ sandboxMode, cwd }), sandbox)
         const execute = createExecuteToolCall(tools, renders)
         assert.equal((await execute("shell", { command: known }, context)).status, "success")
-        if (sandbox === undefined) {
-          assert.equal((await execute("shell", { command: compound }, context)).status, "success")
-          assert.deepEqual(approvals, [])
-          assert.deepEqual(commands, [known, compound])
-          continue
-        }
+        assert.equal((await execute("shell", { command: compound }, context)).status, "success")
+        assert.deepEqual(approvals, [])
+        assert.deepEqual(commands, [known, compound])
+        if (sandbox === undefined) continue
+        sandboxMode = "sandbox-full-access"
+        commands.length = 0
+        assert.equal((await execute("shell", { command: known }, context)).status, "success")
         assert.equal((await execute("shell", { command: compound }, context)).status, "error")
         assert.deepEqual(commands, [known])
         approved = true
