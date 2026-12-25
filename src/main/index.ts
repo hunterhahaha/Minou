@@ -9,7 +9,7 @@ import { SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-l
 import { teamSessionDirectory } from "../../runtime/session/src/team-store.ts"
 
 import { SessionRuntime } from "../../runtime/agent/src/session-runtime.ts"
-import { ASK_USER_PROMPT, UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
+import { ASK_USER_PROMPT, BACKGROUND_SHELL_PROMPT, UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
 import type { SessionRuntimeGlobal } from "./session-runtime-global.ts"
 import type { ConfigFilePaths, ValidatedStartupConfig } from "./config-files.ts"
 import { registerModelIpcHandlers } from "./provider-ipc.ts"
@@ -143,9 +143,10 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
       projectGroupId: String(projectId),
       databasePath: runtimeDatabasePath,
       metaDatabasePath: identity?.role === "member" ? runtimeDatabasePath : options.configPaths.metaDatabasePath,
-      systemPrompt: identity?.role === "router" ? ROUTER_PROMPT
+      systemPrompt: [identity?.role === "router" ? ROUTER_PROMPT
         : identity?.role === "member" ? [MEMBER_PROMPT, identity.identityPrompt].filter(Boolean).join("\n\n")
         : [options.sessionRuntime.systemPrompt, UPDATE_PLAN_PROMPT, ASK_USER_PROMPT].join("\n\n"),
+        BACKGROUND_SHELL_PROMPT].join("\n\n"),
       global: options.sessionRuntime.global,
       onStateChanged,
       ...(identity && { team: team.runtime(identity) }),
@@ -161,6 +162,7 @@ export async function startElectronApp(options: ElectronStartupOptions): Promise
     },
     options.configPaths,
     team,
+    options.sessionRuntime.global.shellRouter,
   )
   team.connect(sessionDispatch)
   registerStartupDataIpcHandlers(options.ipcMain, options.configPaths)

@@ -7,7 +7,9 @@ import { fakeSessionQueue } from "../fixtures/session-queue.ts"
 
 import { createAbortError } from "../../runtime/error/src/abort.ts"
 import { SessionRuntime } from "../../runtime/agent/src/session-runtime.ts"
-import type { SessionRuntimeGlobal } from "../../src/main/session-runtime-global.ts"
+import { initializeConfigFiles } from "../../src/main/config-files.ts"
+import { ToolRegistry, RenderRegistry, type ShellStart } from "../../runtime/tools/src/index.ts"
+import { SessionRuntimeGlobal } from "../../src/main/session-runtime-global.ts"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { ModelAdapter, ModelRef, ModelStreamEvent } from "../../runtime/model/src/types.ts"
@@ -614,11 +616,87 @@ async function testStreamBatches(): Promise<void> {
   }
 }
 
+/** 真实桌面调度和 JSONL 回放。进程及离线模型由测试控制，分别在空闲、忙中和停止后退出。 */
+async function testBackgroundWake(root: string): Promise<void> {
+  const paths = await initializeConfigFiles(join(root, "background"))
+  const global = new SessionRuntimeGlobal(paths, new ToolRegistry(), new RenderRegistry())
+  const starts: ShellStart[] = []
+  Object.assign(global.shellRouter, { start: async (options: ShellStart) => {
+    starts.push(options)
+    return { write: () => {}, kill: async () => options.onExit(null) }
+  } })
+  const ipc = new FakeIpcMain()
+  const failures: SessionCompletionFailure[] = []
+  const events: SessionEvent[] = []
+  let idle = 0
+  let calls = 0
+  global.createTurnModelAdapter = async () => ({
+    contextWindow: 128000, maxOutputTokens: 4096,
+    async *stream(request) {
+      const history = request.context.history
+      if (!history) { yield { type: "stream_end", completion: "finished" }; return }
+      const step = ++calls
+      const last = history.events.at(-1)
+      if (step === 1 || step === 4 || step === 6) {
+        yield { type: "block_start", index: 0, blockType: "tool_call" }
+        yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: "launch-" + step,
+          name: "shell", arguments: { command: "echo test", background: true } } }
+        yield { type: "stream_end", completion: "tool_calls" }
+        return
+      }
+      if (step === 3) {
+        assert.equal(last?.type, "user/message")
+        const text = last.content[0].text
+        assert.match(text, /宿主工具通知.*\n.*exit 7/)
+        assert.doesNotMatch(text, /untrusted/)
+        yield { type: "block_start", index: 0, blockType: "tool_call" }
+        yield { type: "block_end", index: 0, block: { type: "tool_call", toolCallId: "collect",
+          name: "shell_input", arguments: { sessionId: Number(/sessionId: (\d+)/.exec(text)![1]), chars: "" } } }
+        yield { type: "stream_end", completion: "tool_calls" }
+        return
+      }
+      if (step === 5) starts[1].onExit(0)
+      yield { type: "stream_end", completion: "finished" }
+    },
+  })
+  const dispatch = registerSessionIpcHandlers(ipc, (projectGroupId, sessionId, onStateChanged) => new SessionRuntime({
+    projectGroupId, sessionId, onStateChanged, global, systemPrompt: "offline",
+    sessionDirectory: join(paths.rootDir, "sessions", projectGroupId, sessionId),
+    databasePath: join(paths.rootDir, "session-runtime.sqlite"), metaDatabasePath: paths.metaDatabasePath,
+  }), failure => failures.push(failure), { sendSessionUpdateToRenderer(update) {
+    if (update.kind === "event") events.push(update.event)
+    if (update.kind === "state" && update.control.phase === "idle") idle++
+  } }, paths, undefined, global.shellRouter)
+  try {
+    const { sessionId } = await ipc.invoke<StartedSessionResponse>(SESSION_IPC_CHANNELS.startNewSession,
+      "default", { content: CONTENT, model: MODEL, sandboxMode: "full-access" })
+    const waitIdle = async (count: number) => {
+      for (let i = 0; i < 500 && idle < count && !failures.length; i++) await new Promise(resolve => setTimeout(resolve, 10))
+      assert.deepEqual(failures, [])
+      assert.ok(idle >= count)
+    }
+    await waitIdle(1)
+    assert.equal(calls, 2)
+    starts[0].onData("untrusted", "stdout")
+    starts[0].onExit(7)
+    await waitIdle(3)
+    assert.equal(calls, 7)
+    assert.deepEqual(events.filter(e => e.type === "user/message").map(e => e.origin), [undefined, "tool_result", "tool_result"])
+    assert.ok(events.some(e => e.type === "tool/result" && JSON.stringify(e.result).includes("untrusted")))
+    await ipc.invoke(SESSION_IPC_CHANNELS.stopSession, "default", sessionId)
+    starts[2].onExit(0)
+    await ipc.invoke(SESSION_IPC_CHANNELS.getSessionData, "default", sessionId)
+    assert.equal(events.filter(e => e.type === "turn/start").length, 3)
+    assert.equal(global.shellRouter.takeBackgroundResults("default", sessionId).length, 0)
+  } finally { await dispatch.shutdown(); await global.disposeProcessTools() }
+}
+
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "minou-ipc-fixture-"))
   fixtureDatabase = join(root, "session-runtime.sqlite")
   try {
     await initializeSessionRuntimeDatabase(fixtureDatabase)
+    await testBackgroundWake(root)
     await testStreamBatches()
     await testStartsNewSessionAndProcessesQueuedMessages()
     await testContinuesExistingSessionExplicitly()

@@ -1168,8 +1168,28 @@ export class SessionRuntime implements SessionRepairPorts {
     if (team === undefined || this.processing) {
       throw new Error(`Session 无法启动 Team 通知活动期：${this.sessionId}`)
     }
+    return this.processNotifications(team)
+  }
+
+  /**
+   * 仅由宿主发起，复用通知活动期，保留运行期间追加的用户消息。
+   * @param results 同一会话已退出的后台命令状态，不包含外部输出。
+   * @returns 通知和后续排队消息的完成任务。
+   * @throws Error 实例不可用或没有结果。
+   */
+  processToolResults(results: readonly string[]): Pick<SessionRuntimeProcessing, "completion"> {
+    this.assertOpen()
+    if (this.processing || !results.length) throw new Error("无法启动工具结果通知")
+    return this.processNotifications(results)
+  }
+
+  /**
+   * @param source Team 未读端口或宿主已领取的后台结果。
+   * @returns 通知活动期结束后关闭事件流。
+   */
+  private processNotifications(source: TeamRuntimeOptions | readonly string[]): Pick<SessionRuntimeProcessing, "completion"> {
     this.processing = true
-    const completion = this.startTeamNotificationTurn(team)
+    const completion = this.startNotificationTurn(source)
       .then((initialTurn) => {
         if (initialTurn === undefined && this.stopped) return
         return this.consumeMessageQueue(initialTurn, undefined, undefined)
@@ -1381,18 +1401,24 @@ export class SessionRuntime implements SessionRepairPorts {
 
   /**
    * 恢复会话，持久化通知首轮，再确认对应投递。
-   * @param team 绑定当前会话身份的 Team 端口。
+   * @param source Team 端口或已合并的后台退出状态。
    * @returns 已提交的首轮，或没有可消费通知时的 undefined。
    * @throws Error 恢复、准备或写入失败，或在消费前已停止。
    */
-  private async startTeamNotificationTurn(team: TeamRuntimeOptions): Promise<StartedSessionTurn | undefined> {
+  private async startNotificationTurn(source: TeamRuntimeOptions | readonly string[]): Promise<StartedSessionTurn | undefined> {
     const repair = this.repairSession()
     this.initialization = repair.then(() => {}, () => {})
     const state = await repair
     if (state.lastTurn > 0) await this.prepareExistingTurn()
     const model = await this.readCurrentModel()
     const turn = state.lastTurn + 1
-    const notify = await this.readTeamNotification(team, turn)
+    const notify: UserMessageEventInput | undefined = "peekUnread" in source
+      ? await this.readTeamNotification(source, turn)
+      : { type: "user/message", turn, origin: "tool_result",
+          message: { id: randomUUID(), role: "user", content: [
+            { type: "text", text: "【宿主工具通知】后台命令已结束，请用 shell_input 读取结果。\n" + source.join("\n") },
+          ] } }
+    if (this.stopped) return undefined
     if (notify === undefined) return undefined
     const events = await this.eventLog.appendTurnStartAndUserMessage([{ type: "turn/start", turn, model }, notify])
     this.activeTurn = turn
@@ -1402,10 +1428,10 @@ export class SessionRuntime implements SessionRepairPorts {
     return {
       sessionId: this.sessionId, turn, events: this.events,
       completion: this.runCommittedTurn(turn, async () => {
-        this.ackTeamNotification(team, notify)
+        if ("peekUnread" in source) this.ackTeamNotification(source, notify)
         if (this.stopped) return { stopped: true, steps: 0 }
         const loopOptions = await this.createLoopOptions(model)
-        return this.startLoop(turn, model, loopOptions, "team_issue")
+        return this.startLoop(turn, model, loopOptions, notify.origin!)
       }),
     }
   }
@@ -1575,7 +1601,7 @@ export class SessionRuntime implements SessionRepairPorts {
     turn: number,
     model: ModelRef,
     options: SessionLoopOptions,
-    source: "user" | "team_issue",
+    source: "user" | "team_issue" | "tool_result",
   ): Promise<AgentLoopResult> {
     let { system } = await this.buildHistory(turn)
     const threshold = summaryThreshold(options.adapter.contextWindow, options.adapter.maxOutputTokens)
