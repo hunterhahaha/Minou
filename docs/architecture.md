@@ -142,7 +142,9 @@ AgentLoop 在带用量的 `assistant/message` 中携带该请求 Adapter 的 `co
 
 系统解释器由 [resolveShell](../runtime/tools/src/process/pwsh.ts) 选择。手动指定失效时新建调用报错。自动模式在 Windows 依次选择 pwsh、powershell、cmd，Unix 依次检查 SHELL、登录 Shell 和 /bin/sh。工具描述和系统消息包含解释器信息。
 
-两个工具各自独占一轮。shell 启动普通命令或用 tty=true 创建交互终端并提交首条命令。shell_input 校验项目和会话后按原样发送 chars，空串只读。每次只在累计未读达到 maxBytes、退出收尾完成或 yieldTimeMs 到期时读取一次。停止 Agent 只取消等待。普通进程执行超时、超限终止和宿主销毁独立处理。
+两个工具各自独占一轮。shell 启动普通命令或用 tty=true 创建交互终端并提交首条命令。shell_input 校验项目和会话后按原样发送 chars，空串只读。每次只在累计未读达到 maxBytes、退出收尾完成或 yieldTimeMs 到期时读取一次。停止 Agent 取消等待和该会话尚未投递的后台通知，保留进程。普通进程执行超时、超限终止和宿主销毁独立处理。
+
+桌面普通会话、Router 和成员可以调用 `shell({ command, background: true })`。非交互命令通过原有审批并启动后立即返回四位 sessionId，首次不读输出。退出时 [ShellRouter](../runtime/tools/src/shell/router.ts) 通知原会话，主进程先处理用户队列，空闲时合并仍未领取的状态并启动一轮。已通过 `shell_input` 读完的任务不再唤醒。通知以 `origin: "tool_result"` 写入 user/message，只携带编号和状态，不能提供用户授权。模型用 `shell_input({ sessionId, chars: "" })` 读取输出。归档、运行中断、进程淘汰和应用退出会取消待投递的通知。CLI 和 PTY 不支持后台唤醒。
 
 [输出存储](../runtime/tools/src/process/output-store.ts) 独立解码各来源，按 UTF-8 完整字符推进字节偏移。超过 1 MiB 将全部历史写入临时文件，超过 64 MiB 截断并终止。退出后小输出可多次续读，溢出且仍有剩余时交付 call_创建调用ID.log 的绝对路径和下一字节偏移。进程表不跨重启恢复。
 

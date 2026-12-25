@@ -24,7 +24,7 @@ import type { ModelAdapter, ModelRef } from "../../runtime/model/src/types.ts"
 import type { SessionEvent } from "../../runtime/session/src/events.ts"
 import type { CurrentSessionBaseline } from "../../runtime/session/src/session-state.ts"
 import { INITIAL_SESSION_NAME, initializeSessionMetaDatabase, readSessionMeta } from "../../runtime/session/src/meta-store.ts"
-import { ASK_USER_PROMPT, UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
+import { ASK_USER_PROMPT, BACKGROUND_SHELL_PROMPT, UPDATE_PLAN_PROMPT } from "../../runtime/agent/src/system-prompt.ts"
 import { initializeSessionRuntimeDatabase } from "../../runtime/session/src/event-log.ts"
 import { initializeWorkspaceDatabase, readDefaultWorkspace, readProjectWorkspace, saveProjectWorkspace } from "../../src/main/workspace-store.ts"
 import type { SessionData, SessionUpdate } from "../../src/preload/session-api.ts"
@@ -425,6 +425,7 @@ async function testCreatesProjectSessionRuntime(): Promise<void> {
           "Injected system prompt.",
           UPDATE_PLAN_PROMPT,
           ASK_USER_PROMPT,
+          BACKGROUND_SHELL_PROMPT,
           `Injected workspace info for ${PROJECT_ID}.`,
           "Injected AGENTS content.",
           "Injected skills content.",

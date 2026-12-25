@@ -7,6 +7,7 @@ export interface ShellWindow {
 }
 /** 校验并补全默认值后的创建请求。 */
 export interface ShellInput extends ShellWindow {
+  /** 桌面非交互命令立即返回，退出后通知所属会话。 */ background?: boolean
   /** 原始命令。 */ command: string
   /** 是否创建交互终端。 */ tty: boolean
   /** 从顶层权限字段解析的启动策略。 */ execution: ExecutionPermission

@@ -90,6 +90,10 @@ async function testDecisions(): Promise<void> {
     { ...userEvent, turn: 1 }, notification, STEP,
   ]), "denied")
   assert.equal(requests.length, 0, "过往用户消息不能成为本轮纯通知的新增授权")
+  assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => [
+    { ...userEvent, turn: 1 }, { ...notification, origin: "tool_result" }, STEP,
+  ]), "denied")
+  assert.equal(requests.length, 0, "后台工具退出不能代替用户授权")
   outputs.push('{"riskLevel":"low","approved":true}')
   assert.equal(await reviewToolCall(adapter, MODEL, CONTEXT, CANDIDATE, WORKSPACE, async () => [notification, STEP], true), "approved")
   assert.equal(requests.length, 1, "成员仍可按协作任务范围审核低风险调用")

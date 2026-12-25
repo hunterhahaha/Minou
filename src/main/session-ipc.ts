@@ -11,6 +11,7 @@ import { DEFAULT_SESSION_SANDBOX_MODE, SANDBOX_MODES, type SandboxMode, type Ses
 import { SESSION_RUNTIME_DATABASE_FILE } from "../../runtime/session/src/event-log.ts"
 import { listRunnableQueues, SessionMessageQueue } from "../../runtime/session/src/message-queue.ts"
 import { insertTeamWorkspace, type TeamIdentity } from "../../runtime/session/src/team-store.ts"
+import type { ShellRouter } from "../../runtime/tools/src/shell/router.ts"
 import type { TeamMode } from "./team-mode.ts"
 import { join } from "node:path"
 import { SessionRuntime } from "../../runtime/agent/src/session-runtime.ts"
@@ -122,6 +123,7 @@ interface RawMessageContent {
  * @param eventForwarding 存活窗口更新出口；测试可省略。
  * @param paths 索引核对需要的既有数据库路径；单元测试可省略。
  * @param team 负责 Team 工具与空闲唤醒的桌面调度器。
+ * @param shell 提供后台命令退出信号及按会话领取的状态。
  * @returns 供启动、退出和 Team 工具唤醒使用的调度入口。
  * @throws Error 注册重复、请求参数无效或短操作失败时抛给 IPC 调用方。
  */
@@ -132,6 +134,7 @@ export function registerSessionIpcHandlers(
   eventForwarding: SessionEventForwardingPort = { sendSessionUpdateToRenderer: () => {} },
   paths?: Pick<ConfigFilePaths, "rootDir" | "workspaceDatabasePath" | "metaDatabasePath">,
   team?: TeamMode,
+  shell?: ShellRouter,
 ): SessionDispatch {
   const activeSessions = new Map<string, SessionRuntime>()
   const teamStopReasons = new WeakMap<SessionRuntime, string | undefined>()
@@ -141,6 +144,7 @@ export function registerSessionIpcHandlers(
   const processing = new Set<Promise<void>>()
   const runtimeDatabasePath = paths && join(paths.rootDir, SESSION_RUNTIME_DATABASE_FILE)
   let exiting = false
+  if (shell) shell.onBackgroundExit = kick
 
   /**
    * 附加经主进程校验的文件引用；没有引用时沿用纯文本输入。
@@ -411,6 +415,7 @@ export function registerSessionIpcHandlers(
             throw error
           } finally {
             const reason = teamStopReasons.get(runtime) ?? interruption ?? (runtime.stopped ? "Team 会话已停止" : undefined)
+            if (reason) shell?.takeBackgroundResults(projectId, sessionId, true)
             if (identity) team?.settled(identity, reason === undefined ? undefined : { reason, turn })
           }
         })
@@ -434,7 +439,7 @@ export function registerSessionIpcHandlers(
   }
 
   /**
-   * 激活已持久化的可消费队列，等待现有实例收尾时由其回调再次检查。
+   * 优先激活可消费的用户队列，空闲时再合并后台退出通知，等待现有实例收尾时由其回调再次检查。
    * @param projectId 所属 Project。
    * @param sessionId 目标 Session。
    */
@@ -442,13 +447,16 @@ export function registerSessionIpcHandlers(
     if (exiting || runtimeDatabasePath === undefined) return
     const key = keyOf(projectId, sessionId)
     void serial(key, async () => {
-      if (exiting || activeSessions.has(key) || isSessionArchived(runtimeDatabasePath, projectId, sessionId) || new SessionMessageQueue(runtimeDatabasePath, projectId, sessionId).read(true).length === 0) return
+      if (exiting || activeSessions.has(key) || isSessionArchived(runtimeDatabasePath, projectId, sessionId)) return
+      const queued = new SessionMessageQueue(runtimeDatabasePath, projectId, sessionId).read(true).length > 0
+      const results = queued ? undefined : shell?.takeBackgroundResults(projectId, sessionId)
+      if (!queued && !results?.length) return
       const identity = team?.store.identity(projectId, sessionId)
-      if (identity?.role === "member" || (identity && !team?.acquire(identity))) return
+      if ((queued && identity?.role === "member") || (identity && !team?.acquire(identity))) return
       let runtime: SessionRuntime | undefined
       try {
         runtime = createActive(projectId, sessionId, identity)
-        observe(projectId, runtime, runtime.processMessageQueue(), identity)
+        observe(projectId, runtime, results ? runtime.processToolResults(results) : runtime.processMessageQueue(), identity)
       } catch (error) {
         activeSessions.delete(key)
         runtime?.close()
@@ -595,6 +603,7 @@ export function registerSessionIpcHandlers(
           if (status === "archived" && activeSessions.has(key)) throw new Error("请先等待对话运行结束")
           await reconcileWorkspaceSessions(paths, projectId)
           updateSessionStatus(runtimeDatabasePath, projectId, sessionId, status)
+          if (status === "archived") shell?.takeBackgroundResults(projectId, sessionId, true)
           if (status === "normal") {
             kick(projectId, sessionId)
             team?.resumeArchivedTeam(projectId, sessionId)
@@ -723,6 +732,7 @@ export function registerSessionIpcHandlers(
     const projectId = requireProjectId(rawProjectId), sessionId = requireSessionId(rawSessionId)
     return serial(keyOf(projectId, sessionId), async () => {
       const runtime = activeSessions.get(keyOf(projectId, sessionId))
+      shell?.takeBackgroundResults(projectId, sessionId, true)
       if (runtime) {
         const teamRun = teamStopReasons.has(runtime)
         if (teamRun) teamStopReasons.set(runtime, "用户停止了 Team 会话")
@@ -831,6 +841,7 @@ export function registerSessionIpcHandlers(
     },
     async shutdown() {
       exiting = true
+      if (shell) shell.onBackgroundExit = undefined
       for (const runtime of activeSessions.values()) {
         if (teamStopReasons.has(runtime) && !teamStopReasons.get(runtime)) {
           teamStopReasons.set(runtime, "应用退出时取消了 Team 会话")

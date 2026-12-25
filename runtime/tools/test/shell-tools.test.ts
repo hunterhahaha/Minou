@@ -78,6 +78,33 @@ async function main() {
       }
     }
     assert.deepEqual(writes, ["raw"])
+    assert.equal(code(await execute("shell", { command: "quick", background: true }, context)), "INVALID_TOOL_ARGUMENTS")
+    const desktop = new ToolRegistry(), desktopRenders = new RenderRegistry()
+    registerShellTools(desktop, desktopRenders, router, () => ({ sandboxMode: "full-access", cwd: directory }), undefined, undefined, true)
+    const run = createExecuteToolCall(desktop, desktopRenders)
+    const exits: string[] = []
+    router.onBackgroundExit = (project, session) => exits.push(project + "/" + session)
+    for (const args of [{ background: "yes" }, { background: true, tty: true }]) {
+      assert.equal(code(await run("shell", { command: "quick", ...args }, context)), "INVALID_TOOL_ARGUMENTS")
+    }
+    for (const command of ["quick", "delayed", "cancel", "already-read"]) {
+      const result = await run("shell", { command, background: true }, context)
+      assert.equal(result.status, "success")
+      assert.equal(result.content[0].type, "text")
+      const id = Number(/sessionId: (\d+)/.exec(result.content[0].text)![1])
+      if (command === "cancel") router.takeBackgroundResults("default", "session", true)
+      starts.at(-1)!.onExit(0)
+      assert.deepEqual(router.takeBackgroundResults("other", "session"), [])
+      assert.deepEqual(router.takeBackgroundResults("default", "other"), [])
+      const read = () => run("shell_input", { sessionId: id, chars: "" }, context)
+      if (command === "already-read") await read()
+      const results = router.takeBackgroundResults("default", "session")
+      assert.deepEqual(results, command === "cancel" || command === "already-read" ? [] :
+        ["shell sessionId: " + id + " — exit " + (command === "quick" ? 7 : 0)])
+      assert.deepEqual(router.takeBackgroundResults("default", "session"), [])
+      if (command === "quick") assert.deepEqual((await read()).content, [{ type: "text", text: "ok\nexit 7" }])
+    }
+    assert.deepEqual(exits, Array(3).fill("default/session"))
   } finally { await router.dispose(); await rm(directory, { recursive: true, force: true }) }
   console.log("shell tools tests passed")
 }

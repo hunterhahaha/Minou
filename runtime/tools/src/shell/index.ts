@@ -59,15 +59,18 @@ function allowed(context: ToolExecutionContext<object>, tty: boolean): boolean {
  * @param loadAccess 当前会话权限和工作目录。
  * @param sandbox 桌面后端，null 表示受阻，CLI 省略。
  * @param permissionStore 桌面宿主共享的项目权限表，CLI 省略。
+ * @param background 桌面宿主支持退出唤醒时启用。
  * @throws Error 工具名称重复。
  */
 export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry, router: ShellRouter, loadAccess: LoadProcessAccess,
-  sandbox?: MxcBackend | null, permissionStore?: ProjectCommandPermissionStore): void {
+  sandbox?: MxcBackend | null, permissionStore?: ProjectCommandPermissionStore, background = false): void {
   const fields = { command: { type: "string", minLength: 1 }, tty: { type: "boolean", default: false },
+    ...(background && { background: { type: "boolean", default: false,
+      description: "Non-PTY only. Return sessionId immediately without reading. On exit the desktop wakes this session once. Normal timeout applies." } }),
     ...windowFields, ...(sandbox === undefined ? {} : executionPermissionProperties) }
   registerTool<ShellInput, ShellResult>(tools, renders, {
     kind: "builtin",
-    definition: { name: "shell", description: router.description(),
+    definition: { name: "shell", description: router.description(background),
       inputSchema: { type: "object", properties: fields, required: ["command"], additionalProperties: false } },
     validateArguments(value) {
       if (!isPlainRecord(value) || typeof value.command !== "string" || !value.command.trim()) {
@@ -78,9 +81,12 @@ export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry,
       const window = readWindow(value, fields)
       const execution = readExecutionPermission(value)
       if (typeof tty !== "boolean") return invalid("tty must be a boolean.")
+      if ("background" in value && (!background || typeof value.background !== "boolean" || (tty && value.background))) {
+        return invalid("background must be a boolean and can only be enabled for non-interactive desktop commands.")
+      }
       if (!execution) return invalid("permissions is required when mode is temporary and is only allowed in that mode.")
       if (!window) return invalid("Check maxBytes, yieldTimeMs, and any unknown arguments.")
-      return { success: true, data: { command: value.command, tty, execution, ...window } }
+      return { success: true, data: { command: value.command, tty, execution, ...(value.background === true && { background: true }), ...window } }
     },
     async execute(input, context) {
       try {
@@ -179,7 +185,8 @@ export function registerShellTools(tools: ToolRegistry, renders: RenderRegistry,
   const interaction = { sessionId: { type: "integer", minimum: 1000, maximum: 9999 }, chars: { type: "string" }, ...windowFields }
   registerTool<ShellInteraction, ShellResult>(tools, renders, {
     kind: "builtin",
-    definition: { name: "shell_input", description: "Read unread output with empty chars, or send exact characters to a running PTY. Include a carriage return to submit a command. Returns only this output.",
+    definition: { name: "shell_input", description: "Read unread output with empty chars, or send exact characters to a running PTY. Include a carriage return to submit a command. Returns only this output." +
+      (background ? " After a background exit notification, pass its sessionId and empty chars to collect output through the final exit status." : ""),
       inputSchema: { type: "object", properties: interaction, required: ["sessionId", "chars"], additionalProperties: false } },
     validateArguments(value) {
       if (!isPlainRecord(value) || typeof value.chars !== "string") return invalid("chars must be a string.")

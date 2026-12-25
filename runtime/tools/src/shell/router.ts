@@ -19,6 +19,8 @@ interface Launch {
 interface Entry {
   id: number
   creator: { projectId: string; sessionId: string; toolCallId: string }
+  /** 仅显式后台命令在首次通知被领取前保留。 */
+  background?: boolean
   tty: boolean
   command: string
   process?: ShellProcess
@@ -64,9 +66,34 @@ export class ShellRouter {
     this.nextId = nextId
   }
 
+  /** 桌面宿主的串行调度入口。仅提示有结果可领取，不持有单轮 Runtime。 */
+  onBackgroundExit?: (projectId: string, sessionId: string) => void
+
+  /**
+   * 合并同一会话的退出状态，原始输出保留给 shell_input。主动停止时也撤销未退出任务的通知。
+   * @param projectId 所属项目。
+   * @param sessionId 所属对话。
+   * @param cancel 撤销全部通知，不终止进程。
+   * @returns 尚未投递的退出信息，空数组表示无须唤醒。
+   */
+  takeBackgroundResults(projectId: string, sessionId: string, cancel = false): string[] {
+    const results: string[] = []
+    for (const entry of this.entries.values()) {
+      if (!entry.background || entry.creator.projectId !== projectId || entry.creator.sessionId !== sessionId) continue
+      if (!cancel && !entry.closed && !entry.failure) continue
+      entry.background = false
+      if (cancel) continue
+      const status = entry.failure ? "output error" : entry.reason ?? (entry.signal ? "signal " + entry.signal :
+        entry.code === null ? "exit code unavailable" : "exit " + entry.code)
+      results.push(`shell sessionId: ${entry.id} — ${status}`)
+    }
+    return results
+  }
+
   /** @returns 当前模型定义使用的启动与续读说明。 */
-  description(): string {
-    return this.describe() + " Run a command once, or set tty=true for a persistent interactive shell. Returns sessionId and up to maxBytes of UTF-8 output. Poll with shell_input. PTY permissions persist until exit."
+  description(background = false): string {
+    return this.describe() + " Run a command once, or set tty=true for a persistent interactive shell. Returns sessionId and up to maxBytes of UTF-8 output. Read with shell_input. PTY permissions persist until exit." +
+      (background ? " For a long non-interactive command, background=true returns immediately and notifies this session on exit." : "")
   }
 
   /** @returns 当前解释器说明。无效配置不阻塞其他工具的注册。 */
@@ -107,7 +134,10 @@ export class ShellRouter {
       while (this.entries.has(id)) id = this.nextId()
       const entry: Entry = { id, creator: { projectId, sessionId, toolCallId }, tty: input.tty, command: input.command,
         store, offset: 0, lastAccessAt: ++this.order, closed: false, removed: false, code: null, waiters: new Set() }
-      const notify = () => entry.waiters.forEach(wake => wake())
+      const notify = () => {
+        entry.waiters.forEach(wake => wake())
+        if (entry.background && (entry.closed || entry.failure)) this.onBackgroundExit?.(projectId, sessionId)
+      }
       const fail = (error: unknown) => {
         if (entry.removed || entry.closed) return
         entry.failure ??= error instanceof Error ? error : new Error(String(error))
@@ -151,12 +181,20 @@ export class ShellRouter {
           }, shellTimeoutMs)
         }
         this.entries.set(id, entry)
+        if (input.background && !signal.aborted && !this.stopping) {
+          entry.background = true
+          /** 同步退出可能发生在 start 返回之前。 */
+          if (entry.closed) notify()
+        }
         return entry
       } catch (error) { await this.remove(entry); throw error }
     })
     this.queue = opening.then(() => {}, () => {})
     const entry = await opening
     try {
+      if (input.background && !signal.aborted) {
+        return { sessionId: entry.id, output: "Background command started. Exit notification scheduled. Read output with shell_input." }
+      }
       return { sessionId: entry.id, output: await this.read(entry, input, signal) }
     } catch (error) {
       if (entry.failure) await this.remove(entry)
@@ -246,6 +284,7 @@ export class ShellRouter {
     entry.killing = Promise.resolve().then(() => handle.kill())
     void entry.killing.catch(error => {
       entry.failure ??= error
+      if (entry.background && !entry.removed) this.onBackgroundExit?.(entry.creator.projectId, entry.creator.sessionId)
       entry.waiters.forEach(wake => wake())
     })
   }

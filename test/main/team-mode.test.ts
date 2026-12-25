@@ -219,6 +219,7 @@ async function main(): Promise<void> {
         if (results.length === 0) modelInputs.push(text)
         const names = request.tools.map(({ name }) => name)
         const usesTeam = history.system.startsWith(ROUTER_PROMPT) || history.system.startsWith(MEMBER_PROMPT)
+        assert.match(history.system, /background=true/)
         assert.equal(names.includes("update_plan"), !usesTeam)
         assert.equal(history.system.includes("Use update_plan before starting"), !usesTeam)
         assert.equal(names.includes("ask_user"), !usesTeam)

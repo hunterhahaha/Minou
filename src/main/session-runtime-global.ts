@@ -76,7 +76,7 @@ export class SessionRuntimeGlobal {
       return { ...state, cwd: state.roots[1] ?? state.roots[0] }
     }
     this.commandPermissions = new ProjectCommandPermissionStore(paths.rootDir)
-    registerShellTools(toolRegistry, renderRegistry, this.shellRouter, loadProcessAccess, sandbox, this.commandPermissions)
+    registerShellTools(toolRegistry, renderRegistry, this.shellRouter, loadProcessAccess, sandbox, this.commandPermissions, true)
     if (sandbox !== undefined) registerPermissionTool(toolRegistry, renderRegistry)
     registerMCPTools(toolRegistry, renderRegistry, this.mcpManager)
     registerSkillTools(toolRegistry, renderRegistry, this.skillManager)
@@ -170,7 +170,7 @@ export class SessionRuntimeGlobal {
   listToolDefinitions(mcpDefinitions: readonly UnifiedToolDefinition[] = []): UnifiedToolDefinition[] {
     const builtin = this.toolRegistry.listDefinitions().filter((tool) => this.toolRegistry.get(tool.name)?.kind === "builtin")
     return [...builtin, ...mcpDefinitions].map((tool) => tool.name === "shell"
-      ? { ...structuredClone(tool), description: this.shellRouter.description() }
+      ? { ...structuredClone(tool), description: this.shellRouter.description(true) }
       : structuredClone(tool))
   }
 

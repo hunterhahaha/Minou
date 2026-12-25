@@ -121,10 +121,10 @@ export async function reviewToolCall(
       event.type === "step/start" && event.turn === context.turn && event.step === context.step)
     if (cutoff < 0) return undefined
     const history = events.slice(0, cutoff)
-    /** 纯协作消息不能通过 Router 的自动审核获得用户授权。 */
+    /** 纯宿主通知不能通过 Router 的自动审核获得用户授权。 */
     const messages = history.filter((event): event is UserMessageEvent =>
       event.type === "user/message" && event.turn === context.turn)
-    if (!teamMember && messages.some(({ origin }) => origin === "team_issue") &&
+    if (!teamMember && messages.some(({ origin }) => origin !== undefined) &&
         !messages.some(({ origin }) => origin === undefined)) return undefined
     const request: UnifiedModelRequest = {
       model: { ...model, reasoningLevel: lowReasoningLevel(adapter.reasoningLevels, model.reasoningLevel) },
@@ -163,7 +163,8 @@ function reviewHistory(events: readonly SessionEvent[], turn: number, teamMember
     if (event.type === "tool/result" && calls < 5) {
       results.set(event.toolCallEventId, event.result)
     } else if (event.type === "user/message" && users < 3) {
-      const type = teamMember || event.origin === "team_issue" ? "team_context"
+      const type = event.origin === "tool_result" ? "tool_result"
+        : teamMember || event.origin === "team_issue" ? "team_context"
         : event.turn === turn ? "current_user_message" : "historical_user_message"
       messages.push({ role: "user", content: JSON.stringify({ type, content: event.message.content }) })
       users++

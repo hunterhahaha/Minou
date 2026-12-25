@@ -89,13 +89,13 @@ export interface TurnStartEvent extends EventBase {
   model: ModelRef
 }
 
-/** 进入模型历史的用户消息或协作通知。 */
+/** 进入模型历史的用户消息或宿主通知。 */
 export interface UserMessageEvent extends EventBase {
   type: "user/message"
   /** 运行层分配的 Turn 编号。 */
   turn: number
-  /** 宿主持久化的协作通知来源，用户输入省略此字段。 */
-  origin?: "team_issue"
+  /** 宿主持久化的通知来源，用户输入省略此字段。 */
+  origin?: "team_issue" | "tool_result"
   /** Issue IDs paired with the durable unread deliveries consumed by this message. */
   issueIds?: number[]
   /** Stable unread delivery IDs in the same order as issueIds. */
@@ -560,7 +560,7 @@ export type AppendSessionEvent = (event: SessionEventInput) => Promise<SessionEv
  */
 export function hasValidTeamDelivery(event: Record<string, unknown>): boolean {
   const { origin, issueIds, deliveryIds } = event
-  if (origin !== undefined && origin !== "team_issue") return false
+  if (origin !== undefined && origin !== "team_issue" && origin !== "tool_result") return false
   if (issueIds === undefined && deliveryIds === undefined) return true
   return origin === "team_issue" && Array.isArray(issueIds) && Array.isArray(deliveryIds) &&
     issueIds.length > 0 && issueIds.length === deliveryIds.length &&
